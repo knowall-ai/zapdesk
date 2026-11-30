@@ -239,6 +239,8 @@ export default function TicketDetail({
   // request must not leave the menu loading (#725).
   const [pendingStatesKey, setPendingStatesKey] = useState<string | null>(null);
   const isLoadingStates = pendingStatesKey === statesKey;
+  /** The newest states request; two can be out for the same type at once. */
+  const statesRequestRef = useRef(0);
   const [isUpdatingState, setIsUpdatingState] = useState(false);
 
   // The dialog offers the wording and the sender may change it (#330), so what
@@ -438,6 +440,7 @@ export default function TicketDetail({
   }, [isStateDropdownOpen, statesKey]);
 
   const fetchAvailableStates = async (key: string) => {
+    const request = ++statesRequestRef.current;
     setPendingStatesKey(key);
     let states: WorkItemState[] = [];
     try {
@@ -461,7 +464,9 @@ export default function TicketDetail({
     } catch (err) {
       console.error('Failed to fetch work item states:', err);
     }
-    // This request is no longer out, whether or not its answer is kept.
+    // Superseded: a newer request is out (the menu was reopened, or the type
+    // changed), and only that one may end the loading or set the list (#725).
+    if (request !== statesRequestRef.current) return;
     setPendingStatesKey((pending) => (pending === key ? null : pending));
     // An answer for a type or project the ticket no longer has is dropped.
     if (statesKeyRef.current !== key) return;

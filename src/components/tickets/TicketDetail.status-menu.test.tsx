@@ -84,8 +84,18 @@ const ISSUE_STATES = [
 /** Each type's states, as the route would answer for `?type=`. */
 let statesByType: Record<string, ReturnType<typeof state>[] | 'error'> = {};
 
+/**
+ * States requests a test answers by hand, in its own order: each one takes the
+ * next entry, and the test resolves it when it likes.
+ */
+let heldStates: ((r: Response) => void)[] | null = null;
+
 const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
   const url = new URL(String(input), 'https://zapdesk.test');
+  if (url.pathname === '/api/devops/workitem-states' && heldStates) {
+    const held = heldStates;
+    return new Promise<Response>((resolve) => held.push(resolve));
+  }
   if (url.pathname === '/api/devops/workitem-states') {
     const type = url.searchParams.get('type');
     if (!type) return new Response(JSON.stringify({ allStates: ALL_STATES }), { status: 200 });
@@ -117,6 +127,7 @@ const menu = async (option_ = 'Closed') => {
 
 beforeEach(() => {
   fetchMock.mockClear();
+  heldStates = null;
   statesByType = { Task: TASK_STATES, Issue: ISSUE_STATES };
   vi.stubGlobal('fetch', fetchMock);
 });
@@ -265,5 +276,56 @@ describe('TicketDetail status menu', () => {
       .getAllByRole('button')
       .map((b) => b.textContent);
     expect(options).toEqual(TASK_STATES.map((st) => st.name));
+  });
+
+  // Closed and reopened while nothing is loaded yet, the menu asks again for
+  // the same type: two requests for one type and project are out at once, and
+  // only the newer one may speak.
+  describe('two requests for the same type', () => {
+    const states = (list: unknown[]) =>
+      new Response(JSON.stringify({ allStates: list }), { status: 200 });
+    const failure = () =>
+      new Response(JSON.stringify({ error: 'Could not read' }), { status: 502 });
+
+    const openTwice = async () => {
+      heldStates = [];
+      render(<TicketDetail ticket={ticket()} comments={[]} onStateChange={async () => {}} />);
+      fireEvent.click(stateButton());
+      await waitFor(() => expect(heldStates).toHaveLength(1));
+      fireEvent.click(stateButton());
+      fireEvent.click(stateButton());
+      await waitFor(() => expect(heldStates).toHaveLength(2));
+      return heldStates as ((r: Response) => void)[];
+    };
+
+    const settle = () =>
+      act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+
+    it('keeps the newer good list when the older request fails after it', async () => {
+      const [older, newer] = await openTwice();
+      newer(states(TASK_STATES));
+      await menu();
+
+      older(failure());
+      await settle();
+      expect(screen.queryByText('Could not load statuses')).toBeNull();
+      const options = within(await menu())
+        .getAllByRole('button')
+        .map((b) => b.textContent);
+      expect(options).toEqual(TASK_STATES.map((st) => st.name));
+    });
+
+    it('stays loading while the newer request is out after the older answers', async () => {
+      const [older, newer] = await openTwice();
+      older(states(TASK_STATES));
+      await settle();
+      expect(screen.getByText('Loading...')).toBeTruthy();
+
+      newer(states(TASK_STATES));
+      await menu();
+      expect(screen.queryByText('Loading...')).toBeNull();
+    });
   });
 });
