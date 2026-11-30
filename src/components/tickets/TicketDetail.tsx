@@ -109,6 +109,9 @@ interface TicketDetailProps {
   processTemplate?: string;
 }
 
+/** One empty list, so "no states yet" is the same value on every render. */
+const NO_STATES: WorkItemState[] = [];
+
 const priorityOptions: Array<{ value: number; label: TicketPriority }> = [
   { value: 1, label: 'Urgent' },
   { value: 2, label: 'High' },
@@ -212,8 +215,32 @@ export default function TicketDetail({
 
   // State editing
   const [isStateDropdownOpen, setIsStateDropdownOpen] = useState(false);
-  const [availableStates, setAvailableStates] = useState<WorkItemState[]>([]);
-  const [isLoadingStates, setIsLoadingStates] = useState(false);
+  /**
+   * The states last read, with the type and project they were read for. The
+   * menu shows them only while those still match the ticket, so a type change
+   * empties it at once and an answer for the previous type that lands late is
+   * never shown (#725).
+   */
+  const [loadedStates, setLoadedStates] = useState<{
+    key: string;
+    states: WorkItemState[];
+    failed: boolean;
+  } | null>(null);
+  const statesKey = `${ticket.workItemType ?? ''}|${ticket.project ?? ''}`;
+  const availableStates = loadedStates?.key === statesKey ? loadedStates.states : NO_STATES;
+  const statesLoadFailed = loadedStates?.key === statesKey && loadedStates.failed;
+  const statesKeyRef = useRef(statesKey);
+  useEffect(() => {
+    statesKeyRef.current = statesKey;
+  }, [statesKey]);
+  // The type and project a states request is out for. "Loading..." shows only
+  // while that is the ticket's current one: switched away and back to a type
+  // whose states are held, no request is made, and the other type's pending
+  // request must not leave the menu loading (#725).
+  const [pendingStatesKey, setPendingStatesKey] = useState<string | null>(null);
+  const isLoadingStates = pendingStatesKey === statesKey;
+  /** The newest states request; two can be out for the same type at once. */
+  const statesRequestRef = useRef(0);
   const [isUpdatingState, setIsUpdatingState] = useState(false);
 
   // The dialog offers the wording and the sender may change it (#330), so what
@@ -402,29 +429,48 @@ export default function TicketDetail({
   );
   const typeDropdownRef = useClickOutside<HTMLDivElement>(closeTypeDropdown, isTypeDropdownOpen);
 
-  // Fetch available states when state dropdown opens
+  // Fetch available states when the menu opens, and again for a new type or
+  // project. Nothing to show -- a failed or empty answer -- is asked for again
+  // the next time the menu opens.
   useEffect(() => {
     if (isStateDropdownOpen && availableStates.length === 0) {
-      fetchAvailableStates();
+      fetchAvailableStates(statesKey);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isStateDropdownOpen]);
+  }, [isStateDropdownOpen, statesKey]);
 
-  const fetchAvailableStates = async () => {
-    setIsLoadingStates(true);
+  const fetchAvailableStates = async (key: string) => {
+    const request = ++statesRequestRef.current;
+    setPendingStatesKey(key);
+    let states: WorkItemState[] = [];
     try {
-      const response = await devOpsGet('/api/devops/workitem-states');
+      // This ticket's own type in its own project, as the quick view asks:
+      // without them the route answers every default type's states in the
+      // first project, and a Task with no Resolved state was offered Resolved
+      // (#725).
+      const params = new URLSearchParams();
+      if (ticket.workItemType) params.set('type', ticket.workItemType);
+      if (ticket.project) params.set('project', ticket.project);
+      const query = params.toString();
+      const response = await devOpsGet(`/api/devops/workitem-states${query ? `?${query}` : ''}`);
       if (response.ok) {
         const data = await response.json();
-        // Use shared utility to ensure "Active" state exists
-        const states = ensureActiveState(data.allStates || []);
-        setAvailableStates(states);
+        const answered: WorkItemState[] = data.allStates || [];
+        // A named type gets exactly its states. The Active fallback is for the
+        // mixed list only: added to a type without Active, it offered a state
+        // the type cannot take (#725).
+        states = ticket.workItemType ? answered : ensureActiveState(answered);
       }
     } catch (err) {
       console.error('Failed to fetch work item states:', err);
-    } finally {
-      setIsLoadingStates(false);
     }
+    // Superseded: a newer request is out (the menu was reopened, or the type
+    // changed), and only that one may end the loading or set the list (#725).
+    if (request !== statesRequestRef.current) return;
+    setPendingStatesKey((pending) => (pending === key ? null : pending));
+    // An answer for a type or project the ticket no longer has is dropped.
+    if (statesKeyRef.current !== key) return;
+    setLoadedStates({ key, states, failed: states.length === 0 });
   };
 
   /** People for an identity field's picker, loaded once per ticket. */
@@ -477,8 +523,11 @@ export default function TicketDetail({
     setIsUpdatingState(true);
     try {
       await onStateChange(state);
-      setIsStateDropdownOpen(false);
+    } catch {
+      // The page has already said why (a toast). Closing the menu either way
+      // keeps it from sitting open as if the choice had not been made (#725).
     } finally {
+      setIsStateDropdownOpen(false);
       setIsUpdatingState(false);
     }
   };
@@ -1150,6 +1199,10 @@ export default function TicketDetail({
                     >
                       <Loader2 size={14} className="animate-spin" />
                       Loading...
+                    </div>
+                  ) : statesLoadFailed ? (
+                    <div className="p-3 text-sm" style={{ color: 'var(--text-muted)' }}>
+                      Could not load statuses
                     </div>
                   ) : (
                     <div className="max-h-64 overflow-auto py-1">
