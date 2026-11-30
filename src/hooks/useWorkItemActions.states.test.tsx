@@ -83,4 +83,33 @@ describe('useWorkItemActions states', () => {
     const empty = await openMenu({ workItemId: 7, project: 'Contoso', workItemType: 'Issue' });
     await waitFor(() => expect(empty.current.statesLoadFailed).toBe(true));
   });
+
+  // Reopened while the list is still empty, the menu asks again. Only the
+  // newest request may speak: an older one failing last must not cover the
+  // good list with "Could not load statuses".
+  it('lets only the newest of two overlapping requests set the menu', async () => {
+    let failOlder: (r: Response) => void = () => {};
+    get.mockImplementationOnce(() => new Promise<Response>((resolve) => (failOlder = resolve)));
+    get.mockResolvedValueOnce(answer([state('To Do', 'Proposed'), state('Done', 'Completed')]));
+
+    const { result } = renderHook(() =>
+      useWorkItemActions({ workItemId: 7, project: 'Contoso', workItemType: 'Issue' })
+    );
+    act(() => result.current.setIsStateDropdownOpen(true));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+    act(() => result.current.setIsStateDropdownOpen(false));
+    act(() => result.current.setIsStateDropdownOpen(true));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(result.current.availableStates.map((s) => s.name)).toEqual(['To Do', 'Done'])
+    );
+
+    await act(async () => {
+      failOlder(new Response(JSON.stringify({ error: 'Could not read' }), { status: 502 }));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(result.current.statesLoadFailed).toBe(false);
+    expect(result.current.isLoadingStates).toBe(false);
+    expect(result.current.availableStates.map((s) => s.name)).toEqual(['To Do', 'Done']);
+  });
 });

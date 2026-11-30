@@ -185,6 +185,32 @@ describe('updateTicketState', () => {
     );
   });
 
+  // One refusal can name both: the state as a value and a required field left
+  // empty. The fields are what the recovery dialog asks for (#663), so they
+  // stay on the error.
+  it('keeps the empty fields named alongside a refused state', async () => {
+    const body = JSON.stringify({
+      message: 'TF401320: Rule Error for field State. Error code: InvalidListValue.',
+      customProperties: {
+        RuleValidationErrors: [
+          { fieldReferenceName: 'System.State', fieldStatusFlags: 'InvalidListValue' },
+          { fieldReferenceName: 'Custom.ApprovedBy', fieldStatusFlags: 'Required, InvalidEmpty' },
+        ],
+      },
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(body, { status: 400 }))
+    );
+
+    const error = await new AzureDevOpsService('token', 'Contoso')
+      .updateTicketState('ABC Inc', 7, 'Resolved')
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(StateValueRefusedError);
+    expect((error as StateValueRefusedError).missingFields).toEqual(['Custom.ApprovedBy']);
+  });
+
   it('keeps the DevOps reason for any other refusal', async () => {
     vi.stubGlobal(
       'fetch',

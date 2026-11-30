@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react';
+import { act, render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react';
 import type { Ticket } from '@/types';
 
 /**
@@ -235,5 +235,35 @@ describe('TicketDetail status menu', () => {
       .getAllByRole('button')
       .map((b) => b.textContent);
     expect(options).toEqual(['To Do', 'Doing', 'Done']);
+  });
+
+  // Task's states are held; the type switches away and back while the menu is
+  // open, and the other type's answer lands after. The menu must show Task's
+  // states, not a "Loading..." that nothing will clear.
+  it('shows the held states after switching type away and back mid-request', async () => {
+    const view = (t: Partial<Ticket>) => (
+      <TicketDetail ticket={ticket(t)} comments={[]} onStateChange={async () => {}} />
+    );
+    const { rerender } = render(view({}));
+    fireEvent.click(stateButton());
+    await menu();
+
+    let answerIssue: (r: Response) => void = () => {};
+    fetchMock.mockImplementationOnce(
+      () => new Promise<Response>((resolve) => (answerIssue = resolve))
+    );
+    rerender(view({ workItemType: 'Issue', devOpsState: 'To Do' }));
+    await waitFor(() => expect(statesCalls()).toHaveLength(2));
+    rerender(view({}));
+
+    await act(async () => {
+      answerIssue(new Response(JSON.stringify({ allStates: ISSUE_STATES }), { status: 200 }));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(screen.queryByText('Loading...')).toBeNull();
+    const options = within(await menu())
+      .getAllByRole('button')
+      .map((b) => b.textContent);
+    expect(options).toEqual(TASK_STATES.map((st) => st.name));
   });
 });

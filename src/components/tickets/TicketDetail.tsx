@@ -233,7 +233,12 @@ export default function TicketDetail({
   useEffect(() => {
     statesKeyRef.current = statesKey;
   }, [statesKey]);
-  const [isLoadingStates, setIsLoadingStates] = useState(false);
+  // The type and project a states request is out for. "Loading..." shows only
+  // while that is the ticket's current one: switched away and back to a type
+  // whose states are held, no request is made, and the other type's pending
+  // request must not leave the menu loading (#725).
+  const [pendingStatesKey, setPendingStatesKey] = useState<string | null>(null);
+  const isLoadingStates = pendingStatesKey === statesKey;
   const [isUpdatingState, setIsUpdatingState] = useState(false);
 
   // The dialog offers the wording and the sender may change it (#330), so what
@@ -433,7 +438,7 @@ export default function TicketDetail({
   }, [isStateDropdownOpen, statesKey]);
 
   const fetchAvailableStates = async (key: string) => {
-    setIsLoadingStates(true);
+    setPendingStatesKey(key);
     let states: WorkItemState[] = [];
     try {
       // This ticket's own type in its own project, as the quick view asks:
@@ -456,10 +461,11 @@ export default function TicketDetail({
     } catch (err) {
       console.error('Failed to fetch work item states:', err);
     }
+    // This request is no longer out, whether or not its answer is kept.
+    setPendingStatesKey((pending) => (pending === key ? null : pending));
     // An answer for a type or project the ticket no longer has is dropped.
     if (statesKeyRef.current !== key) return;
     setLoadedStates({ key, states, failed: states.length === 0 });
-    setIsLoadingStates(false);
   };
 
   /** People for an identity field's picker, loaded once per ticket. */

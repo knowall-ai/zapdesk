@@ -274,11 +274,21 @@ export function useWorkItemActions({
 
   const { get: devOpsGet } = useDevOpsApi();
 
+  /**
+   * The newest states request. Reopening the menu while the list is empty
+   * asks again, and two requests can answer in either order: only the newest
+   * may set the list, the failure flag or the spinner, or an older failure
+   * landing last would cover a good list with "Could not load statuses"
+   * (#725).
+   */
+  const statesRequestRef = useRef(0);
+
   // Fetch available states when dropdown opens
   useEffect(() => {
     if (states) return;
     if (isStateDropdownOpen && availableStates.length === 0) {
       const fetchStates = async () => {
+        const request = ++statesRequestRef.current;
         setIsLoadingStates(true);
         // Nothing to offer -- a refused or thrown request, or no states -- is
         // said in the menu, and asked for again the next time it opens.
@@ -298,14 +308,14 @@ export function useWorkItemActions({
             // mixed list only; added to a type without Active, it offered a
             // state the type cannot take (#725).
             loaded = workItemType ? states : ensureActiveState(states);
-            setAvailableStates(loaded);
           }
         } catch (err) {
           console.error('Failed to fetch work item states:', err);
-        } finally {
-          setStatesLoadFailed(loaded.length === 0);
-          setIsLoadingStates(false);
         }
+        if (request !== statesRequestRef.current) return;
+        if (loaded.length > 0) setAvailableStates(loaded);
+        setStatesLoadFailed(loaded.length === 0);
+        setIsLoadingStates(false);
       };
       fetchStates();
     }

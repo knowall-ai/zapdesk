@@ -70,13 +70,19 @@ async function typeStatesWithin(
   project: string,
   workItemType: string
 ): Promise<{ name: string }[]> {
+  // Aborted when the deadline passes, so a stalled read does not stay open
+  // after the answer has gone.
+  const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), DESCRIBE_DEADLINE_MS);
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve(null);
+    }, DESCRIBE_DEADLINE_MS);
   });
   try {
     const states = await Promise.race([
-      service.getWorkItemTypeStates(project, workItemType),
+      service.getWorkItemTypeStates(project, workItemType, controller.signal),
       deadline,
     ]);
     if (states) return states;
@@ -389,15 +395,26 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       // state or a rule forbids it from here. Its states say which -- one read,
       // only on this path (#725).
       if (error instanceof StateValueRefusedError) {
-        const states = moving
-          ? await typeStatesWithin(moving.service, moving.project, moving.workItemType)
-          : [];
+        // The same refusal can also name required fields left empty. They go
+        // back as they did before #725, so the dialog can still ask for them.
+        const [states, missingFields] = await Promise.all([
+          moving
+            ? typeStatesWithin(moving.service, moving.project, moving.workItemType)
+            : Promise.resolve([]),
+          missingFieldsFor(error, refusal),
+        ]);
         const message = describeStateRefusal(
           error,
           moving?.workItemType ?? '',
           moving?.fromState,
           states
         );
+        if (missingFields.length > 0) {
+          return NextResponse.json(
+            { error: message, missingFields, project: refusal?.project },
+            { status }
+          );
+        }
         return NextResponse.json({ error: message }, { status });
       }
       // A rule that wanted fields filled in names them. Hand them back so the

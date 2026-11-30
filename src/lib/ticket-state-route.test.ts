@@ -485,7 +485,11 @@ describe('PATCH /api/devops/tickets/[id]/state', () => {
       const { status, body } = await patch('42', { state: 'Resolved', project: 'Internal' });
       expect(status).toBe(400);
       expect(body.error).toBe('The "Resolved" state is not available for the Bug work item type.');
-      expect(getWorkItemTypeStates).toHaveBeenCalledWith('Internal', 'Bug');
+      expect(getWorkItemTypeStates).toHaveBeenCalledWith(
+        'Internal',
+        'Bug',
+        expect.any(AbortSignal)
+      );
     });
 
     it('says so on the project search too', async () => {
@@ -555,6 +559,28 @@ describe('PATCH /api/devops/tickets/[id]/state', () => {
       expect(body.error).toBe(`Failed to update work item state: ${REASON}`);
     });
 
+    it('aborts the states read when the deadline passes', async () => {
+      vi.useFakeTimers();
+      try {
+        getWorkItem.mockResolvedValue(workItem(42, 'Active'));
+        updateTicketState.mockRejectedValue(refused());
+        let signal: AbortSignal | undefined;
+        getWorkItemTypeStates.mockImplementation(
+          (_project: string, _type: string, given?: AbortSignal) => {
+            signal = given;
+            return new Promise(() => {});
+          }
+        );
+        const pending = patch('42', { state: 'Resolved', project: 'Internal' });
+        await vi.advanceTimersByTimeAsync(10_000);
+        await pending;
+        expect(signal).toBeInstanceOf(AbortSignal);
+        expect(signal?.aborted).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("never reads the type's states when the change succeeds", async () => {
       getWorkItem.mockResolvedValue(workItem(42, 'New'));
       updateTicketState.mockResolvedValue(workItem(42, 'Active'));
@@ -617,6 +643,41 @@ describe('PATCH /api/devops/tickets/[id]/state, refused for empty fields', () =>
       'Failed to update work item state: TF401320: Rule Error for field Approved By.',
       fields
     );
+
+  // A refused state that also names an empty required field still hands the
+  // fields back, as before #725, so the dialog can ask for them; the message
+  // is the worded refusal.
+  it('returns the fields with a refused state that also names them', async () => {
+    updateTicketState.mockRejectedValue(
+      new StateValueRefusedError(400, 'Resolved', 'TF401320: Rule Error for field State.', [
+        'Custom.ApprovedBy',
+      ])
+    );
+    getWorkItemTypeStates.mockResolvedValue([
+      { name: 'New', color: '', category: 'Proposed' },
+      { name: 'Resolved', color: '', category: 'Resolved' },
+    ]);
+    const { status, body } = await patch('42', { state: 'Resolved', project: 'Internal' });
+
+    expect(status).toBe(400);
+    expect(body.missingFields).toEqual([APPROVED_BY]);
+    expect(body.project).toBe('Internal');
+    expect(body.error).toBe(
+      'Cannot move this Bug from "New" to "Resolved". TF401320: Rule Error for field State.'
+    );
+  });
+
+  it('returns no fields for a refused state alone', async () => {
+    updateTicketState.mockRejectedValue(
+      new StateValueRefusedError(400, 'Resolved', 'TF401320: Rule Error for field State.')
+    );
+    getWorkItemTypeStates.mockResolvedValue([{ name: 'New', color: '', category: 'Proposed' }]);
+    const { status, body } = await patch('42', { state: 'Resolved', project: 'Internal' });
+
+    expect(status).toBe(400);
+    expect(body.missingFields).toBeUndefined();
+    expect(body.error).toBe('The "Resolved" state is not available for the Bug work item type.');
+  });
 
   it('returns the fields, described, with the error', async () => {
     updateTicketState.mockRejectedValue(refusal(['Custom.ApprovedBy']));

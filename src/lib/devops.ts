@@ -533,9 +533,11 @@ export class StateValueRefusedError extends DevOpsApiError {
   constructor(
     status: number,
     public readonly state: string,
-    public readonly detail: string
+    public readonly detail: string,
+    /** Required fields the same refusal named as empty, for the dialog (#663). */
+    missingFields: string[] = []
   ) {
-    super(status, `Failed to update work item state: ${detail}`);
+    super(status, `Failed to update work item state: ${detail}`, missingFields);
     this.name = 'StateValueRefusedError';
   }
 }
@@ -1019,12 +1021,14 @@ export class AzureDevOpsService {
   // Get state definitions for a work item type (name, color, category from DevOps)
   async getWorkItemTypeStates(
     projectName: string,
-    typeName: string
+    typeName: string,
+    /** Lets a caller with a deadline stop the read when it gives up on it. */
+    signal?: AbortSignal
   ): Promise<{ name: string; color: string; category: string }[]> {
     try {
       const response = await fetch(
         `${this.baseUrl}/${encodeURIComponent(projectName)}/_apis/wit/workitemtypes/${encodeURIComponent(typeName)}/states?api-version=7.0`,
-        { headers: this.headers }
+        { headers: this.headers, ...(signal && { signal }) }
       );
       if (!response.ok) return [];
       const data = await response.json();
@@ -2079,7 +2083,9 @@ export class AzureDevOpsService {
       } catch {
         // Body read failure — keep the status-text fallback above.
       }
-      if (stateValueRefused) throw new StateValueRefusedError(response.status, state, detail);
+      if (stateValueRefused) {
+        throw new StateValueRefusedError(response.status, state, detail, missingFields);
+      }
       throw new DevOpsApiError(
         response.status,
         `Failed to update work item state: ${detail}`,
