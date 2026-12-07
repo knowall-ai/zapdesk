@@ -13,6 +13,7 @@ import { supportTeamRecipients } from '@/lib/support-team';
 import {
   isOwnSender,
   isPolledMailbox,
+  onBehalfSender,
   parseAddressList,
   sendCustomerReplyNotification,
   sendNewTicketNotification,
@@ -70,6 +71,11 @@ export interface IngestEmailAttachment {
 export interface IngestableEmail {
   /** Raw `From` value — `Name <user@domain>` or bare `user@domain`. */
   from: string;
+  /**
+   * The mailbox that actually sent it (Graph `sender`), when it differs from
+   * `from`: a reply sent on behalf of the support mailbox (`onBehalfSender`).
+   */
+  sender?: string;
   subject: string;
   /**
    * Body of the message. When `bodyType` is `'text'` (the default) the body
@@ -85,6 +91,7 @@ export interface IngestableEmail {
 export type IngestResult =
   | { success: true; action: 'ticket_created'; ticketId: number; project: string }
   | { success: true; action: 'comment_added'; ticketId: number }
+  | { success: true; action: 'receipt_noted'; ticketId: number }
   | { success: true; action: 'ignored'; reason: string }
   | { success: false; status: number; error: string };
 
@@ -103,6 +110,13 @@ export async function ingestEmail(email: IngestableEmail): Promise<IngestResult>
   const senderEmail = extractEmail(email.from);
   if (!senderEmail) {
     return { success: false, status: 400, error: 'Invalid sender email' };
+  }
+
+  // The receipt copy of a reply sent on behalf of the support mailbox: it
+  // arrives only once Exchange has let the reply go, so the ticket says so.
+  const receiptTicket = sentReceiptTicket(senderEmail, email);
+  if (receiptTicket !== null) {
+    return noteReplySent(receiptTicket, email.sender as string);
   }
 
   // ZapDesk's own notifications can come back in when a team list that
@@ -127,6 +141,55 @@ export async function ingestEmail(email: IngestableEmail): Promise<IngestResult>
     return handleThreadReply(encodedPat, ticketId, senderEmail, email);
   }
   return handleNewTicket(encodedPat, senderEmail, email);
+}
+
+/**
+ * The ticket a sent-reply receipt belongs to, or null when this isn't one.
+ *
+ * A receipt is From the support mailbox, sent by someone listed in
+ * MAIL_SEND_ON_BEHALF, about a ticket. ZapDesk's other mail is sent as the
+ * support mailbox itself, so it never matches and is still ignored below.
+ */
+export function sentReceiptTicket(senderEmail: string, email: IngestableEmail): number | null {
+  if (!isOwnSender(senderEmail)) return null;
+  const sender = email.sender ? extractEmail(email.sender) : null;
+  if (!sender || !onBehalfSender(sender)) return null;
+  const match = email.subject.match(TICKET_REF_REGEX);
+  return match ? parseInt(match[1], 10) : null;
+}
+
+/**
+ * Who can approve on-behalf replies in Exchange (`MAIL_SEND_ON_BEHALF_APPROVER`),
+ * e.g. "Alex or Sam". The released message doesn't name the moderator who let
+ * it go, so the note names who could have, not who did.
+ */
+function approvedBy(): string {
+  const approvers = (process.env.MAIL_SEND_ON_BEHALF_APPROVER || '').trim();
+  return approvers
+    ? `, approved in Exchange (approvers: ${escapeHtml(approvers)})`
+    : ', after any approval in Exchange';
+}
+
+async function noteReplySent(ticketId: number, sender: string): Promise<IngestResult> {
+  const pat = process.env.AZURE_DEVOPS_PAT;
+  if (!pat) {
+    console.error('AZURE_DEVOPS_PAT not configured');
+    return { success: false, status: 500, error: 'Service not configured' };
+  }
+  const devops = new AzureDevOpsServiceWithPAT(Buffer.from(`:${pat}`).toString('base64'));
+  try {
+    await devops.addComment(
+      ticketId,
+      `[Internal Note] <p>Email sent to the customer: the reply from ${escapeHtml(
+        sender
+      )} went out on behalf of the support mailbox${approvedBy()}.</p>`
+    );
+    console.log(`[Ingest] Ticket #${ticketId}: reply from ${sender} went out`);
+    return { success: true, action: 'receipt_noted', ticketId };
+  } catch (err) {
+    console.error(`[Ingest] Ticket #${ticketId}: could not note the sent reply:`, err);
+    return { success: false, status: 502, error: 'Could not add the sent note' };
+  }
 }
 
 async function handleNewTicket(
