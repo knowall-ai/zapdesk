@@ -159,13 +159,15 @@ export function sentReceiptTicket(senderEmail: string, email: IngestableEmail): 
 }
 
 /**
- * Who approves on-behalf replies in Exchange (`MAIL_SEND_ON_BEHALF_APPROVER`).
- * The released message doesn't name its moderator, so this is configured: set
- * it only when one person (or one named group) moderates.
+ * Who can approve on-behalf replies in Exchange (`MAIL_SEND_ON_BEHALF_APPROVER`),
+ * e.g. "Alex or Sam". The released message doesn't name the moderator who let
+ * it go, so the note names who could have, not who did.
  */
 function approvedBy(): string {
-  const approver = (process.env.MAIL_SEND_ON_BEHALF_APPROVER || '').trim();
-  return approver ? `, approved by ${escapeHtml(approver)}` : ', after any approval in Exchange';
+  const approvers = (process.env.MAIL_SEND_ON_BEHALF_APPROVER || '').trim();
+  return approvers
+    ? `, approved in Exchange (approvers: ${escapeHtml(approvers)})`
+    : ', after any approval in Exchange';
 }
 
 async function noteReplySent(ticketId: number, sender: string): Promise<IngestResult> {

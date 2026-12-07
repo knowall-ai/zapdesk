@@ -76,11 +76,13 @@ describe('ingesting a receipt', () => {
     expect(body).not.toContain('Try this');
   });
 
-  it('names the approver when one is configured', async () => {
-    vi.stubEnv('MAIL_SEND_ON_BEHALF_APPROVER', 'Alex Morgan');
+  it('names who can approve when configured', async () => {
+    vi.stubEnv('MAIL_SEND_ON_BEHALF_APPROVER', 'Alex Morgan or Sam Taylor');
     await ingestEmail(receipt);
     const write = seen.find((s) => (s.init?.method ?? 'GET').toUpperCase() !== 'GET');
-    expect(String(write?.init?.body)).toContain('approved by Alex Morgan');
+    expect(String(write?.init?.body)).toContain(
+      'approved in Exchange (approvers: Alex Morgan or Sam Taylor)'
+    );
   });
 
   it('still ignores ZapDesk mail sent as the support mailbox', async () => {
