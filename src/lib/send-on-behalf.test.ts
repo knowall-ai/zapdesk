@@ -71,6 +71,32 @@ describe('sending on behalf of the support mailbox', () => {
     expect(from.emailAddress.address).toBe('support@example.test');
   });
 
+  it('blind-copies the polled mailbox as a receipt, only when sent on behalf', async () => {
+    vi.stubEnv('MAIL_POLL_MAILBOX', 'support@example.test');
+    const bccOf = () =>
+      (
+        (sent.message as { bccRecipients?: { emailAddress: { address: string } }[] })
+          .bccRecipients ?? []
+      ).map((r) => r.emailAddress.address);
+
+    await sendAgentReply(
+      7403,
+      'Printer jam',
+      'customer@example.test',
+      'Agent',
+      '<p>Hi</p>',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'agent@example.test'
+    );
+    expect(bccOf()).toContain('support@example.test');
+
+    await sendAgentReply(7404, 'Printer jam', 'customer@example.test', 'Agent', '<p>Hi</p>');
+    expect(bccOf()).not.toContain('support@example.test');
+  });
+
   it('sends as the support mailbox for everyone else', async () => {
     await sendAgentReply(7401, 'Printer jam', 'customer@example.test', 'Agent', '<p>Hi</p>');
     expect(url).toContain('/users/support%40example.test/sendMail');

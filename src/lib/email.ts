@@ -472,6 +472,18 @@ export function assigneeEmailFrom(assignedTo: unknown): string | undefined {
  * would send them the same mail twice; and the mailbox ZapDesk polls, which
  * would ingest its own reply and loop.
  */
+/**
+ * A reply sent on behalf of the support mailbox is also blind-copied to the
+ * polled mailbox, as a receipt. Exchange holds a moderated message whole, so
+ * this copy arrives only once the reply has actually gone out; ingest then
+ * adds an internal note to the ticket saying so (`isSentReceipt`). Mail sent
+ * as the support mailbox needs no receipt and gets none.
+ */
+function receiptCopy(onBehalfOf: string | undefined): string[] {
+  const polled = (process.env.MAIL_POLL_MAILBOX || '').trim();
+  return onBehalfOf && polled.includes('@') ? [polled] : [];
+}
+
 function copyRecipients(assigneeEmail: string | undefined, requesterEmail: string): string[] {
   const assignee = (assigneeEmail || '').trim();
   if (!assignee || !assignee.includes('@')) return [];
@@ -639,7 +651,7 @@ export async function sendAgentReply(
       html,
       messageId,
       cc: managerEmailsFor(project, requesterEmail),
-      bcc: copyRecipients(assigneeEmail, requesterEmail),
+      bcc: [...copyRecipients(assigneeEmail, requesterEmail), ...receiptCopy(onBehalfOf)],
       attachments,
       inReplyTo: originalMessageId,
       ...(onBehalfOf ? { onBehalfOf } : {}),
