@@ -729,19 +729,25 @@ export async function writeProjectInstallation(
   const operation = value
     ? [{ op: 'add', path: `/${INSTALLATION_PROPERTY}`, value: JSON.stringify(value) }]
     : [{ op: 'remove', path: `/${INSTALLATION_PROPERTY}` }];
-  const response = await fetch(`${propertiesUrl(org, projectId)}?api-version=7.1-preview.1`, {
-    method: 'PATCH',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json-patch+json',
-    },
-    body: JSON.stringify(operation),
-    signal: AbortSignal.timeout(DEVOPS_TIMEOUT_MS),
-  });
-  // Every user's cached copy of this project's link is now out of date
-  const prefix = `${org.toLowerCase()}/${projectId}/`;
-  for (const key of propertyCache.keys()) {
-    if (key.startsWith(prefix)) propertyCache.delete(key);
+  let response: Response;
+  try {
+    response = await fetch(`${propertiesUrl(org, projectId)}?api-version=7.1-preview.1`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json-patch+json',
+      },
+      body: JSON.stringify(operation),
+      signal: AbortSignal.timeout(DEVOPS_TIMEOUT_MS),
+    });
+  } finally {
+    // Every user's cached copy of this project's link may now be out of date,
+    // even when the write timed out: Azure DevOps may still have saved it, and
+    // the next read must ask Azure DevOps rather than show the old copy
+    const prefix = `${org.toLowerCase()}/${projectId}/`;
+    for (const key of propertyCache.keys()) {
+      if (key.startsWith(prefix)) propertyCache.delete(key);
+    }
   }
   // Removing a property that is not there is not an error worth showing
   if (!response.ok && !(value === null && response.status === 404)) {
