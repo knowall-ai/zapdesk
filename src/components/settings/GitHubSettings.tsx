@@ -164,6 +164,10 @@ export default function GitHubSettings({ org }: { org: string }) {
   const [reloadKey, setReloadKey] = useState(0);
   const [grant, setGrant] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  // A save, removal or disconnect got no answer in time and may still finish
+  // on the server. Kept for the whole page, not one card, so nothing at all can
+  // be changed until a reload shows what was saved.
+  const [unsure, setUnsure] = useState(false);
 
   // The outcome of a GitHub round trip, then drop it from the address bar.
   // Signing in or installing returns a grant: proof of what this user can
@@ -271,6 +275,7 @@ export default function GitHubSettings({ org }: { org: string }) {
         reload();
       }
     } catch (failure) {
+      if (gaveUp(failure)) setUnsure(true);
       setResult({ text: gaveUp(failure) ? UNSURE : 'Could not disconnect it', ok: false });
     }
   };
@@ -320,6 +325,18 @@ export default function GitHubSettings({ org }: { org: string }) {
       {result && (
         <div className="mb-4 rounded-md p-3 text-sm" style={messageStyle(result.ok)}>
           {result.text}
+        </div>
+      )}
+      {unsure && (
+        <div className="mb-4 rounded-md p-3 text-sm" style={messageStyle(false)}>
+          {UNSURE}
+          <button
+            onClick={() => window.location.reload()}
+            className="btn-secondary mt-2 flex items-center gap-2 text-sm"
+          >
+            <RefreshCw size={14} />
+            Reload page
+          </button>
         </div>
       )}
       {loadError && (
@@ -432,7 +449,8 @@ export default function GitHubSettings({ org }: { org: string }) {
                                 {!installation?.error && (
                                   <button
                                     onClick={() => setSelectedId(row.installationId)}
-                                    className="btn-secondary text-sm"
+                                    disabled={unsure}
+                                    className="btn-secondary text-sm disabled:opacity-50"
                                   >
                                     Choose repositories
                                   </button>
@@ -442,7 +460,8 @@ export default function GitHubSettings({ org }: { org: string }) {
                                     onClick={() =>
                                       disconnectOrganisation(installation.id, row.login)
                                     }
-                                    className="btn-secondary inline-flex items-center gap-2 text-sm"
+                                    disabled={unsure}
+                                    className="btn-secondary inline-flex items-center gap-2 text-sm disabled:opacity-50"
                                   >
                                     <Unplug size={14} />
                                     Disconnect
@@ -460,7 +479,7 @@ export default function GitHubSettings({ org }: { org: string }) {
                                   </a>
                                 )}
                               </div>
-                            ) : row.accountId && canManage ? (
+                            ) : row.accountId && canManage && !unsure ? (
                               <a
                                 href={`${connectHref}&target=${encodeURIComponent(String(row.accountId))}`}
                                 className="btn-primary inline-flex items-center gap-2 text-sm"
@@ -479,7 +498,7 @@ export default function GitHubSettings({ org }: { org: string }) {
             )}
             {/* GitHub only shows the app the organisations that already have it,
                 so one without it is reached through GitHub's own install page */}
-            {connected && canManage && (
+            {connected && canManage && !unsure && (
               <div className="mt-3">
                 <a
                   href={connectHref}
@@ -510,6 +529,8 @@ export default function GitHubSettings({ org }: { org: string }) {
                 grant={grant}
                 installation={selected}
                 projects={projects}
+                unsure={unsure}
+                onUnsure={() => setUnsure(true)}
                 onSaved={(text) => {
                   setResult({ text, ok: true });
                   reload();
@@ -532,6 +553,8 @@ function InstallationCard({
   grant,
   installation,
   projects,
+  unsure,
+  onUnsure,
   onSaved,
 }: {
   org: string;
@@ -539,6 +562,10 @@ function InstallationCard({
   grant: string | null;
   installation: InstallationView;
   projects: ProjectView[];
+  /** Something on the page may still be saving: change nothing until a reload. */
+  unsure: boolean;
+  /** Tell the page a request got no answer in time. */
+  onUnsure: () => void;
   onSaved: (message: string) => void;
 }) {
   const repos = useMemo(() => installation.repos ?? [], [installation.repos]);
@@ -549,9 +576,6 @@ function InstallationCard({
   const [draft, setDraft] = useState<Record<string, string | null>>(saved);
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
-  // A save or removal got no answer in time and may still finish: nothing more
-  // may be changed until the page is reloaded and shows what was saved
-  const [unsure, setUnsure] = useState(false);
   const frozen = busy || unsure;
   const [error, setError] = useState<string | null>(null);
 
@@ -595,7 +619,7 @@ function InstallationCard({
       // Given up on is not failed: the server may still finish it, so a second
       // save now could be overtaken by the first. Wait for a reload.
       if (gaveUp(failure)) {
-        setUnsure(true);
+        onUnsure();
         setError(UNSURE);
       } else {
         setError('Could not save');
@@ -603,7 +627,7 @@ function InstallationCard({
     } finally {
       setBusy(false);
     }
-  }, [org, installation.id, draft, grant, onSaved]);
+  }, [org, installation.id, draft, grant, onSaved, onUnsure]);
 
   // Forget this installation in ZapDesk: its issues stop showing on every
   // project. The App stays installed on GitHub until it is uninstalled there.
@@ -628,7 +652,7 @@ function InstallationCard({
       else setError(data.error || 'Could not remove it');
     } catch (failure) {
       if (gaveUp(failure)) {
-        setUnsure(true);
+        onUnsure();
         setError(UNSURE);
       } else {
         setError('Could not remove it');
@@ -636,7 +660,7 @@ function InstallationCard({
     } finally {
       setBusy(false);
     }
-  }, [org, installation.id, installation.account, onSaved]);
+  }, [org, installation.id, installation.account, onSaved, onUnsure]);
 
   const removeButton = (
     <button
@@ -824,15 +848,6 @@ function InstallationCard({
       {error && (
         <div className="mt-3 rounded-md p-3 text-sm" style={messageStyle(false)}>
           {error}
-          {unsure && (
-            <button
-              onClick={() => window.location.reload()}
-              className="btn-secondary mt-2 flex items-center gap-2 text-sm"
-            >
-              <RefreshCw size={14} />
-              Reload page
-            </button>
-          )}
         </div>
       )}
 
