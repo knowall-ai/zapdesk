@@ -102,6 +102,14 @@ const SAVE_TIMEOUT_MS = 90_000;
 const UNSURE =
   'ZapDesk did not hear back in time, so part of the change may not have been saved. Reload the page to see what was saved before changing anything else.';
 
+/**
+ * True when the server failed partway (5xx). Azure DevOps may still have
+ * saved some of the change, so the page waits for a reload, as after a timeout.
+ */
+function serverFailed(response: Response): boolean {
+  return response.status >= 500;
+}
+
 /** True for a request that was given up on (timed out or cancelled), not one that failed. */
 function gaveUp(error: unknown): boolean {
   return (
@@ -270,6 +278,8 @@ export default function GitHubSettings({ org }: { org: string }) {
         }
       );
       const data = await readJson(response);
+      // A server error may have come after part of the change was saved
+      if (serverFailed(response)) setUnsure(true);
       setResult(
         response.ok
           ? { text: `${name} is disconnected from ZapDesk.`, ok: true }
@@ -619,7 +629,11 @@ function InstallationCard({
       });
       const data = await readJson(response);
       if (response.ok) onSaved('Saved. GitHub issues update within a minute.');
-      else setError(data.error || 'Could not save');
+      else {
+        // A server error may have come after part of the change was saved
+        if (serverFailed(response)) onUnsure();
+        setError(data.error || 'Could not save');
+      }
     } catch (failure) {
       // Given up on is not failed: the server may still finish it, so a second
       // save now could be overtaken by the first. Wait for a reload.
@@ -654,7 +668,10 @@ function InstallationCard({
       );
       const data = await readJson(response);
       if (response.ok) onSaved(`Removed ${name} from ZapDesk.`);
-      else setError(data.error || 'Could not remove it');
+      else {
+        if (serverFailed(response)) onUnsure();
+        setError(data.error || 'Could not remove it');
+      }
     } catch (failure) {
       if (gaveUp(failure)) {
         onUnsure();

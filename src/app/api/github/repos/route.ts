@@ -193,10 +193,13 @@ async function writeChecked(
   projectId: string,
   accessToken: string,
   expected: ProjectInstallation | null,
-  value: ProjectInstallation | null
+  value: ProjectInstallation | null,
+  /** Checked again right before the write: the fresh read can take a while. */
+  stillWanted: () => void
 ): Promise<void> {
   const current = await readProjectInstallation(org, projectId, accessToken, { fresh: true });
   if (!sameLink(current, expected)) throw new LinkChangedError();
+  stillWanted();
   await writeProjectInstallation(org, projectId, accessToken, value);
 }
 
@@ -352,8 +355,9 @@ export async function DELETE(request: NextRequest) {
     }
 
     for (const entry of linked) {
-      checkStillWanted(request, startedAt);
-      await writeChecked(ctx.org, entry.projectId, ctx.accessToken, entry.link, null);
+      const stillWanted = () => checkStillWanted(request, startedAt);
+      stillWanted();
+      await writeChecked(ctx.org, entry.projectId, ctx.accessToken, entry.link, null, stillWanted);
     }
     return NextResponse.json({ success: true, changed: linked.length });
   } catch (error) {
@@ -480,10 +484,18 @@ export async function PUT(request: NextRequest) {
       );
     }
 
+    const stillWanted = () => checkStillWanted(request, startedAt);
     for (const write of plan.writes) {
-      checkStillWanted(request, startedAt);
+      stillWanted();
       const before = links.find((entry) => entry.projectId === write.projectId)?.link ?? null;
-      await writeChecked(ctx.org, write.projectId, ctx.accessToken, before, write.value);
+      await writeChecked(
+        ctx.org,
+        write.projectId,
+        ctx.accessToken,
+        before,
+        write.value,
+        stillWanted
+      );
     }
     return NextResponse.json({ success: true, changed: plan.writes.length });
   } catch (error) {

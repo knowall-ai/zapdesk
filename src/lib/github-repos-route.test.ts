@@ -337,6 +337,32 @@ describe('PUT /api/github/repos', () => {
     expect(writes()).toHaveLength(0);
   });
 
+  it('writes nothing when the browser gives up during the last read before a write', async () => {
+    world(['p1', 'p2']);
+    const base = fetchMock.getMockImplementation()!;
+    const gone = new AbortController();
+    let p1Reads = 0;
+    fetchMock.mockImplementation(async (url, init) => {
+      if (url.includes('/projects/p1/properties') && init?.method !== 'PATCH') {
+        // The second read is the fresh one just before the write
+        p1Reads++;
+        if (p1Reads === 2) gone.abort();
+      }
+      return base(url, init);
+    });
+    const { PUT } = await import('@/app/api/github/repos/route');
+    const response = await PUT(
+      new NextRequest('https://zapdesk.test/api/github/repos', {
+        method: 'PUT',
+        headers: { 'x-devops-org': 'acme', 'content-type': 'application/json' },
+        body: JSON.stringify({ installationId: 12, assignments: { 'contoso/portal': 'p1' } }),
+        signal: gone.signal,
+      })
+    );
+    expect(response.status).toBe(503);
+    expect(writes()).toHaveLength(0);
+  });
+
   it('writes nothing once its time is up', async () => {
     world(['p1', 'p2']);
     // Every later clock reading is past the 40-second budget
