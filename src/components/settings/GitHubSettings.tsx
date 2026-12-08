@@ -88,6 +88,11 @@ const RESULT_MESSAGES: Record<string, { text: string; ok: boolean }> = {
 /** Past this many repositories, a search box is shown. */
 const SEARCH_FROM = 10;
 
+/** How long to wait for the settings to load before showing an error. */
+const LOAD_TIMEOUT_MS = 30_000;
+/** How long to wait for a save or disconnect, which writes to several projects. */
+const SAVE_TIMEOUT_MS = 60_000;
+
 const messageStyle = (ok: boolean) => ({
   backgroundColor: ok
     ? 'color-mix(in srgb, var(--color-success) 10%, transparent)'
@@ -156,6 +161,9 @@ export default function GitHubSettings({ org }: { org: string }) {
 
   useEffect(() => {
     let cancelled = false;
+    // Cancelled when the page moves on, and given up on if it never answers
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), LOAD_TIMEOUT_MS);
     (async () => {
       let loaded: Settings | null = null;
       let error: string | null = null;
@@ -163,11 +171,14 @@ export default function GitHubSettings({ org }: { org: string }) {
         const query = grant ? `?grant=${encodeURIComponent(grant)}` : '';
         const response = await fetch(`/api/github/repos${query}`, {
           headers: { 'x-devops-org': org },
+          signal: controller.signal,
         });
         if (response.ok) loaded = (await response.json()) as Settings;
         else error = 'Could not load the GitHub settings';
       } catch {
         error = 'Could not load the GitHub settings';
+      } finally {
+        clearTimeout(timeout);
       }
       if (cancelled) return;
       // An hour has passed since signing in to GitHub: forget it and say so
@@ -185,6 +196,8 @@ export default function GitHubSettings({ org }: { org: string }) {
     })();
     return () => {
       cancelled = true;
+      clearTimeout(timeout);
+      controller.abort();
     };
   }, [org, reloadKey, grant]);
 
@@ -217,7 +230,11 @@ export default function GitHubSettings({ org }: { org: string }) {
     try {
       const response = await fetch(
         `/api/github/repos?installationId=${encodeURIComponent(String(installationId))}`,
-        { method: 'DELETE', headers: { 'x-devops-org': org } }
+        {
+          method: 'DELETE',
+          headers: { 'x-devops-org': org },
+          signal: AbortSignal.timeout(SAVE_TIMEOUT_MS),
+        }
       );
       const data = (await response.json().catch(() => ({}))) as { error?: string };
       setResult(
@@ -464,7 +481,9 @@ export default function GitHubSettings({ org }: { org: string }) {
               <InstallationCard
                 key={selected.id}
                 org={org}
-                grant={selected.pending ? grant : null}
+                // Always sent: it may be the only proof the user may change an
+                // installation connected to projects they cannot edit
+                grant={grant}
                 installation={selected}
                 projects={projects}
                 onSaved={(text) => {
@@ -534,6 +553,7 @@ function InstallationCard({
       const response = await fetch('/api/github/repos', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', 'x-devops-org': org },
+        signal: AbortSignal.timeout(SAVE_TIMEOUT_MS),
         body: JSON.stringify({
           installationId: installation.id,
           assignments: draft,
@@ -562,7 +582,11 @@ function InstallationCard({
     try {
       const response = await fetch(
         `/api/github/repos?installationId=${encodeURIComponent(String(installation.id))}`,
-        { method: 'DELETE', headers: { 'x-devops-org': org } }
+        {
+          method: 'DELETE',
+          headers: { 'x-devops-org': org },
+          signal: AbortSignal.timeout(SAVE_TIMEOUT_MS),
+        }
       );
       const data = (await response.json().catch(() => ({}))) as { error?: string };
       if (response.ok) onSaved(`Removed ${name} from ZapDesk.`);
@@ -685,7 +709,7 @@ function InstallationCard({
                         type="checkbox"
                         aria-label={`Show ${repo.fullName}`}
                         checked={projectId !== null}
-                        disabled={locked || (projectId === null && !defaultProject)}
+                        disabled={busy || locked || (projectId === null && !defaultProject)}
                         onChange={(e) =>
                           setDraft((d) => ({
                             ...d,
@@ -735,6 +759,8 @@ function InstallationCard({
                           className="input py-1 text-sm"
                           aria-label={`Project for ${repo.fullName}`}
                           value={projectId}
+                          // Locked while saving, so no change is lost when the page reloads
+                          disabled={busy}
                           onChange={(e) =>
                             setDraft((d) => ({ ...d, [repo.fullName]: e.target.value }))
                           }

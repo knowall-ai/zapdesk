@@ -48,7 +48,12 @@ export default function SettingsPage() {
         </div>
 
         {selectedOrganization?.accountName ? (
-          <GitHubSettings org={selectedOrganization.accountName} />
+          // Keyed by organization: switching starts the page afresh, so nothing
+          // loaded or ticked for one organization can be saved into another
+          <GitHubSettings
+            key={selectedOrganization.accountName}
+            org={selectedOrganization.accountName}
+          />
         ) : (
           <p style={{ color: 'var(--text-secondary)' }}>Choose an organisation at the top first.</p>
         )}
