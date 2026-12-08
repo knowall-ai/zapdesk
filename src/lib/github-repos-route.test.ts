@@ -185,6 +185,54 @@ describe('PUT /api/github/repos', () => {
     });
   });
 
+  it('lists nothing from a sign-in whose repositories changed since, even under the same name', async () => {
+    world(['p2']);
+    // Installation 34 is reached only through the grant. When the user signed
+    // in, its repository had id 999; now it is 1001, under the same name.
+    const grant = signInstallationGrant({
+      installationIds: [34],
+      repoDigests: { '34': repoListDigest([999]) },
+      org: 'acme',
+      user: 'u1',
+    });
+    const { GET } = await import('@/app/api/github/repos/route');
+    const response = await GET(
+      new NextRequest(`https://zapdesk.test/api/github/repos?grant=${encodeURIComponent(grant)}`, {
+        headers: { 'x-devops-org': 'acme' },
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const data = await response.json();
+    const installation = data.installations.find((i: { id: number }) => i.id === 34);
+    expect(installation.error).toMatch(/changed since you signed in/);
+    // No repository names, counts or settings link for it
+    expect(installation.repos).toBeUndefined();
+    expect(installation.settingsUrl).toBeUndefined();
+    expect(JSON.stringify(data)).not.toContain('contoso/portal');
+  });
+
+  it('lists a sign-in installation whose repositories are unchanged', async () => {
+    world(['p2']);
+    const grant = signInstallationGrant({
+      installationIds: [34],
+      repoDigests: { '34': repoListDigest([1001]) },
+      org: 'acme',
+      user: 'u1',
+    });
+    const { GET } = await import('@/app/api/github/repos/route');
+    const response = await GET(
+      new NextRequest(`https://zapdesk.test/api/github/repos?grant=${encodeURIComponent(grant)}`, {
+        headers: { 'x-devops-org': 'acme' },
+      })
+    );
+    const data = await response.json();
+    const installation = data.installations.find((i: { id: number }) => i.id === 34);
+    expect(installation.repos.map((r: { fullName: string }) => r.fullName)).toEqual([
+      'contoso/portal',
+    ]);
+  });
+
   it('asks for a new sign-in when the repositories changed since, even under the same name', async () => {
     world(['p2']);
     // Signed in when the app read a different repository (id 999): one added
