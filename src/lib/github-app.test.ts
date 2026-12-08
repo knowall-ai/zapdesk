@@ -2,12 +2,17 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createHmac, createVerify, generateKeyPairSync } from 'crypto';
 import {
   appJwt,
+  repoListDigest,
   appProjectRepos,
   clearGitHubAppCaches,
   signConnectState,
+  signInstallationGrant,
   readProjectInstallation,
   userCanAccessInstallation,
+  userGitHub,
+  installUrl,
   verifyConnectState,
+  verifyInstallationGrant,
   verifyWebhookSignature,
   writeProjectInstallation,
   type GitHubAppConfig,
@@ -70,6 +75,32 @@ describe('connect state', () => {
   });
 });
 
+describe('installation grant', () => {
+  const now = 1_000_000;
+  const who = { org: 'acme', user: 'u1' };
+  const grant = { installationIds: [12], ...who };
+
+  it('round-trips for the same user and organization, any case', () => {
+    const signed = signInstallationGrant(grant, now, 'secret');
+    expect(verifyInstallationGrant(signed, who, now, 'secret')?.installationIds).toEqual([12]);
+    expect(
+      verifyInstallationGrant(signed, { org: 'ACME', user: 'u1' }, now, 'secret')
+    ).not.toBeNull();
+  });
+
+  it('rejects a changed, forged, expired or misdirected grant', () => {
+    const signed = signInstallationGrant(grant, now, 'secret');
+    const [, signature] = signed.split('.');
+    const changed = `${Buffer.from(JSON.stringify({ ...grant, installationIds: [99], exp: now + 1e9 })).toString('base64url')}.${signature}`;
+    expect(verifyInstallationGrant(changed, who, now, 'secret')).toBeNull();
+    expect(verifyInstallationGrant(signed, who, now, 'other-secret')).toBeNull();
+    expect(verifyInstallationGrant(signed, who, now + 2 * 60 * 60 * 1000, 'secret')).toBeNull();
+    expect(verifyInstallationGrant(signed, { org: 'acme', user: 'u2' }, now, 'secret')).toBeNull();
+    expect(verifyInstallationGrant(signed, { org: 'other', user: 'u1' }, now, 'secret')).toBeNull();
+    expect(verifyInstallationGrant(null, who, now, 'secret')).toBeNull();
+  });
+});
+
 describe('webhook signature', () => {
   it('accepts only GitHub-signed bodies', () => {
     const body = '{"action":"opened"}';
@@ -105,6 +136,90 @@ describe('with GitHub and Azure DevOps', () => {
 
     expect(await userCanAccessInstallation(config, 'code', 12)).toBe(true);
     expect(await userCanAccessInstallation(config, 'code', 99)).toBe(false);
+  });
+
+  /**
+   * GitHub for the sign-in tests: installation 12 (Contoso) has two
+   * repositories, installation 34 (Fabrikam) has two, 56 is on a personal
+   * account. `adminOn` lists the repositories the user administers.
+   */
+  function signInWorld(adminOn: string[]) {
+    const ids: Record<string, number> = {
+      'contoso/portal': 1,
+      'contoso/api': 2,
+      'fabrikam/web': 3,
+      'fabrikam/data': 4,
+      'alex-morgan/notes': 5,
+    };
+    const repos: Record<number, string[]> = {
+      12: ['contoso/portal', 'contoso/api'],
+      34: ['fabrikam/web', 'fabrikam/data'],
+      56: ['alex-morgan/notes'],
+    };
+    fetchMock.mockImplementation(async (url, init) => {
+      if (url.includes('/login/oauth/access_token')) return Response.json({ access_token: 'user' });
+      if (url.endsWith('/user')) return Response.json({ id: 100, login: 'alex-morgan' });
+      if (url.includes('/user/installations?')) {
+        return Response.json({
+          installations: [
+            { id: 12, account: { id: 500, login: 'contoso', type: 'Organization' } },
+            { id: 34, account: { id: 600, login: 'fabrikam', type: 'Organization' } },
+            { id: 56, account: { id: 100, login: 'alex-morgan', type: 'User' } },
+          ],
+        });
+      }
+      // The repositories of an installation this user can reach, with their permission
+      const mine = /\/user\/installations\/(\d+)\/repositories/.exec(url);
+      if (mine) {
+        return Response.json({
+          repositories: repos[Number(mine[1])].map((name) => ({
+            id: ids[name],
+            full_name: name,
+            permissions: { admin: adminOn.includes(name) },
+          })),
+        });
+      }
+      const token = /\/app\/installations\/(\d+)\/access_tokens/.exec(url);
+      if (token && init?.method === 'POST') {
+        return Response.json({ token: `inst-${token[1]}`, expires_at: '2099-01-01T00:00:00Z' });
+      }
+      // How many repositories the App can read, asked with the installation token
+      if (url.includes('/installation/repositories')) {
+        const id = Number(
+          String((init?.headers as Record<string, string>).Authorization).split('-')[1]
+        );
+        return Response.json({ total_count: repos[id].length, repositories: [] });
+      }
+      return new Response('{}', { status: 404 });
+    });
+  }
+
+  it('offers an organisation only when the user administers every repository the app reads', async () => {
+    // Admin of all of Contoso's; only one of Fabrikam's
+    signInWorld(['contoso/portal', 'contoso/api', 'fabrikam/web', 'alex-morgan/notes']);
+
+    expect(await userGitHub(config, 'code')).toEqual({
+      login: 'alex-morgan',
+      manageableInstallationIds: [12],
+      // A fingerprint of the repositories checked, so later changes are noticed
+      repoDigests: { '12': repoListDigest([1, 2]) },
+      // Fabrikam is left out, and so is the personal account
+      accounts: [{ id: 500, login: 'contoso', type: 'Organization', installationId: 12 }],
+    });
+  });
+
+  it('offers nothing to someone who can only see a repository', async () => {
+    signInWorld([]);
+    expect((await userGitHub(config, 'code'))?.manageableInstallationIds).toEqual([]);
+  });
+
+  it('sends an install for a chosen organisation straight to it', () => {
+    expect(installUrl(config, 'st', 600)).toBe(
+      'https://github.com/apps/zapdesk/installations/new/permissions?target_id=600&state=st'
+    );
+    expect(installUrl(config, 'st')).toBe(
+      'https://github.com/apps/zapdesk/installations/new?state=st'
+    );
   });
 
   it('refuses when the code cannot be exchanged', async () => {
@@ -205,5 +320,39 @@ describe('with GitHub and Azure DevOps', () => {
     expect(mapping.projectRepos).toEqual({ 'Help Desk': ['acme-gh/portal', 'acme-gh/API'] });
     expect(mapping.tokens).toEqual({ 'acme-gh/portal': 'inst-12', 'acme-gh/api': 'inst-12' });
     expect(mapping.failed).toEqual([]);
+  });
+
+  it('shows only the repositories ticked for a project, and none when none are', async () => {
+    const links: Record<string, unknown> = {
+      p1: { installationId: 12, account: 'acme-gh', repos: ['ACME-GH/api', 'acme-gh/removed'] },
+      p2: { installationId: 12, account: 'acme-gh', repos: [] },
+    };
+    fetchMock.mockImplementation(async (url, init) => {
+      const project = /\/projects\/(p\d)\/properties/.exec(url)?.[1];
+      if (project) {
+        return Response.json({
+          value: [{ name: 'ZapDesk.GitHubInstallation', value: JSON.stringify(links[project]) }],
+        });
+      }
+      if (url.includes('/app/installations/12/access_tokens') && init?.method === 'POST') {
+        return Response.json({ token: 'inst-12', expires_at: '2099-01-01T00:00:00Z' });
+      }
+      if (url.includes('/installation/repositories')) {
+        return Response.json({
+          repositories: [{ full_name: 'acme-gh/portal' }, { full_name: 'acme-gh/API' }],
+        });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const projects = [
+      { id: 'p1', name: 'Help Desk', url: '', state: 'wellFormed' },
+      { id: 'p2', name: 'Internal', url: '', state: 'wellFormed' },
+    ];
+    const mapping = await appProjectRepos(config, 'acme', projects, 'user-token');
+
+    // Ticked and still readable; a repository GitHub no longer allows drops out
+    expect(mapping.projectRepos).toEqual({ 'Help Desk': ['acme-gh/API'] });
+    expect(mapping.tokens).toEqual({ 'acme-gh/api': 'inst-12' });
   });
 });
