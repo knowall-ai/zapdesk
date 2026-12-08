@@ -90,12 +90,17 @@ const SEARCH_FROM = 10;
 
 /** How long to wait for the settings to load before showing an error. */
 const LOAD_TIMEOUT_MS = 30_000;
-/** How long to wait for a save or disconnect, which writes to several projects. */
-const SAVE_TIMEOUT_MS = 60_000;
+/**
+ * How long to wait for a save or disconnect, which writes to several projects.
+ * Longer than the server's own limit (it starts no write after 40 seconds and
+ * finishes the last one by about 70), so once the page gives up, nothing from
+ * that request can still be saved and undo a later change.
+ */
+const SAVE_TIMEOUT_MS = 90_000;
 
 /** Said when a save or disconnect got no answer in time: it may still finish. */
 const UNSURE =
-  'ZapDesk did not hear back in time, so the change may still be saving. Reload the page before changing anything else.';
+  'ZapDesk did not hear back in time, so part of the change may not have been saved. Reload the page to see what was saved before changing anything else.';
 
 /** True for a request that was given up on (timed out or cancelled), not one that failed. */
 function gaveUp(error: unknown): boolean {

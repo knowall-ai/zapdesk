@@ -116,6 +116,29 @@ const CHANGED = 'The GitHub connection changed while saving. Reload the page and
 /** Thrown when a project's link is not what the change was planned against. */
 class LinkChangedError extends Error {}
 
+/**
+ * How long after a save or disconnect starts it may still begin writing.
+ *
+ * One write takes at most two Azure DevOps calls of 15 seconds each, so
+ * nothing is written later than about 70 seconds after the request started.
+ * The GitHub page gives up after 90 seconds, so once it says it gave up, no
+ * write from that request can land afterwards and undo a later save.
+ */
+const WRITE_BUDGET_MS = 40_000;
+
+/** Thrown when a change runs out of time, or its caller has gone, before a write. */
+class StoppedError extends Error {}
+
+const STOPPED =
+  'This took too long, so ZapDesk stopped before saving everything. Reload the page to see what was saved.';
+
+/** Stop before the next write when the time is up or the browser gave up. */
+function checkStillWanted(request: NextRequest, startedAt: number): void {
+  if (request.signal.aborted || Date.now() - startedAt > WRITE_BUDGET_MS) {
+    throw new StoppedError();
+  }
+}
+
 /** The same installation and the same chosen repositories (order and case aside). */
 function sameLink(a: ProjectInstallation | null, b: ProjectInstallation | null): boolean {
   if ((a?.installationId ?? null) !== (b?.installationId ?? null)) return false;
@@ -296,6 +319,7 @@ export async function GET(request: NextRequest) {
  * user can see is removed; Azure DevOps checks they may edit each one.
  */
 export async function DELETE(request: NextRequest) {
+  const startedAt = Date.now();
   const ctx = await context(request);
   if ('error' in ctx) return ctx.error;
 
@@ -328,12 +352,16 @@ export async function DELETE(request: NextRequest) {
     }
 
     for (const entry of linked) {
+      checkStillWanted(request, startedAt);
       await writeChecked(ctx.org, entry.projectId, ctx.accessToken, entry.link, null);
     }
     return NextResponse.json({ success: true, changed: linked.length });
   } catch (error) {
     if (error instanceof LinkChangedError) {
       return NextResponse.json({ error: CHANGED }, { status: 409 });
+    }
+    if (error instanceof StoppedError) {
+      return NextResponse.json({ error: STOPPED }, { status: 503 });
     }
     console.error('[GitHub App] Could not remove the installation:', error);
     return NextResponse.json(
@@ -347,6 +375,7 @@ export async function DELETE(request: NextRequest) {
 const PUT_FIELDS = new Set(['installationId', 'assignments', 'grant']);
 
 export async function PUT(request: NextRequest) {
+  const startedAt = Date.now();
   const ctx = await context(request);
   if ('error' in ctx) return ctx.error;
 
@@ -452,6 +481,7 @@ export async function PUT(request: NextRequest) {
     }
 
     for (const write of plan.writes) {
+      checkStillWanted(request, startedAt);
       const before = links.find((entry) => entry.projectId === write.projectId)?.link ?? null;
       await writeChecked(ctx.org, write.projectId, ctx.accessToken, before, write.value);
     }
@@ -459,6 +489,9 @@ export async function PUT(request: NextRequest) {
   } catch (error) {
     if (error instanceof LinkChangedError) {
       return NextResponse.json({ error: CHANGED }, { status: 409 });
+    }
+    if (error instanceof StoppedError) {
+      return NextResponse.json({ error: STOPPED }, { status: 503 });
     }
     console.error('[GitHub App] Could not save the repository settings:', error);
     const status = (error as { status?: number }).status;
