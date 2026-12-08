@@ -1,0 +1,119 @@
+import { describe, it, expect } from 'vitest';
+import {
+  filterStandupByPerson,
+  matchPerson,
+  personNameOf,
+  type BoardPerson,
+} from './kanban-person';
+import type { StandupData, StandupWorkItem } from '@/types';
+
+const people: BoardPerson[] = [
+  { name: 'Alex Morgan', emails: ['alex.morgan@example.com'] },
+  { name: 'Sam Taylor', emails: ['Sam.Taylor@example.com'] },
+  { name: 'Samira Khan', emails: ['samira@example.com'] },
+  { name: 'Unassigned', emails: [] },
+];
+
+describe('matchPerson (#751)', () => {
+  it('matches a whole display name, whatever its case', () => {
+    expect(matchPerson('sam taylor', people)).toEqual({ kind: 'match', name: 'Sam Taylor' });
+  });
+
+  it('matches an email, whatever its case', () => {
+    expect(matchPerson('SAM.TAYLOR@EXAMPLE.COM', people)).toEqual({
+      kind: 'match',
+      name: 'Sam Taylor',
+    });
+  });
+
+  it('matches a part of a name that only one person has', () => {
+    expect(matchPerson('  morgan ', people)).toEqual({ kind: 'match', name: 'Alex Morgan' });
+  });
+
+  it('prefers a whole name to a part another name shares', () => {
+    const twins: BoardPerson[] = [
+      { name: 'Sam', emails: [] },
+      { name: 'Sam Taylor', emails: [] },
+    ];
+    expect(matchPerson('sam', twins)).toEqual({ kind: 'match', name: 'Sam' });
+  });
+
+  it('says who matched when a part fits more than one person', () => {
+    expect(matchPerson('sam', people)).toEqual({
+      kind: 'ambiguous',
+      requested: 'sam',
+      names: ['Sam Taylor', 'Samira Khan'],
+    });
+  });
+
+  it('reports no one when nobody fits, keeping the text as typed', () => {
+    expect(matchPerson(' Jordan ', people)).toEqual({ kind: 'none', requested: 'Jordan' });
+  });
+
+  it('does not match a part of an email', () => {
+    expect(matchPerson('example.com', people)).toEqual({
+      kind: 'none',
+      requested: 'example.com',
+    });
+  });
+
+  it('asks for no one when the parameter is missing or blank', () => {
+    expect(matchPerson(null, people)).toBeNull();
+    expect(matchPerson('   ', people)).toBeNull();
+  });
+});
+
+const card = (id: number, displayName?: string): StandupWorkItem =>
+  ({
+    id,
+    assignee: displayName ? { id: `u${id}`, displayName, email: `${id}@example.com` } : undefined,
+  }) as StandupWorkItem;
+
+const board = {
+  date: '2026-12-08',
+  columns: [
+    { name: 'New', category: 'Proposed' },
+    { name: 'Active', category: 'InProgress' },
+  ],
+  projects: [
+    {
+      projectName: 'Contoso Ltd',
+      columns: [
+        { name: 'New', category: 'Proposed', items: [card(1, 'Alex Morgan'), card(2)] },
+        { name: 'Active', category: 'InProgress', items: [card(3, 'Sam Taylor')] },
+      ],
+    },
+    {
+      projectName: 'ABC Inc',
+      columns: [{ name: 'Active', category: 'InProgress', items: [card(4, 'Alex Morgan')] }],
+    },
+  ],
+  summary: { columnCounts: { New: 2, Active: 2 }, projectCount: 2 },
+} as unknown as StandupData;
+
+describe('filterStandupByPerson (#751)', () => {
+  it("keeps only that person's cards and recounts the tiles", () => {
+    const narrowed = filterStandupByPerson(board, 'Alex Morgan')!;
+    const ids = narrowed.projects.flatMap((p) =>
+      p.columns.flatMap((c) => c.items.map((i) => i.id))
+    );
+    expect(ids).toEqual([1, 4]);
+    expect(narrowed.summary).toEqual({ columnCounts: { New: 1, Active: 1 }, projectCount: 2 });
+  });
+
+  it('drops projects the person has nothing in', () => {
+    const narrowed = filterStandupByPerson(board, 'Sam Taylor')!;
+    expect(narrowed.projects.map((p) => p.projectName)).toEqual(['Contoso Ltd']);
+    expect(narrowed.summary.projectCount).toBe(1);
+  });
+
+  it('can narrow to the Unassigned group', () => {
+    const narrowed = filterStandupByPerson(board, personNameOf(card(9)))!;
+    expect(narrowed.summary.columnCounts).toEqual({ New: 1, Active: 0 });
+  });
+
+  it('leaves the board alone when no person is chosen', () => {
+    expect(filterStandupByPerson(board, null)).toBe(board);
+    expect(filterStandupByPerson(null, 'Alex Morgan')).toBeNull();
+  });
+});
