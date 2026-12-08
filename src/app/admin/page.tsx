@@ -130,7 +130,8 @@ export default function AdminPage() {
             </h1>
           </div>
           <p className="mt-2" style={{ color: 'var(--text-secondary)' }}>
-            System configuration and process template management.
+            System configuration and process template management. GitHub repositories are under
+            Settings → GitHub.
           </p>
         </div>
 

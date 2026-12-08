@@ -24,6 +24,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   Star,
+  Github,
 } from 'lucide-react';
 import ZapDeskIcon from '@/components/common/ZapDeskIcon';
 import {
@@ -70,6 +71,7 @@ const mainNavItems = [
     icon: <CalendarCheck size={20} />,
     href: '/monthly-checkpoint',
   },
+  { id: 'github', name: 'GitHub', icon: <Github size={20} />, href: '/setting' },
   { id: 'admin', name: 'Admin', icon: <Settings size={20} />, href: '/admin' },
 ];
 

@@ -280,6 +280,28 @@ describe('with GitHub and Azure DevOps', () => {
     expect(reads()).toHaveLength(3);
   });
 
+  it('forgets the cached link even when the write times out', async () => {
+    fetchMock.mockImplementation(async (_url, init) => {
+      // The write gets no answer in time; Azure DevOps may still have saved it
+      if (init?.method === 'PATCH') throw new DOMException('timed out', 'TimeoutError');
+      return Response.json({
+        value: [
+          {
+            name: 'ZapDesk.GitHubInstallation',
+            value: JSON.stringify({ installationId: 12, account: 'acme-gh' }),
+          },
+        ],
+      });
+    });
+    const reads = () => fetchMock.mock.calls.filter(([, init]) => init?.method !== 'PATCH');
+
+    await readProjectInstallation('acme', 'p1', 'alice-token');
+    await expect(writeProjectInstallation('acme', 'p1', 'alice-token', null)).rejects.toThrow();
+    // Asked again, not answered from the copy made before the write
+    await readProjectInstallation('acme', 'p1', 'alice-token');
+    expect(reads()).toHaveLength(2);
+  });
+
   it('passes on a refusal from Azure DevOps', async () => {
     fetchMock.mockResolvedValue(new Response('{}', { status: 403 }));
     await expect(

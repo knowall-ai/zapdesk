@@ -320,6 +320,66 @@ describe('PUT /api/github/repos', () => {
     expect((await response.json()).error).toMatch(/expired/);
   });
 
+  it('writes nothing once the browser has given up on the save', async () => {
+    world(['p1', 'p2']);
+    const { PUT } = await import('@/app/api/github/repos/route');
+    const gone = new AbortController();
+    gone.abort();
+    const response = await PUT(
+      new NextRequest('https://zapdesk.test/api/github/repos', {
+        method: 'PUT',
+        headers: { 'x-devops-org': 'acme', 'content-type': 'application/json' },
+        body: JSON.stringify({ installationId: 12, assignments: { 'contoso/portal': 'p1' } }),
+        signal: gone.signal,
+      })
+    );
+    expect(response.status).toBe(503);
+    expect(writes()).toHaveLength(0);
+  });
+
+  it('writes nothing when the browser gives up during the last read before a write', async () => {
+    world(['p1', 'p2']);
+    const base = fetchMock.getMockImplementation()!;
+    const gone = new AbortController();
+    let p1Reads = 0;
+    fetchMock.mockImplementation(async (url, init) => {
+      if (url.includes('/projects/p1/properties') && init?.method !== 'PATCH') {
+        // The second read is the fresh one just before the write
+        p1Reads++;
+        if (p1Reads === 2) gone.abort();
+      }
+      return base(url, init);
+    });
+    const { PUT } = await import('@/app/api/github/repos/route');
+    const response = await PUT(
+      new NextRequest('https://zapdesk.test/api/github/repos', {
+        method: 'PUT',
+        headers: { 'x-devops-org': 'acme', 'content-type': 'application/json' },
+        body: JSON.stringify({ installationId: 12, assignments: { 'contoso/portal': 'p1' } }),
+        signal: gone.signal,
+      })
+    );
+    expect(response.status).toBe(503);
+    expect(writes()).toHaveLength(0);
+  });
+
+  it('writes nothing once its time is up', async () => {
+    world(['p1', 'p2']);
+    // Every later clock reading is past the 40-second budget
+    const start = Date.now();
+    let first = true;
+    vi.spyOn(Date, 'now').mockImplementation(() => {
+      if (first) {
+        first = false;
+        return start;
+      }
+      return start + 41_000;
+    });
+    const response = await put({ installationId: 12, assignments: { 'contoso/portal': 'p1' } });
+    expect(response.status).toBe(503);
+    expect(writes()).toHaveLength(0);
+  });
+
   it('rejects a malformed body', async () => {
     world(['p1']);
     expect((await put({ installationId: 'x', assignments: {} })).status).toBe(400);
