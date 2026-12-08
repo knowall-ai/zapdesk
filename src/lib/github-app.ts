@@ -224,6 +224,8 @@ export async function installationRepos(
 
 /** A repository the installation may read, as the settings page lists it. */
 export interface InstallationRepo {
+  /** GitHub's id for the repository: unlike the name, it is never reused. */
+  id: number;
   fullName: string;
   private: boolean;
   archived: boolean;
@@ -255,6 +257,7 @@ export async function installationRepoDetails(
     const data = (await response.json()) as {
       total_count?: number;
       repositories?: Array<{
+        id: number;
         full_name: string;
         private?: boolean;
         archived?: boolean;
@@ -264,6 +267,7 @@ export async function installationRepoDetails(
     const batch = data.repositories ?? [];
     repos.push(
       ...batch.map((repo) => ({
+        id: repo.id,
         fullName: repo.full_name,
         private: repo.private === true,
         archived: repo.archived === true,
@@ -512,12 +516,13 @@ async function exchangeCode(config: GitHubAppConfig, code: string): Promise<stri
 }
 
 /**
- * A short fingerprint of a repository list, ignoring order and case. A grant
- * keeps one per installation, so a repository added to the App after the
- * user signed in is noticed instead of shown to them.
+ * A short fingerprint of a set of repositories, by GitHub's ids (which, unlike
+ * names, are never reused), ignoring order. A grant keeps one per
+ * installation, so a repository added to the App after the user signed in is
+ * noticed instead of shown to them, even one reusing a removed one's name.
  */
-export function repoListDigest(fullNames: string[]): string {
-  const list = fullNames.map((name) => name.toLowerCase()).sort();
+export function repoListDigest(repoIds: number[]): string {
+  const list = repoIds.map(String).sort();
   return createHash('sha256').update(list.join('\n')).digest('hex').slice(0, 32);
 }
 
@@ -543,7 +548,7 @@ async function userAdministersInstallation(
   if (total === 0 || total > MAX_REPO_PAGES * 100) return null;
 
   // The ones this user can reach, each with their permission on it
-  const names: string[] = [];
+  const ids: number[] = [];
   for (let page = 1; page <= MAX_REPO_PAGES; page++) {
     const response = await gitHub(
       `/user/installations/${installationId}/repositories?per_page=100&page=${page}`,
@@ -551,14 +556,14 @@ async function userAdministersInstallation(
     );
     if (!response.ok) return null;
     const data = (await response.json()) as {
-      repositories?: Array<{ full_name?: string; permissions?: { admin?: boolean } }>;
+      repositories?: Array<{ id?: number; permissions?: { admin?: boolean } }>;
     };
     const batch = data.repositories ?? [];
     if (batch.some((repo) => repo.permissions?.admin !== true)) return null;
-    names.push(...batch.map((repo) => repo.full_name ?? ''));
+    ids.push(...batch.map((repo) => repo.id ?? 0));
     if (batch.length < 100) break;
   }
-  return names.length === total ? repoListDigest(names) : null;
+  return ids.length === total && !ids.includes(0) ? repoListDigest(ids) : null;
 }
 
 /**

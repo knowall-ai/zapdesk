@@ -144,6 +144,13 @@ describe('with GitHub and Azure DevOps', () => {
    * account. `adminOn` lists the repositories the user administers.
    */
   function signInWorld(adminOn: string[]) {
+    const ids: Record<string, number> = {
+      'contoso/portal': 1,
+      'contoso/api': 2,
+      'fabrikam/web': 3,
+      'fabrikam/data': 4,
+      'alex-morgan/notes': 5,
+    };
     const repos: Record<number, string[]> = {
       12: ['contoso/portal', 'contoso/api'],
       34: ['fabrikam/web', 'fabrikam/data'],
@@ -166,6 +173,7 @@ describe('with GitHub and Azure DevOps', () => {
       if (mine) {
         return Response.json({
           repositories: repos[Number(mine[1])].map((name) => ({
+            id: ids[name],
             full_name: name,
             permissions: { admin: adminOn.includes(name) },
           })),
@@ -194,7 +202,7 @@ describe('with GitHub and Azure DevOps', () => {
       login: 'alex-morgan',
       manageableInstallationIds: [12],
       // A fingerprint of the repositories checked, so later changes are noticed
-      repoDigests: { '12': repoListDigest(['contoso/portal', 'contoso/api']) },
+      repoDigests: { '12': repoListDigest([1, 2]) },
       // Fabrikam is left out, and so is the personal account
       accounts: [{ id: 500, login: 'contoso', type: 'Organization', installationId: 12 }],
     });

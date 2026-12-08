@@ -101,9 +101,9 @@ function viaProject(installationId: number, links: ProjectLink[], manageable: Se
 function grantStillCovers(
   grant: { repoDigests?: Record<string, string> } | null,
   installationId: number,
-  repoNames: string[]
+  repoIds: number[]
 ): boolean {
-  return grant?.repoDigests?.[String(installationId)] === repoListDigest(repoNames);
+  return grant?.repoDigests?.[String(installationId)] === repoListDigest(repoIds);
 }
 
 const ACCESS_CHANGED =
@@ -201,7 +201,7 @@ async function installationView(
       !grantStillCovers(
         grant,
         installationId,
-        repos.map((repo) => repo.fullName)
+        repos.map((repo) => repo.id)
       )
     ) {
       return { id: installationId, error: ACCESS_CHANGED };
@@ -409,7 +409,7 @@ export async function PUT(request: NextRequest) {
       !grantStillCovers(
         grant,
         installationId,
-        repos.map((repo) => repo.fullName)
+        repos.map((repo) => repo.id)
       )
     ) {
       return NextResponse.json({ error: ACCESS_CHANGED }, { status: 401 });

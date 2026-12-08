@@ -54,7 +54,7 @@ function world(editable: string[]) {
       return Response.json({ token: 'inst', expires_at: '2099-01-01T00:00:00Z' });
     }
     if (url.includes('/installation/repositories')) {
-      return Response.json({ repositories: [{ full_name: 'contoso/portal' }] });
+      return Response.json({ repositories: [{ id: 1001, full_name: 'contoso/portal' }] });
     }
     if (url.includes('/app/installations/12')) {
       return Response.json({ id: 12, account: { login: 'contoso', type: 'Organization' } });
@@ -165,7 +165,7 @@ describe('PUT /api/github/repos', () => {
     world(['p2']);
     const grant = signInstallationGrant({
       installationIds: [34],
-      repoDigests: { '34': repoListDigest(['contoso/portal']) },
+      repoDigests: { '34': repoListDigest([1001]) },
       org: 'acme',
       user: 'u1',
     });
@@ -185,12 +185,13 @@ describe('PUT /api/github/repos', () => {
     });
   });
 
-  it('asks for a new sign-in when the app gained a repository since', async () => {
+  it('asks for a new sign-in when the repositories changed since, even under the same name', async () => {
     world(['p2']);
-    // Signed in when the app read only an older repository
+    // Signed in when the app read a different repository (id 999): one added
+    // since, or one replaced by a new repository under the same name
     const grant = signInstallationGrant({
       installationIds: [34],
-      repoDigests: { '34': repoListDigest(['contoso/old-one']) },
+      repoDigests: { '34': repoListDigest([999]) },
       org: 'acme',
       user: 'u1',
     });

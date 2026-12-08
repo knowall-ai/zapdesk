@@ -29,7 +29,9 @@ function world(reachable: number[], devOpsStatus = 200, owned: number[] = reacha
     const mine = /\/user\/installations\/(\d+)\/repositories/.exec(url);
     if (mine) {
       const id = Number(mine[1]);
-      return Response.json({ repositories: [{ permissions: { admin: owned.includes(id) } }] });
+      return Response.json({
+        repositories: [{ id: id * 100, permissions: { admin: owned.includes(id) } }],
+      });
     }
     if (url.includes('/user/installations')) {
       return Response.json({
