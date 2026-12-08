@@ -3,7 +3,10 @@ import { getServerSessionWithToken } from '@/lib/server-session';
 import {
   getInstallation,
   gitHubAppConfig,
+  readProjectInstallation,
+  signInstallationGrant,
   userCanAccessInstallation,
+  userGitHub,
   verifyConnectState,
   writeProjectInstallation,
 } from '@/lib/github-app';
@@ -35,9 +38,12 @@ export async function GET(request: NextRequest) {
     return NextResponse.redirect(`${appBaseUrl()}/projects?github=expired`);
   }
 
+  // Back to where the admin started: Settings → GitHub, or the project page
   const back = (result: string) =>
     NextResponse.redirect(
-      `${appBaseUrl()}/projects/${encodeURIComponent(state.projectId)}?github=${result}`
+      state.from === 'settings'
+        ? `${appBaseUrl()}/setting?github=${result}#github`
+        : `${appBaseUrl()}/projects/${encodeURIComponent(state.projectId)}?github=${result}`
     );
 
   const config = gitHubAppConfig();
@@ -45,6 +51,46 @@ export async function GET(request: NextRequest) {
 
   // An org member without rights asked their GitHub admin to approve it
   if (params.get('setup_action') === 'request') return back('requested');
+
+  // From Settings → GitHub, after signing in or installing. Nothing is saved yet:
+  // the admin first ticks which repositories show, and under which projects.
+  // They get a signed grant for the installations on organisations they own,
+  // and the one they just installed, which the page sends back when it lists
+  // and saves repositories.
+  if (state.from === 'settings') {
+    const code = params.get('code');
+    if (!code) return back('failed');
+    try {
+      const github = await userGitHub(config, code);
+      if (!github) return back('failed');
+      const reachable = github.installationIds;
+      const installed = Number(params.get('installation_id'));
+      if (installed && !reachable.includes(installed)) {
+        console.warn(
+          `[GitHub App] ${session.user.id} tried to link installation ${installed} they cannot access`
+        );
+        return back('forbidden');
+      }
+      // Just installed by this user: installing it means they could choose
+      // its repositories, so it counts as theirs even without the owner role
+      const granted = [
+        ...new Set([...github.ownedInstallationIds, ...(installed ? [installed] : [])]),
+      ];
+      const grant = signInstallationGrant({
+        installationIds: granted,
+        login: github.login,
+        accounts: github.accounts,
+        org: state.org,
+        user: session.user.id,
+      });
+      return NextResponse.redirect(
+        `${appBaseUrl()}/setting?github=${installed ? 'connected' : 'signed-in'}&grant=${encodeURIComponent(grant)}#github`
+      );
+    } catch (error) {
+      console.error('[GitHub App] Could not check the GitHub sign-in:', error);
+      return back('failed');
+    }
+  }
 
   const installationId = Number(params.get('installation_id'));
   const code = params.get('code');
@@ -61,9 +107,19 @@ export async function GET(request: NextRequest) {
     const installation = await getInstallation(config, installationId);
     if (!installation) return back('failed');
 
+    // Connecting the same installation again keeps the repositories chosen
+    // for this project on the GitHub page
+    const existing = await readProjectInstallation(
+      state.org,
+      state.projectId,
+      session.accessToken
+    ).catch(() => null);
+    const repos = existing?.installationId === installationId ? existing.repos : undefined;
+
     await writeProjectInstallation(state.org, state.projectId, session.accessToken, {
       installationId,
       account: installation.account,
+      ...(repos ? { repos } : {}),
     });
     return back('connected');
   } catch (error) {

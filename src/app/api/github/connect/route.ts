@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSessionWithToken } from '@/lib/server-session';
 import { validateOrganizationAccess } from '@/lib/devops-auth';
-import { canManageProject, gitHubAppConfig, installUrl, signConnectState } from '@/lib/github-app';
+import {
+  authorizeUrl,
+  canManageProject,
+  gitHubAppConfig,
+  installUrl,
+  signConnectState,
+} from '@/lib/github-app';
 import { appBaseUrl } from '@/lib/install';
 
 /**
@@ -20,20 +26,40 @@ export async function GET(request: NextRequest) {
 
   const org = request.nextUrl.searchParams.get('org') || '';
   const projectId = request.nextUrl.searchParams.get('project') || '';
+  // Started from Settings → GitHub rather than a project page
+  const fromSettings = request.nextUrl.searchParams.get('from') === 'settings';
   const back = (reason: string) =>
     NextResponse.redirect(
-      `${appBaseUrl()}/projects/${encodeURIComponent(projectId)}?github=${reason}`
+      fromSettings
+        ? `${appBaseUrl()}/setting?github=${reason}#github`
+        : `${appBaseUrl()}/projects/${encodeURIComponent(projectId)}?github=${reason}`
     );
 
   const config = gitHubAppConfig();
   if (!config) return back('unavailable');
-  if (!org || !projectId) {
+  // From Settings → GitHub the project comes later, per repository
+  if (!org || (!projectId && !fromSettings)) {
     return NextResponse.json({ error: 'org and project are required' }, { status: 400 });
   }
 
   if (!(await validateOrganizationAccess(session.accessToken, org))) return back('forbidden');
-  if (!(await canManageProject(org, projectId, session.accessToken))) return back('forbidden');
+  if (projectId && !(await canManageProject(org, projectId, session.accessToken))) {
+    return back('forbidden');
+  }
 
-  const state = signConnectState({ org, projectId, user: session.user.id });
-  return NextResponse.redirect(installUrl(config, state));
+  const state = signConnectState({
+    org,
+    projectId,
+    user: session.user.id,
+    ...(fromSettings ? { from: 'settings' as const } : {}),
+  });
+  // "Connect my GitHub account": sign in only, to list the organisations that
+  // already have the App. Otherwise install it on another organisation.
+  const signIn = fromSettings && request.nextUrl.searchParams.get('action') === 'signin';
+  // An organisation chosen in ZapDesk: GitHub goes straight to it
+  const target = Number(request.nextUrl.searchParams.get('target'));
+  const targetId = Number.isInteger(target) && target > 0 ? target : undefined;
+  return NextResponse.redirect(
+    signIn ? authorizeUrl(config, state) : installUrl(config, state, targetId)
+  );
 }
