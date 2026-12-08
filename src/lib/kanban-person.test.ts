@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
+  emptyStandup,
   filterStandupByPerson,
+  findPersonOnBoard,
   matchPerson,
   personNameOf,
   type BoardPerson,
@@ -54,6 +56,24 @@ describe('matchPerson (#751)', () => {
     expect(matchPerson('example.com', people)).toEqual({
       kind: 'none',
       requested: 'example.com',
+    });
+  });
+
+  it('ignores accents and extra spaces', () => {
+    const accented: BoardPerson[] = [{ name: 'Zoë  Álvarez', emails: [] }];
+    expect(matchPerson('zoe alvarez', accented)).toEqual({ kind: 'match', name: 'Zoë  Álvarez' });
+    expect(matchPerson('ALVAREZ', accented)).toEqual({ kind: 'match', name: 'Zoë  Álvarez' });
+  });
+
+  it('calls an email two groups share ambiguous rather than taking the first', () => {
+    const shared: BoardPerson[] = [
+      { name: 'Jordan Lee', emails: ['jordan@example.com'] },
+      { name: 'J. Lee', emails: ['jordan@example.com'] },
+    ];
+    expect(matchPerson('jordan@example.com', shared)).toEqual({
+      kind: 'ambiguous',
+      requested: 'jordan@example.com',
+      names: ['J. Lee', 'Jordan Lee'],
     });
   });
 
@@ -115,5 +135,51 @@ describe('filterStandupByPerson (#751)', () => {
   it('leaves the board alone when no person is chosen', () => {
     expect(filterStandupByPerson(board, null)).toBe(board);
     expect(filterStandupByPerson(null, 'Alex Morgan')).toBeNull();
+  });
+});
+
+describe('findPersonOnBoard (#751)', () => {
+  const onBoard: BoardPerson[] = [{ name: 'Alex Morgan', emails: [] }];
+  const known: BoardPerson[] = [
+    { name: 'Alex Morgan', emails: [] },
+    { name: 'Sam Taylor', emails: ['sam.taylor@example.com'] },
+  ];
+
+  it('finds someone with cards on the board', () => {
+    expect(findPersonOnBoard('alex', onBoard, known)).toEqual({
+      kind: 'match',
+      name: 'Alex Morgan',
+    });
+  });
+
+  it('tells a known person with no cards here from someone unknown', () => {
+    expect(findPersonOnBoard('sam', onBoard, known)).toEqual({
+      kind: 'no-cards',
+      name: 'Sam Taylor',
+    });
+    expect(findPersonOnBoard('sam.taylor@example.com', onBoard, known)).toEqual({
+      kind: 'no-cards',
+      name: 'Sam Taylor',
+    });
+  });
+
+  it('still reports no one for a name nobody has', () => {
+    expect(findPersonOnBoard('Jordan', onBoard, known)).toEqual({
+      kind: 'none',
+      requested: 'Jordan',
+    });
+  });
+
+  it('asks for no one when the parameter is blank', () => {
+    expect(findPersonOnBoard(' ', onBoard, known)).toBeNull();
+  });
+});
+
+describe('emptyStandup (#751)', () => {
+  it('keeps the columns but counts nothing', () => {
+    const empty = emptyStandup(board)!;
+    expect(empty.columns).toEqual(board.columns);
+    expect(empty.projects).toEqual([]);
+    expect(empty.summary).toEqual({ columnCounts: { New: 0, Active: 0 }, projectCount: 0 });
   });
 });

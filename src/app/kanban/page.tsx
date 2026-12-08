@@ -28,6 +28,7 @@ import { APPROVAL_SAVE_TIMEOUT_MS, type ApprovalUpdate } from '@/components/tick
 import BoardStateChangeDialog from '@/components/tickets/BoardStateChangeDialog';
 import { useDevOpsApi } from '@/hooks';
 import { useBoardStateChange } from '@/hooks/useBoardStateChange';
+import { useMentionableUsers } from '@/hooks/useMentionableUsers';
 import {
   CLOSED_WINDOW_DAYS,
   CLOSED_WINDOW_LABELS,
@@ -37,8 +38,9 @@ import {
 } from '@/lib/closed-window';
 import { buildKanbanUrl, readBoardSettings, type BoardSettings } from '@/lib/kanban-url';
 import {
+  emptyStandup,
   filterStandupByPerson,
-  matchPerson,
+  findPersonOnBoard,
   personNameOf,
   UNASSIGNED_PERSON,
 } from '@/lib/kanban-person';
@@ -979,17 +981,35 @@ function StandupPageContent() {
     () => personGroups.map((g) => ({ name: g.groupName, emails: assigneeEmails(g.columns) })),
     [personGroups]
   );
+  // The organisation's people, so someone real with no cards under the
+  // current filters is not reported as unknown (#751).
+  const roster = useMentionableUsers();
   // Only once the board is here: until then there is no one to match against.
-  const personMatch = useMemo(
-    () => (boardData && groupBy === 'person' ? matchPerson(requestedPerson, people) : null),
-    [boardData, groupBy, requestedPerson, people]
-  );
+  const personMatch = useMemo(() => {
+    if (!standupData || !boardData || groupBy !== 'person') return null;
+    // Everyone the board knows of: people with cards in any project of the
+    // whole board (emails included), and everyone in the organisation.
+    const known = [
+      ...regroupByPerson(standupData).map((g) => ({
+        name: g.groupName,
+        emails: assigneeEmails(g.columns),
+      })),
+      ...roster.map((name) => ({ name, emails: [] })),
+    ];
+    return findPersonOnBoard(requestedPerson, people, known);
+  }, [standupData, boardData, groupBy, requestedPerson, people, roster]);
   // The person as the board names them, so ?person=alex and the picker agree.
   const personFilter = personMatch?.kind === 'match' ? personMatch.name : null;
-  // Their cards alone, so the tiles count what is on screen.
+  // Asked for someone the board shows no cards for: unknown, ambiguous, or
+  // with nothing under these filters.
+  const personUnresolved = personMatch !== null && personMatch.kind !== 'match';
+  // Their cards alone, so the tiles count what is on screen. With no one to
+  // show, the tiles count nothing, so a mistyped link never reads as the
+  // team's totals.
   const personBoard = useMemo(
-    () => filterStandupByPerson(boardData, personFilter),
-    [boardData, personFilter]
+    () =>
+      personUnresolved ? emptyStandup(boardData) : filterStandupByPerson(boardData, personFilter),
+    [boardData, personFilter, personUnresolved]
   );
   // Every setting a /kanban link carries, in one object, so changing one of
   // them is `{ ...boardSettings, sprint: true }` and cannot silently drop
@@ -1028,7 +1048,7 @@ function StandupPageContent() {
     if (groupBy === 'person') {
       // Asked for someone the board cannot single out: no groups, and the
       // board says why instead (#751).
-      if (personMatch && personMatch.kind !== 'match') return [];
+      if (personUnresolved) return [];
       return personFilter ? personGroups.filter((g) => g.groupName === personFilter) : personGroups;
     }
 
@@ -1036,7 +1056,7 @@ function StandupPageContent() {
       groupName: p.projectName,
       columns: p.columns,
     }));
-  }, [boardData, groupBy, personGroups, personMatch, personFilter]);
+  }, [boardData, groupBy, personGroups, personUnresolved, personFilter]);
 
   // Each group's last-24-working-hours summary, keyed by group name.
   const groupActivity = useMemo(() => {
@@ -1468,7 +1488,7 @@ function StandupPageContent() {
                   onColumnClick={handleColumnClick}
                 />
 
-                {focusedColumn && (
+                {focusedColumn && !personUnresolved && (
                   <div
                     className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm"
                     style={{ color: 'var(--text-secondary)' }}
@@ -1501,7 +1521,9 @@ function StandupPageContent() {
                     <p>
                       {personMatch.kind === 'none'
                         ? `No one called “${personMatch.requested}” on this board.`
-                        : `“${personMatch.requested}” matches more than one person. Choose one:`}
+                        : personMatch.kind === 'no-cards'
+                          ? `No cards for ${personMatch.name} on this board with these filters.`
+                          : `“${personMatch.requested}” matches more than one person. Choose one:`}
                     </p>
                     {personMatch.kind === 'ambiguous' && (
                       <div className="flex flex-wrap justify-center gap-2">

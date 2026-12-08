@@ -309,7 +309,9 @@ export default function KanbanGroupSection({
   const toggleExpanded = () => {
     const next = !expanded;
     setExpanded(next);
-    if (positionScope !== undefined && !isFocusedView) {
+    // One person's board (#751) is a view of the moment too: collapsing their
+    // group there must not rewrite what the whole board remembers.
+    if (positionScope !== undefined && !isFocusedView && !startExpanded) {
       writeGroupExpanded(sessionPositionStorage(), positionScope, groupName, next);
     }
   };

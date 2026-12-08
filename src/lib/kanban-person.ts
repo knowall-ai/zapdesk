@@ -28,56 +28,79 @@ export interface BoardPerson {
 export type PersonMatch =
   | { kind: 'match'; name: string }
   | { kind: 'none'; requested: string }
-  | { kind: 'ambiguous'; requested: string; names: string[] };
+  | { kind: 'ambiguous'; requested: string; names: string[] }
+  /** Someone the organisation knows, with no cards under the board's filters. */
+  | { kind: 'no-cards'; name: string };
+
+/** Text as matching sees it: no accents, single spaces, lower case. */
+function normalise(text: string): string {
+  return text.normalize('NFD').replace(/\p{M}/gu, '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
 
 /**
  * The person an address asks for, among the people on the board.
  *
  * A whole display name or email wins outright; otherwise a part of a display
  * name counts when exactly one person has it. Two or more people sharing the
- * part is not a match -- guessing would show the wrong person's work -- so the
- * board can say who matched instead. Null when no person is asked for.
+ * part, or an email two groups share, is not a match -- guessing would show
+ * the wrong person's work -- so the board can say who matched instead.
+ * Accents and extra spaces are ignored. Null when no person is asked for.
  */
 export function matchPerson(
   requested: string | null,
   people: readonly BoardPerson[]
 ): PersonMatch | null {
-  const wanted = requested?.trim().toLowerCase();
+  const wanted = normalise(requested ?? '');
   if (!wanted) return null;
   const typed = requested!.trim();
+  const pick = (found: readonly BoardPerson[]): PersonMatch | null => {
+    if (found.length === 1) return { kind: 'match', name: found[0].name };
+    if (found.length > 1) {
+      return {
+        kind: 'ambiguous',
+        requested: typed,
+        names: found.map((p) => p.name).sort((a, b) => a.localeCompare(b)),
+      };
+    }
+    return null;
+  };
 
-  const exact = people.find(
+  const exact = people.filter(
     (p) =>
-      p.name.toLowerCase() === wanted ||
-      Array.from(p.emails).some((email) => email.trim().toLowerCase() === wanted)
+      normalise(p.name) === wanted ||
+      Array.from(p.emails).some((email) => normalise(email) === wanted)
   );
-  if (exact) return { kind: 'match', name: exact.name };
-
-  const partial = people.filter((p) => p.name.toLowerCase().includes(wanted));
-  if (partial.length === 1) return { kind: 'match', name: partial[0].name };
-  if (partial.length > 1) {
-    return {
-      kind: 'ambiguous',
+  return (
+    pick(exact) ??
+    pick(people.filter((p) => normalise(p.name).includes(wanted))) ?? {
+      kind: 'none',
       requested: typed,
-      names: partial.map((p) => p.name).sort((a, b) => a.localeCompare(b)),
-    };
-  }
-  return { kind: 'none', requested: typed };
+    }
+  );
 }
 
-/** The board narrowed to one person's cards, with the tiles counted again from what remains. */
-export function filterStandupByPerson(
-  data: StandupData | null,
-  person: string | null
-): StandupData | null {
-  if (!data || !person) return data;
+/**
+ * `matchPerson` on the board, telling someone real who simply has no cards
+ * under the current filters (another project, the current sprint) from a name
+ * nobody has. `known` is everyone the organisation knows of.
+ */
+export function findPersonOnBoard(
+  requested: string | null,
+  onBoard: readonly BoardPerson[],
+  known: readonly BoardPerson[]
+): PersonMatch | null {
+  const match = matchPerson(requested, onBoard);
+  if (match?.kind !== 'none') return match;
+  const elsewhere = matchPerson(requested, known);
+  return elsewhere?.kind === 'match' ? { kind: 'no-cards', name: elsewhere.name } : match;
+}
+
+/** The board with only the cards `keep` accepts, the tiles counted again from what remains. */
+function narrowStandup(data: StandupData, keep: (item: StandupWorkItem) => boolean): StandupData {
   const projects = data.projects
     .map((p) => ({
       ...p,
-      columns: p.columns.map((c) => ({
-        ...c,
-        items: c.items.filter((item) => personNameOf(item) === person),
-      })),
+      columns: p.columns.map((c) => ({ ...c, items: c.items.filter(keep) })),
     }))
     .filter((p) => p.columns.some((c) => c.items.length > 0));
   const columnCounts: Record<string, number> = {};
@@ -88,4 +111,21 @@ export function filterStandupByPerson(
     }
   }
   return { ...data, projects, summary: { columnCounts, projectCount: projects.length } };
+}
+
+/** The board narrowed to one person's cards, with the tiles counted again from what remains. */
+export function filterStandupByPerson(
+  data: StandupData | null,
+  person: string | null
+): StandupData | null {
+  if (!data || !person) return data;
+  return narrowStandup(data, (item) => personNameOf(item) === person);
+}
+
+/**
+ * The board with no cards: what the tiles count when `?person=` names nobody
+ * the board can show, so a mistyped link never reads as the team's totals.
+ */
+export function emptyStandup(data: StandupData | null): StandupData | null {
+  return data && narrowStandup(data, () => false);
 }
