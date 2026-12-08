@@ -93,6 +93,30 @@ const LOAD_TIMEOUT_MS = 30_000;
 /** How long to wait for a save or disconnect, which writes to several projects. */
 const SAVE_TIMEOUT_MS = 60_000;
 
+/** Said when a save or disconnect got no answer in time: it may still finish. */
+const UNSURE =
+  'ZapDesk did not hear back in time, so the change may still be saving. Reload the page before changing anything else.';
+
+/** True for a request that was given up on (timed out or cancelled), not one that failed. */
+function gaveUp(error: unknown): boolean {
+  return (
+    error instanceof DOMException && (error.name === 'TimeoutError' || error.name === 'AbortError')
+  );
+}
+
+/**
+ * The JSON body of a response, or {} when it is not JSON. A body that stops
+ * arriving is not "not JSON": that is passed on, so it is not taken for success.
+ */
+async function readJson(response: Response): Promise<{ error?: string }> {
+  try {
+    return (await response.json()) as { error?: string };
+  } catch (error) {
+    if (gaveUp(error)) throw error;
+    return {};
+  }
+}
+
 const messageStyle = (ok: boolean) => ({
   backgroundColor: ok
     ? 'color-mix(in srgb, var(--color-success) 10%, transparent)'
@@ -236,7 +260,7 @@ export default function GitHubSettings({ org }: { org: string }) {
           signal: AbortSignal.timeout(SAVE_TIMEOUT_MS),
         }
       );
-      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      const data = await readJson(response);
       setResult(
         response.ok
           ? { text: `${name} is disconnected from ZapDesk.`, ok: true }
@@ -246,8 +270,8 @@ export default function GitHubSettings({ org }: { org: string }) {
         setSelectedId(null);
         reload();
       }
-    } catch {
-      setResult({ text: 'Could not disconnect it', ok: false });
+    } catch (failure) {
+      setResult({ text: gaveUp(failure) ? UNSURE : 'Could not disconnect it', ok: false });
     }
   };
 
@@ -525,6 +549,10 @@ function InstallationCard({
   const [draft, setDraft] = useState<Record<string, string | null>>(saved);
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
+  // A save or removal got no answer in time and may still finish: nothing more
+  // may be changed until the page is reloaded and shows what was saved
+  const [unsure, setUnsure] = useState(false);
+  const frozen = busy || unsure;
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -560,11 +588,18 @@ function InstallationCard({
           ...(grant ? { grant } : {}),
         }),
       });
-      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      const data = await readJson(response);
       if (response.ok) onSaved('Saved. GitHub issues update within a minute.');
       else setError(data.error || 'Could not save');
-    } catch {
-      setError('Could not save');
+    } catch (failure) {
+      // Given up on is not failed: the server may still finish it, so a second
+      // save now could be overtaken by the first. Wait for a reload.
+      if (gaveUp(failure)) {
+        setUnsure(true);
+        setError(UNSURE);
+      } else {
+        setError('Could not save');
+      }
     } finally {
       setBusy(false);
     }
@@ -588,11 +623,16 @@ function InstallationCard({
           signal: AbortSignal.timeout(SAVE_TIMEOUT_MS),
         }
       );
-      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      const data = await readJson(response);
       if (response.ok) onSaved(`Removed ${name} from ZapDesk.`);
       else setError(data.error || 'Could not remove it');
-    } catch {
-      setError('Could not remove it');
+    } catch (failure) {
+      if (gaveUp(failure)) {
+        setUnsure(true);
+        setError(UNSURE);
+      } else {
+        setError('Could not remove it');
+      }
     } finally {
       setBusy(false);
     }
@@ -601,7 +641,7 @@ function InstallationCard({
   const removeButton = (
     <button
       onClick={remove}
-      disabled={busy}
+      disabled={frozen}
       className="btn-secondary flex items-center gap-2 text-sm disabled:opacity-50"
     >
       {busy ? <Loader2 className="animate-spin" size={14} /> : <Unplug size={14} />}
@@ -709,7 +749,7 @@ function InstallationCard({
                         type="checkbox"
                         aria-label={`Show ${repo.fullName}`}
                         checked={projectId !== null}
-                        disabled={busy || locked || (projectId === null && !defaultProject)}
+                        disabled={frozen || locked || (projectId === null && !defaultProject)}
                         onChange={(e) =>
                           setDraft((d) => ({
                             ...d,
@@ -760,7 +800,7 @@ function InstallationCard({
                           aria-label={`Project for ${repo.fullName}`}
                           value={projectId}
                           // Locked while saving, so no change is lost when the page reloads
-                          disabled={busy}
+                          disabled={frozen}
                           onChange={(e) =>
                             setDraft((d) => ({ ...d, [repo.fullName]: e.target.value }))
                           }
@@ -784,6 +824,15 @@ function InstallationCard({
       {error && (
         <div className="mt-3 rounded-md p-3 text-sm" style={messageStyle(false)}>
           {error}
+          {unsure && (
+            <button
+              onClick={() => window.location.reload()}
+              className="btn-secondary mt-2 flex items-center gap-2 text-sm"
+            >
+              <RefreshCw size={14} />
+              Reload page
+            </button>
+          )}
         </div>
       )}
 
@@ -791,7 +840,7 @@ function InstallationCard({
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <button
             onClick={save}
-            disabled={busy || changed === 0}
+            disabled={frozen || changed === 0}
             className="btn-primary flex items-center gap-2 text-sm disabled:opacity-50"
           >
             {busy && <Loader2 className="animate-spin" size={14} />}
@@ -799,7 +848,7 @@ function InstallationCard({
           </button>
           <button
             onClick={() => setDraft(saved)}
-            disabled={busy || changed === 0}
+            disabled={frozen || changed === 0}
             className="btn-secondary flex items-center gap-2 text-sm disabled:opacity-50"
           >
             <RefreshCw size={14} />
