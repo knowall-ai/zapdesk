@@ -153,7 +153,7 @@
 |The link is valid for 30 minutes and only for the person who clicked *Connect GitHub*. Click it again.
 
 |**The GitHub page lists no organisations after *Connect GitHub account***
-|GitHub shows the App only the organisations that already have it. ZapDesk then lists only those where you are an admin of every repository the App can read. Click *Connect a new organisation* to install it on another one. If you uninstalled it by mistake, that installs it again.
+|GitHub shows the App only the organisations that already have it. ZapDesk then lists only those where you are an admin of every repository the App can read, and only when the App can read at least 1 and at most 1,000 repositories there. Check the App's repository selection on GitHub (*Manage on GitHub*). Click *Connect a new organisation* to install it on another one. If you uninstalled it by mistake, that installs it again.
 
 |**The GitHub page says "This installation was removed on GitHub"**
 |The App was uninstalled on GitHub while projects still used it. Click *Remove from ZapDesk*, then connect the organisation again.
@@ -162,7 +162,7 @@
 |Someone added or removed a repository for the App after you connected your GitHub account. Click *Connect GitHub account* again, so ZapDesk checks you are still an admin of all of them.
 
 |**The GitHub page says "ZapDesk did not hear back in time" and nothing can be changed**
-|A save or disconnect took too long, so part of it may not have been saved. Click *Reload page* to see what was saved, then try again. ZapDesk stops writing after 40 seconds, so nothing from the slow request can arrive after the reload.
+|A save or disconnect took too long, or the server reported an error, so part of it may not have been saved. Click *Reload page* to see what was saved, then try again. ZapDesk starts no new write after 40 seconds. A write already sent to Azure DevOps can still finish after the reload, though, so if a choice looks wrong a minute later, reload and save it again.
 
 |**A new organisation shows "Installed, not saved yet" and disappears later**
 |Nothing is saved until repositories are ticked and saved in step 3, within an hour of connecting. After that, click *Connect GitHub account* again: the organisation is listed while it still has the App.

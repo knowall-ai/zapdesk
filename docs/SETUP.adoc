@@ -359,7 +359,8 @@ appears in the sidebar. It opens the GitHub page (`/setting`), in three steps:
   changes its repositories, or uninstalls the App.
 . *Choose repositories to show in ZapDesk*: tick a repository and choose the
   Azure DevOps project it shows under, then *Save*. Unticked repositories do
-  not show.
+  not show, unless the server token mapping (`GITHUB_PROJECT_REPOS`) also
+  lists them: remove them there too when both are set up.
 
 Organisation owners can install the App on any of its repositories. A
 repository admin can install it on their own repositories. Other members can
