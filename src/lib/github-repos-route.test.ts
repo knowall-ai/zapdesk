@@ -226,5 +226,64 @@ describe('PUT /api/github/repos', () => {
     expect((await put({ installationId: 12, assignments: { 'contoso/portal': 5 } })).status).toBe(
       400
     );
+    // true is not installation 1, and unknown fields are refused
+    expect((await put({ installationId: true, assignments: {} })).status).toBe(400);
+    expect((await put({ installationId: 12, assignments: {}, extra: 1 })).status).toBe(400);
+    expect(writes()).toHaveLength(0);
+  });
+
+  it('refuses an installation id that is not plain decimal digits', async () => {
+    world(['p1']);
+    const { DELETE } = await import('@/app/api/github/repos/route');
+    for (const id of ['0xc', '-12', '12.0', '1e1']) {
+      const response = await DELETE(
+        new NextRequest(`https://zapdesk.test/api/github/repos?installationId=${id}`, {
+          method: 'DELETE',
+          headers: { 'x-devops-org': 'acme' },
+        })
+      );
+      expect(response.status).toBe(400);
+    }
+    expect(writes()).toHaveLength(0);
+  });
+
+  it('stops, writing nothing, when a project link cannot be read', async () => {
+    world(['p1', 'p2']);
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url, init) =>
+      url.includes('/projects/p2/properties') && init?.method !== 'PATCH'
+        ? new Response('{}', { status: 503 })
+        : base(url, init)
+    );
+    const response = await put({ installationId: 12, assignments: { 'contoso/portal': 'p2' } });
+    expect(response.status).toBe(502);
+    expect(writes()).toHaveLength(0);
+  });
+
+  it('reports a link that changed between planning and writing', async () => {
+    world(['p1', 'p2']);
+    const base = fetchMock.getMockImplementation()!;
+    let p2Reads = 0;
+    fetchMock.mockImplementation(async (url, init) => {
+      if (url.includes('/projects/p2/properties') && init?.method !== 'PATCH') {
+        // Not connected when planned; connected elsewhere by the time of the write
+        p2Reads++;
+        return Response.json({
+          value:
+            p2Reads === 1
+              ? []
+              : [
+                  {
+                    name: 'ZapDesk.GitHubInstallation',
+                    value: JSON.stringify({ installationId: 99, account: 'other' }),
+                  },
+                ],
+        });
+      }
+      return base(url, init);
+    });
+    const response = await put({ installationId: 12, assignments: { 'contoso/portal': 'p2' } });
+    expect(response.status).toBe(409);
+    expect(writes()).toHaveLength(0);
   });
 });

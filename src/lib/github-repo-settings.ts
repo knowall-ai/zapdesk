@@ -76,6 +76,12 @@ export function planRepoChoice(choice: RepoChoice): RepoChoicePlan {
   const projects = new Map(choice.links.map((entry) => [entry.projectId, entry]));
   const shown = new Map<string, string[]>();
 
+  // One repository written twice in different cases would go to two projects
+  const keys = Object.keys(choice.assignments).map((repo) => repo.toLowerCase());
+  if (new Set(keys).size !== keys.length) {
+    return { ok: false, status: 400, error: 'A repository is listed more than once' };
+  }
+
   for (const [repo, projectId] of Object.entries(choice.assignments)) {
     // A repository the App can no longer read (removed from it on GitHub since
     // the page loaded) is skipped: it would not show anyway

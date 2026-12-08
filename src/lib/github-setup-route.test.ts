@@ -19,25 +19,30 @@ const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 /** GitHub says the user can reach these installations; DevOps answers `devOpsStatus`. */
 /**
  * GitHub says the user can reach these installations, each on its own
- * organisation (account id = installation id × 10), and owns those in `owned`.
+ * organisation (account id = installation id × 10), and administers those in `owned`.
  * DevOps answers `devOpsStatus`.
  */
 function world(reachable: number[], devOpsStatus = 200, owned: number[] = reachable) {
-  fetchMock.mockImplementation(async (url) => {
+  fetchMock.mockImplementation(async (url, init) => {
     if (url.includes('/login/oauth/access_token')) return Response.json({ access_token: 'user' });
+    // Each installation has one repository; the user administers it when owned
+    const mine = /\/user\/installations\/(\d+)\/repositories/.exec(url);
+    if (mine) {
+      const id = Number(mine[1]);
+      return Response.json({ repositories: [{ permissions: { admin: owned.includes(id) } }] });
+    }
     if (url.includes('/user/installations')) {
       return Response.json({
-        installations: reachable.map((id) => ({ id, account: { id: id * 10 } })),
+        installations: reachable.map((id) => ({
+          id,
+          account: { id: id * 10, login: `org-${id}`, type: 'Organization' },
+        })),
       });
     }
-    if (url.includes('/user/memberships/orgs')) {
-      return Response.json(
-        reachable.map((id) => ({
-          role: owned.includes(id) ? 'admin' : 'member',
-          organization: { id: id * 10, login: `org-${id}` },
-        }))
-      );
+    if (url.includes('/access_tokens') && init?.method === 'POST') {
+      return Response.json({ token: 'inst', expires_at: '2099-01-01T00:00:00Z' });
     }
+    if (url.includes('/installation/repositories')) return Response.json({ total_count: 1 });
     if (url.includes('/app/installations/')) {
       return Response.json({ id: 12, account: { login: 'acme-gh' }, repository_selection: 'all' });
     }
@@ -170,8 +175,8 @@ describe('GET /api/github/setup', () => {
     expect(verifyInstallationGrant(grant, { org: 'other', user: 'u1' })).toBeNull();
   });
 
-  it('after "Connect my GitHub account", grants only the organisations the user owns', async () => {
-    // 34 is reachable (the user sees one of its repositories) but not owned
+  it('after "Connect my GitHub account", grants only the organisations the user administers', async () => {
+    // 34 is reachable (the user sees one of its repositories) but not administered
     world([12, 34], 200, [12]);
     const fromAdmin = signConnectState({
       org: 'acme',
@@ -214,6 +219,21 @@ describe('GET /api/github/setup', () => {
       from: 'settings',
     });
     expect(await setup({ state: fromAdmin, installation_id: '12', code: 'c' })).toBe('forbidden');
+  });
+
+  it('refuses an installation id in the URL that the user does not administer', async () => {
+    // 12 is reachable, but the user only sees its repository
+    world([12], 200, []);
+    const fromSettings = signConnectState({
+      org: 'acme',
+      projectId: '',
+      user: 'u1',
+      from: 'settings',
+    });
+    expect(await setup({ state: fromSettings, installation_id: '12', code: 'c' })).toBe(
+      'forbidden'
+    );
+    expect(await setup({ state: fromSettings, installation_id: '0x0c', code: 'c' })).toBe('failed');
   });
 
   it('only Settings → GitHub may leave the project out', async () => {

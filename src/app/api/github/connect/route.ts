@@ -56,9 +56,17 @@ export async function GET(request: NextRequest) {
   // "Connect my GitHub account": sign in only, to list the organisations that
   // already have the App. Otherwise install it on another organisation.
   const signIn = fromSettings && request.nextUrl.searchParams.get('action') === 'signin';
-  // An organisation chosen in ZapDesk: GitHub goes straight to it
-  const target = Number(request.nextUrl.searchParams.get('target'));
-  const targetId = Number.isInteger(target) && target > 0 ? target : undefined;
+  // An organisation chosen in ZapDesk: GitHub goes straight to it. A target
+  // that is not a plain positive number is refused, not ignored.
+  const rawTarget = request.nextUrl.searchParams.get('target');
+  let targetId: number | undefined;
+  if (rawTarget !== null) {
+    const parsed = /^[1-9][0-9]{0,15}$/.test(rawTarget) ? Number.parseInt(rawTarget, 10) : NaN;
+    if (!Number.isSafeInteger(parsed)) {
+      return NextResponse.json({ error: 'Invalid target' }, { status: 400 });
+    }
+    targetId = parsed;
+  }
   return NextResponse.redirect(
     signIn ? authorizeUrl(config, state) : installUrl(config, state, targetId)
   );

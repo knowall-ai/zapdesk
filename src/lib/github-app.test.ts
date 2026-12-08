@@ -137,52 +137,69 @@ describe('with GitHub and Azure DevOps', () => {
     expect(await userCanAccessInstallation(config, 'code', 99)).toBe(false);
   });
 
-  it('lists the organisations the user owns, with the app where it is', async () => {
-    fetchMock.mockImplementation(async (url) => {
+  /**
+   * GitHub for the sign-in tests: installation 12 (Contoso) has two
+   * repositories, installation 34 (Fabrikam) has two, 56 is on a personal
+   * account. `adminOn` lists the repositories the user administers.
+   */
+  function signInWorld(adminOn: string[]) {
+    const repos: Record<number, string[]> = {
+      12: ['contoso/portal', 'contoso/api'],
+      34: ['fabrikam/web', 'fabrikam/data'],
+      56: ['alex-morgan/notes'],
+    };
+    fetchMock.mockImplementation(async (url, init) => {
       if (url.includes('/login/oauth/access_token')) return Response.json({ access_token: 'user' });
-      if (url.includes('/user/installations')) {
-        return Response.json({ installations: [{ id: 12, account: { id: 500 } }] });
-      }
       if (url.endsWith('/user')) return Response.json({ id: 100, login: 'alex-morgan' });
-      if (url.includes('/user/memberships/orgs')) {
-        return Response.json([
-          { role: 'admin', organization: { id: 500, login: 'contoso' } },
-          { role: 'admin', organization: { id: 600, login: 'fabrikam' } },
-          // Only a member, without the app: left out, they could not install it
-          { role: 'member', organization: { id: 700, login: 'northwind' } },
-        ]);
+      if (url.includes('/user/installations?')) {
+        return Response.json({
+          installations: [
+            { id: 12, account: { id: 500, login: 'contoso', type: 'Organization' } },
+            { id: 34, account: { id: 600, login: 'fabrikam', type: 'Organization' } },
+            { id: 56, account: { id: 100, login: 'alex-morgan', type: 'User' } },
+          ],
+        });
+      }
+      // The repositories of an installation this user can reach, with their permission
+      const mine = /\/user\/installations\/(\d+)\/repositories/.exec(url);
+      if (mine) {
+        return Response.json({
+          repositories: repos[Number(mine[1])].map((name) => ({
+            full_name: name,
+            permissions: { admin: adminOn.includes(name) },
+          })),
+        });
+      }
+      const token = /\/app\/installations\/(\d+)\/access_tokens/.exec(url);
+      if (token && init?.method === 'POST') {
+        return Response.json({ token: `inst-${token[1]}`, expires_at: '2099-01-01T00:00:00Z' });
+      }
+      // How many repositories the App can read, asked with the installation token
+      if (url.includes('/installation/repositories')) {
+        const id = Number(
+          String((init?.headers as Record<string, string>).Authorization).split('-')[1]
+        );
+        return Response.json({ total_count: repos[id].length, repositories: [] });
       }
       return new Response('{}', { status: 404 });
     });
+  }
+
+  it('offers an organisation only when the user administers every repository the app reads', async () => {
+    // Admin of all of Contoso's; only one of Fabrikam's
+    signInWorld(['contoso/portal', 'contoso/api', 'fabrikam/web', 'alex-morgan/notes']);
 
     expect(await userGitHub(config, 'code')).toEqual({
       login: 'alex-morgan',
-      installationIds: [12],
-      ownedInstallationIds: [12],
-      // Organisations only: the personal account is not offered
-      accounts: [
-        { id: 500, login: 'contoso', type: 'Organization', admin: true, installationId: 12 },
-        { id: 600, login: 'fabrikam', type: 'Organization', admin: true },
-      ],
+      manageableInstallationIds: [12],
+      // Fabrikam is left out, and so is the personal account
+      accounts: [{ id: 500, login: 'contoso', type: 'Organization', installationId: 12 }],
     });
   });
 
-  it('owns nothing when GitHub does not give the role, however much it can reach', async () => {
-    fetchMock.mockImplementation(async (url) => {
-      if (url.includes('/login/oauth/access_token')) return Response.json({ access_token: 'user' });
-      if (url.includes('/user/installations')) {
-        return Response.json({ installations: [{ id: 12, account: { id: 500 } }] });
-      }
-      if (url.endsWith('/user')) return Response.json({ id: 100, login: 'alex-morgan' });
-      if (url.includes('/user/memberships/orgs')) return new Response('{}', { status: 403 });
-      return new Response('{}', { status: 404 });
-    });
-
-    const github = await userGitHub(config, 'code');
-    // Reachable, so the project page can still check access to it, but not owned
-    expect(github?.installationIds).toEqual([12]);
-    expect(github?.ownedInstallationIds).toEqual([]);
-    expect(github?.accounts).toEqual([]);
+  it('offers nothing to someone who can only see a repository', async () => {
+    signInWorld([]);
+    expect((await userGitHub(config, 'code'))?.manageableInstallationIds).toEqual([]);
   });
 
   it('sends an install for a chosen organisation straight to it', () => {

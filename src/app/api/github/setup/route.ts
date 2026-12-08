@@ -24,6 +24,13 @@ import { appBaseUrl } from '@/lib/install';
  * - Azure DevOps must accept the write with the user's own token, so only
  *   someone who may edit the project can link it.
  */
+/** An id from GitHub's redirect: plain decimal digits only. */
+function decimalId(value: string): number | null {
+  if (!/^[1-9][0-9]{0,15}$/.test(value)) return null;
+  const id = Number.parseInt(value, 10);
+  return Number.isSafeInteger(id) ? id : null;
+}
+
 export async function GET(request: NextRequest) {
   const params = request.nextUrl.searchParams;
   const session = await getServerSessionWithToken();
@@ -61,23 +68,24 @@ export async function GET(request: NextRequest) {
     const code = params.get('code');
     if (!code) return back('failed');
     try {
+      // After installing, GitHub adds the installation id; after signing in, none
+      const rawInstalled = params.get('installation_id');
+      const installed = rawInstalled === null ? null : decimalId(rawInstalled);
+      if (rawInstalled !== null && !installed) return back('failed');
+
       const github = await userGitHub(config, code);
       if (!github) return back('failed');
-      const reachable = github.installationIds;
-      const installed = Number(params.get('installation_id'));
-      if (installed && !reachable.includes(installed)) {
+      // Only installations whose every repository this user administers. That
+      // includes the one just installed, when it is theirs: the id in the URL
+      // proves nothing by itself.
+      if (installed && !github.manageableInstallationIds.includes(installed)) {
         console.warn(
-          `[GitHub App] ${session.user.id} tried to link installation ${installed} they cannot access`
+          `[GitHub App] ${session.user.id} tried to connect installation ${installed} they do not administer`
         );
         return back('forbidden');
       }
-      // Just installed by this user: installing it means they could choose
-      // its repositories, so it counts as theirs even without the owner role
-      const granted = [
-        ...new Set([...github.ownedInstallationIds, ...(installed ? [installed] : [])]),
-      ];
       const grant = signInstallationGrant({
-        installationIds: granted,
+        installationIds: github.manageableInstallationIds,
         login: github.login,
         accounts: github.accounts,
         org: state.org,
@@ -108,12 +116,16 @@ export async function GET(request: NextRequest) {
     if (!installation) return back('failed');
 
     // Connecting the same installation again keeps the repositories chosen
-    // for this project on the GitHub page
+    // for this project on the GitHub page. If the link cannot be read, stop:
+    // writing without it would turn a choice back into "every repository".
     const existing = await readProjectInstallation(
       state.org,
       state.projectId,
-      session.accessToken
-    ).catch(() => null);
+      session.accessToken,
+      {
+        fresh: true,
+      }
+    );
     const repos = existing?.installationId === installationId ? existing.repos : undefined;
 
     await writeProjectInstallation(state.org, state.projectId, session.accessToken, {

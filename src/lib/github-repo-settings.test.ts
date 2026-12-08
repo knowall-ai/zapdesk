@@ -102,6 +102,15 @@ describe('planRepoChoice', () => {
     expect(plan.ok && plan.writes[0].value.repos).toEqual(REPOS);
   });
 
+  it('refuses one repository listed twice in different cases', () => {
+    const plan = planRepoChoice({
+      ...base,
+      links: [project('p1', link(7)), project('p2')],
+      assignments: { 'contoso/API': 'p1', 'contoso/api': 'p2' },
+    });
+    expect(plan).toMatchObject({ ok: false, status: 400 });
+  });
+
   it('skips a repository the app can no longer read', () => {
     const plan = planRepoChoice({
       ...base,

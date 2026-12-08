@@ -12,23 +12,28 @@ import {
   verifyInstallationGrant,
   writeProjectInstallation,
   type GitHubAppConfig,
+  type ProjectInstallation,
 } from '@/lib/github-app';
 import { planRepoChoice, repoProjects, type ProjectLink } from '@/lib/github-repo-settings';
 
 /**
  * /api/github/repos - Settings → GitHub, for the organization in `x-devops-org`.
  *
- * GET: every GitHub App installation connected to a project the user can see,
- * each repository it may read, and the project that repository shows under.
+ * GET: the GitHub App installations the user may manage, each repository they
+ * can read, and the project each repository shows under.
  * PUT: change which repositories show, and where.
+ * DELETE: disconnect an installation from every project.
  *
- * Only installations already connected to a project the user can see are
- * listed or changed, so nobody reaches another organisation's installation
- * by its id. Each change is written with the user's own Azure DevOps token,
- * so DevOps refuses it unless they may edit every project it touches.
+ * A user may manage an installation when they can edit a project already
+ * connected to it, or a fresh GitHub sign-in showed they administer it (the
+ * grant). Each change is written with the user's own Azure DevOps token, so
+ * DevOps refuses it unless they may edit every project it touches.
  */
 
 type Context = { error: NextResponse } | { accessToken: string; org: string; user: string };
+
+/** The settings are the user's own: no browser or proxy may keep a copy. */
+const NO_STORE = { 'Cache-Control': 'no-store' };
 
 async function context(request: NextRequest): Promise<Context> {
   const session = await getServerSessionWithToken();
@@ -50,11 +55,23 @@ async function context(request: NextRequest): Promise<Context> {
   return { accessToken: session.accessToken, org, user: session.user.id };
 }
 
+/** An installation id from a JSON body: a positive whole number, nothing else. */
+function bodyId(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+/** An installation id from the query string: plain decimal digits only. */
+function queryId(value: string | null): number | null {
+  if (!value || !/^[1-9][0-9]{0,15}$/.test(value)) return null;
+  const id = Number.parseInt(value, 10);
+  return Number.isSafeInteger(id) ? id : null;
+}
+
 /**
  * True when the user may see and change an installation's repositories: they
  * can edit a project already connected to it, or a fresh GitHub sign-in on
- * this page showed they own it (the grant). Merely seeing a connected project
- * is not enough: its unticked repositories are not theirs to show.
+ * this page showed they administer it (the grant). Merely seeing a connected
+ * project is not enough: its unticked repositories are not theirs to show.
  */
 function mayManage(
   installationId: number,
@@ -68,21 +85,59 @@ function mayManage(
   );
 }
 
-/** Said when a grant was sent but is no longer valid. */
 const SIGN_IN_EXPIRED = 'Your GitHub sign-in has expired. Click Connect GitHub account again.';
+const NOT_YOURS = 'You need permission to edit a project connected to this GitHub organisation';
+const CHANGED = 'The GitHub connection changed while saving. Reload the page and try again.';
 
-/** The projects the user can see, with their GitHub links, sorted by name. */
-async function projectLinks(org: string, accessToken: string): Promise<ProjectLink[]> {
+/** Thrown when a project's link is not what the change was planned against. */
+class LinkChangedError extends Error {}
+
+/**
+ * The projects the user can see, with their GitHub links, sorted by name (the
+ * order the issue list uses for a repository two projects claim).
+ *
+ * `strict` is for changes: a link that could not be read stops the change,
+ * since treating it as "not connected" could overwrite or skip it. A page
+ * view shows it as not connected instead.
+ */
+async function projectLinks(
+  org: string,
+  accessToken: string,
+  strict: boolean
+): Promise<ProjectLink[]> {
   const projects = await new AzureDevOpsService(accessToken, org).getProjects();
   const sorted = [...projects].sort((a, b) => a.name.localeCompare(b.name));
   const links = await Promise.all(
-    sorted.map((project) => readProjectInstallation(org, project.id, accessToken).catch(() => null))
+    sorted.map((project) => {
+      const read = readProjectInstallation(org, project.id, accessToken);
+      return strict ? read : read.catch(() => null);
+    })
   );
   return sorted.map((project, index) => ({
     projectId: project.id,
     projectName: project.name,
     link: links[index],
   }));
+}
+
+/**
+ * Write a project's link, but only if it is still the one the change was
+ * planned against. Azure DevOps has no conditional write for project
+ * properties, so this reads it fresh first; a change made in between is
+ * reported rather than overwritten.
+ */
+async function writeChecked(
+  org: string,
+  projectId: string,
+  accessToken: string,
+  expected: ProjectInstallation | null,
+  value: ProjectInstallation | null
+): Promise<void> {
+  const current = await readProjectInstallation(org, projectId, accessToken, { fresh: true });
+  if ((current?.installationId ?? null) !== (expected?.installationId ?? null)) {
+    throw new LinkChangedError();
+  }
+  await writeProjectInstallation(org, projectId, accessToken, value);
 }
 
 async function installationView(
@@ -101,7 +156,7 @@ async function installationView(
         error: 'This installation was removed on GitHub.',
       };
     }
-    const repos = await installationRepoDetails(config, installationId);
+    const { repos, complete } = await installationRepoDetails(config, installationId);
     const where = repoProjects(
       installationId,
       repos.map((repo) => repo.fullName),
@@ -113,6 +168,8 @@ async function installationView(
       accountType: installation.accountType,
       repositorySelection: installation.repositorySelection,
       settingsUrl: installationSettingsUrl(installation),
+      // False past 1,000 repositories: the list is cut short, and saving is refused
+      complete,
       repos: repos
         .map((repo) => ({ ...repo, projectId: where[repo.fullName.toLowerCase()] ?? null }))
         .sort((a, b) => a.fullName.localeCompare(b.fullName)),
@@ -128,16 +185,16 @@ export async function GET(request: NextRequest) {
   if ('error' in ctx) return ctx.error;
 
   const config = gitHubAppConfig();
-  if (!config) return NextResponse.json({ app: false });
+  if (!config) return NextResponse.json({ app: false }, { headers: NO_STORE });
 
   try {
-    const links = await projectLinks(ctx.org, ctx.accessToken);
+    const links = await projectLinks(ctx.org, ctx.accessToken, false);
     const manageable = await manageableProjects(
       ctx.org,
       links.map((entry) => entry.projectId),
       ctx.accessToken
     );
-    // Organisations the user just showed GitHub they own, from this page
+    // Organisations a fresh GitHub sign-in on this page showed the user administers
     const grantParam = request.nextUrl.searchParams.get('grant');
     const grant = verifyInstallationGrant(grantParam, ctx);
     // Connected installations, only where the user may manage them
@@ -152,35 +209,29 @@ export async function GET(request: NextRequest) {
       }))
     );
 
-    // The signed-in user's GitHub account and organisations, from the same
-    // sign-in, each with the App's installation when it has one
-    const byAccount = new Map(
-      installations
-        .filter((installation) => installation.account)
-        .map((installation) => [String(installation.account).toLowerCase(), installation.id])
+    return NextResponse.json(
+      {
+        app: true,
+        github: grant ? { login: grant.login ?? '' } : null,
+        // A sign-in was sent but has expired: the page asks for a new one
+        ...(grantParam && !grant ? { signInExpired: true } : {}),
+        accounts: grant?.accounts ?? [],
+        installations,
+        projects: links.map((entry) => ({
+          id: entry.projectId,
+          name: entry.projectName,
+          canManage: manageable.has(entry.projectId),
+          installationId: entry.link?.installationId ?? null,
+        })),
+      },
+      { headers: NO_STORE }
     );
-    const accounts = (grant?.accounts ?? []).map((account) => ({
-      ...account,
-      installationId: account.installationId ?? byAccount.get(account.login.toLowerCase()),
-    }));
-
-    return NextResponse.json({
-      app: true,
-      github: grant ? { login: grant.login ?? '' } : null,
-      // A sign-in was sent but has expired: the page asks for a new one
-      ...(grantParam && !grant ? { signInExpired: true } : {}),
-      accounts,
-      installations,
-      projects: links.map((entry) => ({
-        id: entry.projectId,
-        name: entry.projectName,
-        canManage: manageable.has(entry.projectId),
-        installationId: entry.link?.installationId ?? null,
-      })),
-    });
   } catch (error) {
     console.error('[GitHub App] Could not load the repository settings:', error);
-    return NextResponse.json({ error: 'Could not load the GitHub settings' }, { status: 502 });
+    return NextResponse.json(
+      { error: 'Could not load the GitHub settings' },
+      { status: 502, headers: NO_STORE }
+    );
   }
 }
 
@@ -193,19 +244,16 @@ export async function DELETE(request: NextRequest) {
   const ctx = await context(request);
   if ('error' in ctx) return ctx.error;
 
-  const installationId = Number(request.nextUrl.searchParams.get('installationId'));
-  if (!Number.isInteger(installationId) || installationId <= 0) {
+  const installationId = queryId(request.nextUrl.searchParams.get('installationId'));
+  if (!installationId) {
     return NextResponse.json({ error: 'Expected installationId' }, { status: 400 });
   }
 
   try {
-    const links = await projectLinks(ctx.org, ctx.accessToken);
+    const links = await projectLinks(ctx.org, ctx.accessToken, true);
     const linked = links.filter((entry) => entry.link?.installationId === installationId);
     if (linked.length === 0) {
-      return NextResponse.json(
-        { error: 'You need permission to edit a project connected to this GitHub organisation' },
-        { status: 404 }
-      );
+      return NextResponse.json({ error: NOT_YOURS }, { status: 404 });
     }
 
     // Check every project first, so a refusal changes nothing rather than half
@@ -225,10 +273,13 @@ export async function DELETE(request: NextRequest) {
     }
 
     for (const entry of linked) {
-      await writeProjectInstallation(ctx.org, entry.projectId, ctx.accessToken, null);
+      await writeChecked(ctx.org, entry.projectId, ctx.accessToken, entry.link, null);
     }
     return NextResponse.json({ success: true, changed: linked.length });
   } catch (error) {
+    if (error instanceof LinkChangedError) {
+      return NextResponse.json({ error: CHANGED }, { status: 409 });
+    }
     console.error('[GitHub App] Could not remove the installation:', error);
     return NextResponse.json(
       { error: 'Could not remove it. Some projects may still be connected; reload to check.' },
@@ -236,6 +287,9 @@ export async function DELETE(request: NextRequest) {
     );
   }
 }
+
+/** The fields a PUT body may have. */
+const PUT_FIELDS = new Set(['installationId', 'assignments', 'grant']);
 
 export async function PUT(request: NextRequest) {
   const ctx = await context(request);
@@ -246,29 +300,29 @@ export async function PUT(request: NextRequest) {
     return NextResponse.json({ error: 'The GitHub App is not set up' }, { status: 404 });
   }
 
-  const body = (await request.json().catch(() => null)) as {
-    installationId?: unknown;
-    assignments?: unknown;
-    grant?: unknown;
-  } | null;
-  const installationId = Number(body?.installationId);
+  const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+  const installationId = bodyId(body?.installationId);
   const assignments = body?.assignments;
   if (
-    !Number.isInteger(installationId) ||
-    installationId <= 0 ||
+    !body ||
+    typeof body !== 'object' ||
+    Array.isArray(body) ||
+    !Object.keys(body).every((key) => PUT_FIELDS.has(key)) ||
+    !installationId ||
     !assignments ||
     typeof assignments !== 'object' ||
     Array.isArray(assignments) ||
-    !Object.values(assignments).every((value) => value === null || typeof value === 'string')
+    !Object.values(assignments).every((value) => value === null || typeof value === 'string') ||
+    (body.grant !== undefined && typeof body.grant !== 'string')
   ) {
     return NextResponse.json({ error: 'Expected installationId and assignments' }, { status: 400 });
   }
 
   try {
-    const links = await projectLinks(ctx.org, ctx.accessToken);
+    const links = await projectLinks(ctx.org, ctx.accessToken, true);
     // The user must edit a project already connected to it, or have just
-    // shown GitHub they own it, from this page (the grant proves it)
-    const sentGrant = typeof body?.grant === 'string' ? body.grant : null;
+    // shown GitHub they administer it, from this page (the grant proves it)
+    const sentGrant = typeof body.grant === 'string' ? body.grant : null;
     const grant = verifyInstallationGrant(sentGrant, ctx);
     const linkedProjects = await manageableProjects(
       ctx.org,
@@ -281,20 +335,26 @@ export async function PUT(request: NextRequest) {
       if (sentGrant && !grant) {
         return NextResponse.json({ error: SIGN_IN_EXPIRED }, { status: 401 });
       }
-      return NextResponse.json(
-        { error: 'You need permission to edit a project connected to this GitHub organisation' },
-        { status: 404 }
-      );
+      return NextResponse.json({ error: NOT_YOURS }, { status: 404 });
     }
 
-    const [installation, repos] = await Promise.all([
-      getInstallation(config, installationId),
-      installationRepoDetails(config, installationId),
-    ]);
+    // Asked first, so an uninstalled App says so rather than failing the list
+    const installation = await getInstallation(config, installationId);
     if (!installation) {
       return NextResponse.json(
         { error: 'This installation was removed on GitHub' },
         { status: 404 }
+      );
+    }
+    const { repos, complete } = await installationRepoDetails(config, installationId);
+    if (!complete) {
+      // Repositories past the read would look unticked and lose their project
+      return NextResponse.json(
+        {
+          error:
+            'This GitHub organisation gives the app more than 1,000 repositories, more than ZapDesk can list. Choose fewer repositories for the app on GitHub.',
+        },
+        { status: 409 }
       );
     }
 
@@ -325,10 +385,14 @@ export async function PUT(request: NextRequest) {
     }
 
     for (const write of plan.writes) {
-      await writeProjectInstallation(ctx.org, write.projectId, ctx.accessToken, write.value);
+      const before = links.find((entry) => entry.projectId === write.projectId)?.link ?? null;
+      await writeChecked(ctx.org, write.projectId, ctx.accessToken, before, write.value);
     }
     return NextResponse.json({ success: true, changed: plan.writes.length });
   } catch (error) {
+    if (error instanceof LinkChangedError) {
+      return NextResponse.json({ error: CHANGED }, { status: 409 });
+    }
     console.error('[GitHub App] Could not save the repository settings:', error);
     const status = (error as { status?: number }).status;
     if (status === 401 || status === 403) {
