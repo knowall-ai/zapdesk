@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createHmac, createVerify, generateKeyPairSync } from 'crypto';
 import {
   appJwt,
+  repoListDigest,
   appProjectRepos,
   clearGitHubAppCaches,
   signConnectState,
@@ -192,6 +193,8 @@ describe('with GitHub and Azure DevOps', () => {
     expect(await userGitHub(config, 'code')).toEqual({
       login: 'alex-morgan',
       manageableInstallationIds: [12],
+      // A fingerprint of the repositories checked, so later changes are noticed
+      repoDigests: { '12': repoListDigest(['contoso/portal', 'contoso/api']) },
       // Fabrikam is left out, and so is the personal account
       accounts: [{ id: 500, login: 'contoso', type: 'Organization', installationId: 12 }],
     });

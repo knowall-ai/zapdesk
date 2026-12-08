@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { NextRequest } from 'next/server';
 import { generateKeyPairSync } from 'crypto';
-import { clearGitHubAppCaches, signInstallationGrant } from './github-app';
+import { clearGitHubAppCaches, repoListDigest, signInstallationGrant } from './github-app';
 
 // Route-level coverage for PUT /api/github/repos (Admin → GitHub): a change is
 // only written for an installation already connected to a project the user can
@@ -163,7 +163,12 @@ describe('PUT /api/github/repos', () => {
 
   it('saves a new installation with a grant given to this user', async () => {
     world(['p2']);
-    const grant = signInstallationGrant({ installationIds: [34], org: 'acme', user: 'u1' });
+    const grant = signInstallationGrant({
+      installationIds: [34],
+      repoDigests: { '34': repoListDigest(['contoso/portal']) },
+      org: 'acme',
+      user: 'u1',
+    });
     const response = await put({
       installationId: 34,
       grant,
@@ -178,6 +183,52 @@ describe('PUT /api/github/repos', () => {
       account: 'fabrikam',
       repos: ['contoso/portal'],
     });
+  });
+
+  it('asks for a new sign-in when the app gained a repository since', async () => {
+    world(['p2']);
+    // Signed in when the app read only an older repository
+    const grant = signInstallationGrant({
+      installationIds: [34],
+      repoDigests: { '34': repoListDigest(['contoso/old-one']) },
+      org: 'acme',
+      user: 'u1',
+    });
+    const response = await put({
+      installationId: 34,
+      grant,
+      assignments: { 'contoso/portal': 'p2' },
+    });
+    expect(response.status).toBe(401);
+    expect(writes()).toHaveLength(0);
+  });
+
+  it('reports ticked repositories that changed between planning and writing', async () => {
+    world(['p1']);
+    const base = fetchMock.getMockImplementation()!;
+    let p1Reads = 0;
+    fetchMock.mockImplementation(async (url, init) => {
+      if (url.includes('/projects/p1/properties') && init?.method !== 'PATCH') {
+        // Same installation both times, but someone ticked a repository in between
+        p1Reads++;
+        return Response.json({
+          value: [
+            {
+              name: 'ZapDesk.GitHubInstallation',
+              value: JSON.stringify({
+                installationId: 12,
+                account: 'contoso',
+                repos: p1Reads === 1 ? [] : ['contoso/portal'],
+              }),
+            },
+          ],
+        });
+      }
+      return base(url, init);
+    });
+    const response = await put({ installationId: 12, assignments: { 'contoso/portal': 'p1' } });
+    expect(response.status).toBe(409);
+    expect(writes()).toHaveLength(0);
   });
 
   it('refuses a new installation without a grant, or with someone else’s', async () => {

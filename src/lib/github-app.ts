@@ -243,14 +243,17 @@ export async function installationRepoDetails(
   const token = await installationToken(config, installationId);
   const repos: InstallationRepo[] = [];
   // False when the page cap stopped the read: a save must not treat the
-  // repositories past it as gone
-  let complete = false;
+  // repositories past it as gone. Judged by GitHub's own total, so exactly
+  // 1,000 repositories still counts as complete.
+  let total: number | null = null;
+  let ended = false;
   for (let page = 1; page <= MAX_REPO_PAGES; page++) {
     const response = await gitHub(`/installation/repositories?per_page=100&page=${page}`, token);
     if (!response.ok) {
       throw new Error(`GitHub returned ${response.status} listing installation repositories`);
     }
     const data = (await response.json()) as {
+      total_count?: number;
       repositories?: Array<{
         full_name: string;
         private?: boolean;
@@ -267,11 +270,14 @@ export async function installationRepoDetails(
         openItems: repo.open_issues_count ?? 0,
       }))
     );
+    total ??= data.total_count ?? null;
     if (batch.length < 100) {
-      complete = true;
+      ended = true;
       break;
     }
   }
+  // Without a total, a short last page is the only sign the list ended
+  const complete = total === null ? ended : repos.length >= total;
   // The list the issue mapping reads is now out of date as well
   reposCache.set(installationId, {
     repos: repos.map((repo) => repo.fullName),
@@ -367,6 +373,12 @@ export interface InstallationGrant {
   login?: string;
   /** Their own account and organisations, for the page to offer. */
   accounts?: GitHubAccount[];
+  /**
+   * The fingerprint of each installation's repositories when the grant was
+   * made (`repoListDigest`), by installation id. If the App's repositories
+   * change, the grant no longer covers that installation.
+   */
+  repoDigests?: Record<string, string>;
   /** Azure DevOps organization. */
   org: string;
   /** The session user it was given to. */
@@ -466,6 +478,8 @@ export interface UserGitHub {
    * installation is not enough to choose what shows from all of them.
    */
   manageableInstallationIds: number[];
+  /** The fingerprint of each of those installations' repositories, by id. */
+  repoDigests: Record<string, string>;
   /** The organisations behind those installations. */
   accounts: GitHubAccount[];
 }
@@ -498,7 +512,18 @@ async function exchangeCode(config: GitHubAppConfig, code: string): Promise<stri
 }
 
 /**
- * True when the user administers every repository the installation can read.
+ * A short fingerprint of a repository list, ignoring order and case. A grant
+ * keeps one per installation, so a repository added to the App after the
+ * user signed in is noticed instead of shown to them.
+ */
+export function repoListDigest(fullNames: string[]): string {
+  const list = fullNames.map((name) => name.toLowerCase()).sort();
+  return createHash('sha256').update(list.join('\n')).digest('hex').slice(0, 32);
+}
+
+/**
+ * The fingerprint of the installation's repositories when the user
+ * administers every one of them, or null when they do not.
  *
  * This is the proof that they may choose what shows from it. An organisation
  * owner administers every repository; so does someone who installed the App
@@ -509,31 +534,31 @@ async function userAdministersInstallation(
   config: GitHubAppConfig,
   userToken: string,
   installationId: number
-): Promise<boolean> {
+): Promise<string | null> {
   // How many repositories the App can read there
   const appToken = await installationToken(config, installationId);
   const all = await gitHub('/installation/repositories?per_page=1', appToken);
-  if (!all.ok) return false;
+  if (!all.ok) return null;
   const total = ((await all.json()) as { total_count?: number }).total_count ?? 0;
-  if (total === 0 || total > MAX_REPO_PAGES * 100) return false;
+  if (total === 0 || total > MAX_REPO_PAGES * 100) return null;
 
   // The ones this user can reach, each with their permission on it
-  let administered = 0;
+  const names: string[] = [];
   for (let page = 1; page <= MAX_REPO_PAGES; page++) {
     const response = await gitHub(
       `/user/installations/${installationId}/repositories?per_page=100&page=${page}`,
       userToken
     );
-    if (!response.ok) return false;
+    if (!response.ok) return null;
     const data = (await response.json()) as {
-      repositories?: Array<{ permissions?: { admin?: boolean } }>;
+      repositories?: Array<{ full_name?: string; permissions?: { admin?: boolean } }>;
     };
     const batch = data.repositories ?? [];
-    if (batch.some((repo) => repo.permissions?.admin !== true)) return false;
-    administered += batch.length;
+    if (batch.some((repo) => repo.permissions?.admin !== true)) return null;
+    names.push(...batch.map((repo) => repo.full_name ?? ''));
     if (batch.length < 100) break;
   }
-  return administered === total;
+  return names.length === total ? repoListDigest(names) : null;
 }
 
 /**
@@ -568,12 +593,15 @@ export async function userGitHub(
   const login = me?.ok ? (((await me.json()) as Account).login ?? '') : '';
 
   const accounts: GitHubAccount[] = [];
+  const repoDigests: Record<string, string> = {};
   for (const installation of installations) {
     const account = installation.account;
     // ZapDesk connects organisations, not personal accounts
     if (!account?.id || !account.login || account.type === 'User') continue;
     try {
-      if (await userAdministersInstallation(config, token, installation.id)) {
+      const digest = await userAdministersInstallation(config, token, installation.id);
+      if (digest) {
+        repoDigests[String(installation.id)] = digest;
         accounts.push({
           id: account.id,
           login: account.login,
@@ -589,6 +617,7 @@ export async function userGitHub(
   return {
     login,
     manageableInstallationIds: accounts.map((account) => account.installationId),
+    repoDigests,
     accounts,
   };
 }

@@ -9,6 +9,7 @@ import {
   installationSettingsUrl,
   manageableProjects,
   readProjectInstallation,
+  repoListDigest,
   verifyInstallationGrant,
   writeProjectInstallation,
   type GitHubAppConfig,
@@ -79,11 +80,34 @@ function mayManage(
   manageable: Set<string>,
   grant: { installationIds: number[] } | null
 ): boolean {
-  if (grant?.installationIds.includes(installationId)) return true;
+  return (
+    viaProject(installationId, links, manageable) ||
+    Boolean(grant?.installationIds.includes(installationId))
+  );
+}
+
+/** True when the user edits a project already connected to the installation. */
+function viaProject(installationId: number, links: ProjectLink[], manageable: Set<string>) {
   return links.some(
     (entry) => entry.link?.installationId === installationId && manageable.has(entry.projectId)
   );
 }
+
+/**
+ * True when a grant still covers the installation's repositories: the App
+ * reads the same ones it did when the user signed in. A repository added since
+ * was not part of the check that the user administers them all.
+ */
+function grantStillCovers(
+  grant: { repoDigests?: Record<string, string> } | null,
+  installationId: number,
+  repoNames: string[]
+): boolean {
+  return grant?.repoDigests?.[String(installationId)] === repoListDigest(repoNames);
+}
+
+const ACCESS_CHANGED =
+  "The app's repositories on GitHub changed since you signed in. Click Connect GitHub account again.";
 
 const SIGN_IN_EXPIRED = 'Your GitHub sign-in has expired. Click Connect GitHub account again.';
 const NOT_YOURS = 'You need permission to edit a project connected to this GitHub organisation';
@@ -91,6 +115,19 @@ const CHANGED = 'The GitHub connection changed while saving. Reload the page and
 
 /** Thrown when a project's link is not what the change was planned against. */
 class LinkChangedError extends Error {}
+
+/** The same installation and the same chosen repositories (order and case aside). */
+function sameLink(a: ProjectInstallation | null, b: ProjectInstallation | null): boolean {
+  if ((a?.installationId ?? null) !== (b?.installationId ?? null)) return false;
+  const list = (link: ProjectInstallation | null) =>
+    link?.repos
+      ? link.repos
+          .map((repo) => repo.toLowerCase())
+          .sort()
+          .join('\n')
+      : null;
+  return list(a) === list(b);
+}
 
 /**
  * The projects the user can see, with their GitHub links, sorted by name (the
@@ -109,7 +146,9 @@ async function projectLinks(
   const sorted = [...projects].sort((a, b) => a.name.localeCompare(b.name));
   const links = await Promise.all(
     sorted.map((project) => {
-      const read = readProjectInstallation(org, project.id, accessToken);
+      // A change is planned against what Azure DevOps holds now, not a copy
+      // cached by this server, which another server may have made out of date
+      const read = readProjectInstallation(org, project.id, accessToken, { fresh: strict });
       return strict ? read : read.catch(() => null);
     })
   );
@@ -134,16 +173,16 @@ async function writeChecked(
   value: ProjectInstallation | null
 ): Promise<void> {
   const current = await readProjectInstallation(org, projectId, accessToken, { fresh: true });
-  if ((current?.installationId ?? null) !== (expected?.installationId ?? null)) {
-    throw new LinkChangedError();
-  }
+  if (!sameLink(current, expected)) throw new LinkChangedError();
   await writeProjectInstallation(org, projectId, accessToken, value);
 }
 
 async function installationView(
   config: GitHubAppConfig,
   installationId: number,
-  links: ProjectLink[]
+  links: ProjectLink[],
+  /** Shown only through a grant: it must still cover these repositories. */
+  grant: { repoDigests?: Record<string, string> } | null = null
 ) {
   try {
     // Asked first: once the App is uninstalled, listing its repositories fails
@@ -157,6 +196,16 @@ async function installationView(
       };
     }
     const { repos, complete } = await installationRepoDetails(config, installationId);
+    if (
+      grant &&
+      !grantStillCovers(
+        grant,
+        installationId,
+        repos.map((repo) => repo.fullName)
+      )
+    ) {
+      return { id: installationId, error: ACCESS_CHANGED };
+    }
     const where = repoProjects(
       installationId,
       repos.map((repo) => repo.fullName),
@@ -204,7 +253,13 @@ export async function GET(request: NextRequest) {
     const pending = (grant?.installationIds ?? []).filter((id) => !ids.includes(id));
     const installations = await Promise.all(
       [...ids, ...pending].map(async (id) => ({
-        ...(await installationView(config, id, links)),
+        // Reached only through the grant: its repositories must not have changed
+        ...(await installationView(
+          config,
+          id,
+          links,
+          viaProject(id, links, manageable) ? null : grant
+        )),
         ...(pending.includes(id) ? { pending: true } : {}),
       }))
     );
@@ -347,6 +402,18 @@ export async function PUT(request: NextRequest) {
       );
     }
     const { repos, complete } = await installationRepoDetails(config, installationId);
+    // Reached only through the grant: the App must read the same repositories
+    // it did when the user showed they administer them all
+    if (
+      !viaProject(installationId, links, linkedProjects) &&
+      !grantStillCovers(
+        grant,
+        installationId,
+        repos.map((repo) => repo.fullName)
+      )
+    ) {
+      return NextResponse.json({ error: ACCESS_CHANGED }, { status: 401 });
+    }
     if (!complete) {
       // Repositories past the read would look unticked and lose their project
       return NextResponse.json(

@@ -86,6 +86,7 @@ export async function GET(request: NextRequest) {
       }
       const grant = signInstallationGrant({
         installationIds: github.manageableInstallationIds,
+        repoDigests: github.repoDigests,
         login: github.login,
         accounts: github.accounts,
         org: state.org,
