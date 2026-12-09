@@ -65,6 +65,11 @@ export function matchPerson(
     return null;
   };
 
+  // The group's own name, as the picker and the board's links write it, wins
+  // first: "Zoë Alvarez" and "Zoe Alvarez" each reach their own board.
+  const asTyped = pick(people.filter((p) => p.name === typed || p.name.trim() === typed));
+  if (asTyped?.kind === 'match') return asTyped;
+
   const exact = people.filter(
     (p) =>
       normalise(p.name) === wanted ||
@@ -91,8 +96,21 @@ export function findPersonOnBoard(
 ): PersonMatch | null {
   const match = matchPerson(requested, onBoard);
   if (match?.kind !== 'none') return match;
-  const elsewhere = matchPerson(requested, known);
+  // One entry per person: someone with cards and in the organisation is
+  // listed twice, and must not read as two people.
+  const elsewhere = matchPerson(requested, mergePeople(known));
   return elsewhere?.kind === 'match' ? { kind: 'no-cards', name: elsewhere.name } : match;
+}
+
+/** One entry per group name, every email kept, in first-seen order. */
+export function mergePeople(people: readonly BoardPerson[]): BoardPerson[] {
+  const byName = new Map<string, Set<string>>();
+  for (const person of people) {
+    const emails = byName.get(person.name) ?? new Set<string>();
+    for (const email of person.emails) emails.add(email);
+    byName.set(person.name, emails);
+  }
+  return Array.from(byName, ([name, emails]) => ({ name, emails: [...emails] }));
 }
 
 /** The board with only the cards `keep` accepts, the tiles counted again from what remains. */

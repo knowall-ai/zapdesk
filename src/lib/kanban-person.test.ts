@@ -4,6 +4,7 @@ import {
   filterStandupByPerson,
   findPersonOnBoard,
   matchPerson,
+  mergePeople,
   personNameOf,
   type BoardPerson,
 } from './kanban-person';
@@ -74,6 +75,21 @@ describe('matchPerson (#751)', () => {
       kind: 'ambiguous',
       requested: 'jordan@example.com',
       names: ['J. Lee', 'Jordan Lee'],
+    });
+  });
+
+  it('tells apart names that differ only by accents or case when asked exactly', () => {
+    const lookalikes: BoardPerson[] = [
+      { name: 'Zoë Alvarez', emails: [] },
+      { name: 'Zoe Alvarez', emails: [] },
+    ];
+    expect(matchPerson('Zoë Alvarez', lookalikes)).toEqual({ kind: 'match', name: 'Zoë Alvarez' });
+    expect(matchPerson('Zoe Alvarez', lookalikes)).toEqual({ kind: 'match', name: 'Zoe Alvarez' });
+    // A loose request still does not guess.
+    expect(matchPerson('zoe alvarez', lookalikes)).toEqual({
+      kind: 'ambiguous',
+      requested: 'zoe alvarez',
+      names: ['Zoe Alvarez', 'Zoë Alvarez'],
     });
   });
 
@@ -163,6 +179,29 @@ describe('findPersonOnBoard (#751)', () => {
     });
   });
 
+  it('counts one person once when they are listed twice (cards and organisation)', () => {
+    const twice: BoardPerson[] = [
+      { name: 'Alex Morgan', emails: ['alex.morgan@example.com'] },
+      { name: 'Alex Morgan', emails: [] },
+    ];
+    for (const requested of ['Alex Morgan', 'alex', 'alex.morgan@example.com']) {
+      expect(findPersonOnBoard(requested, [], twice)).toEqual({
+        kind: 'no-cards',
+        name: 'Alex Morgan',
+      });
+    }
+  });
+
+  it('finds an organisation-only person by email', () => {
+    expect(
+      findPersonOnBoard(
+        'sam.taylor@example.com',
+        [],
+        [{ name: 'Sam Taylor', emails: ['sam.taylor@example.com'] }]
+      )
+    ).toEqual({ kind: 'no-cards', name: 'Sam Taylor' });
+  });
+
   it('still reports no one for a name nobody has', () => {
     expect(findPersonOnBoard('Jordan', onBoard, known)).toEqual({
       kind: 'none',
@@ -181,5 +220,20 @@ describe('emptyStandup (#751)', () => {
     expect(empty.columns).toEqual(board.columns);
     expect(empty.projects).toEqual([]);
     expect(empty.summary).toEqual({ columnCounts: { New: 0, Active: 0 }, projectCount: 0 });
+  });
+});
+
+describe('mergePeople (#751)', () => {
+  it('keeps one entry per name, with every email, in first-seen order', () => {
+    expect(
+      mergePeople([
+        { name: 'Alex Morgan', emails: ['alex.morgan@example.com'] },
+        { name: 'Sam Taylor', emails: [] },
+        { name: 'Alex Morgan', emails: ['alex@example.com', 'alex.morgan@example.com'] },
+      ])
+    ).toEqual([
+      { name: 'Alex Morgan', emails: ['alex.morgan@example.com', 'alex@example.com'] },
+      { name: 'Sam Taylor', emails: [] },
+    ]);
   });
 });

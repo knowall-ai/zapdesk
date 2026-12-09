@@ -28,7 +28,7 @@ import { APPROVAL_SAVE_TIMEOUT_MS, type ApprovalUpdate } from '@/components/tick
 import BoardStateChangeDialog from '@/components/tickets/BoardStateChangeDialog';
 import { useDevOpsApi } from '@/hooks';
 import { useBoardStateChange } from '@/hooks/useBoardStateChange';
-import { useMentionableUsers } from '@/hooks/useMentionableUsers';
+import { useOrganizationPeople } from '@/hooks/useMentionableUsers';
 import {
   CLOSED_WINDOW_DAYS,
   CLOSED_WINDOW_LABELS,
@@ -981,20 +981,22 @@ function StandupPageContent() {
     () => personGroups.map((g) => ({ name: g.groupName, emails: assigneeEmails(g.columns) })),
     [personGroups]
   );
-  // The organisation's people, so someone real with no cards under the
-  // current filters is not reported as unknown (#751).
-  const roster = useMentionableUsers();
+  // The organisation's people, with emails, so someone real with no cards
+  // under the current filters is not reported as unknown (#751). Only fetched
+  // when a person is asked for: the ordinary board does not pay for it.
+  const roster = useOrganizationPeople(groupBy === 'person' && requestedPerson !== null);
   // Only once the board is here: until then there is no one to match against.
   const personMatch = useMemo(() => {
     if (!standupData || !boardData || groupBy !== 'person') return null;
     // Everyone the board knows of: people with cards in any project of the
-    // whole board (emails included), and everyone in the organisation.
+    // whole board, and everyone in the organisation (merged by name in
+    // findPersonOnBoard, so one person listed by both counts once).
     const known = [
       ...regroupByPerson(standupData).map((g) => ({
         name: g.groupName,
         emails: assigneeEmails(g.columns),
       })),
-      ...roster.map((name) => ({ name, emails: [] })),
+      ...roster,
     ];
     return findPersonOnBoard(requestedPerson, people, known);
   }, [standupData, boardData, groupBy, requestedPerson, people, roster]);
