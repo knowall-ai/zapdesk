@@ -49,6 +49,16 @@ interface AccountView {
   type: string;
   admin: boolean | null;
   installationId?: number;
+  /** The ZapDesk app installed there, when the server has more than one. */
+  appId?: string;
+}
+
+/** One of the server's GitHub Apps, listed when it has more than one. */
+interface AppView {
+  appId: string;
+  name: string;
+  /** The GitHub account that owns it: a private app installs only there. */
+  owner: string;
 }
 
 interface Settings {
@@ -58,6 +68,8 @@ interface Settings {
   /** The sign-in kept in this browser was sent but has expired. */
   signInExpired?: boolean;
   accounts?: AccountView[];
+  /** Empty with a single app; otherwise every app, to choose which to use. */
+  apps?: AppView[];
   installations?: InstallationView[];
   projects?: ProjectView[];
 }
@@ -165,6 +177,51 @@ function Step({
         {title}
       </h3>
       {children}
+    </div>
+  );
+}
+
+/**
+ * A link to GitHub: one button with a single ZapDesk app, or one per app when
+ * the server has several. A private app installs only on the organisation
+ * that owns it, so each button names its owner.
+ */
+function AppLinks({
+  apps,
+  href,
+  appHref,
+  label,
+  primary = false,
+}: {
+  apps: AppView[];
+  href: string;
+  appHref: (href: string, appId?: string) => string;
+  label: string;
+  primary?: boolean;
+}) {
+  const style = `${primary ? 'btn-primary' : 'btn-secondary'} inline-flex items-center gap-2 text-sm`;
+  if (apps.length <= 1) {
+    return (
+      <a href={href} className={style}>
+        <Github size={primary ? 16 : 14} />
+        {label}
+      </a>
+    );
+  }
+  return (
+    <div>
+      <p className="mb-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+        {label} with the ZapDesk app of your organisation:
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {apps.map((app) => (
+          <a key={app.appId} href={appHref(href, app.appId)} className={style}>
+            <Github size={primary ? 16 : 14} />
+            {app.name}
+            {app.owner && <span className="text-xs opacity-75">({app.owner})</span>}
+          </a>
+        ))}
+      </div>
     </div>
   );
 }
@@ -301,6 +358,10 @@ export default function GitHubSettings({ org }: { org: string }) {
   const connected = settings?.github ?? null;
   const canManage = projects.some((p) => p.canManage);
   const connectHref = `/api/github/connect?org=${encodeURIComponent(org)}&from=settings`;
+  // With more than one ZapDesk app, every trip to GitHub says which app
+  const apps = settings?.apps ?? [];
+  const appHref = (href: string, appId?: string) =>
+    appId ? `${href}&app=${encodeURIComponent(appId)}` : href;
 
   // Step 2's list: the signed-in user's organisations, then any organisation
   // already connected to ZapDesk that is not among them (someone else's)
@@ -311,6 +372,7 @@ export default function GitHubSettings({ org }: { org: string }) {
       login: account.login,
       type: account.type,
       installationId: account.installationId ?? null,
+      appId: account.appId,
     })),
     ...installations
       .filter((i) => !accounts.some((a) => a.installationId === i.id))
@@ -320,6 +382,7 @@ export default function GitHubSettings({ org }: { org: string }) {
         login: i.account || `Installation ${i.id}`,
         type: i.accountType ?? 'Organization',
         installationId: i.id,
+        appId: undefined,
       })),
   ];
   const selected = installations.find((i) => i.id === selectedId);
@@ -389,16 +452,17 @@ export default function GitHubSettings({ org }: { org: string }) {
             ) : canManage ? (
               <>
                 <p className="mb-3 text-sm" style={{ color: 'var(--text-secondary)' }}>
-                  Sign in to GitHub so ZapDesk can show your organisations that have the ZapDesk
-                  app.
+                  {apps.length > 1
+                    ? 'Sign in to GitHub through the ZapDesk app of your organisation, so ZapDesk can show the organisations that have it.'
+                    : 'Sign in to GitHub so ZapDesk can show your organisations that have the ZapDesk app.'}
                 </p>
-                <a
+                <AppLinks
+                  apps={apps}
                   href={`${connectHref}&action=signin`}
-                  className="btn-primary inline-flex items-center gap-2 text-sm"
-                >
-                  <Github size={16} />
-                  Connect GitHub account
-                </a>
+                  appHref={appHref}
+                  label="Connect GitHub account"
+                  primary
+                />
               </>
             ) : (
               <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
@@ -496,7 +560,10 @@ export default function GitHubSettings({ org }: { org: string }) {
                               </div>
                             ) : row.accountId && canManage && !unsure ? (
                               <a
-                                href={`${connectHref}&target=${encodeURIComponent(String(row.accountId))}`}
+                                href={appHref(
+                                  `${connectHref}&target=${encodeURIComponent(String(row.accountId))}`,
+                                  apps.length > 1 ? row.appId : undefined
+                                )}
                                 className="btn-primary inline-flex items-center gap-2 text-sm"
                               >
                                 <Github size={14} />
@@ -515,13 +582,12 @@ export default function GitHubSettings({ org }: { org: string }) {
                 so one without it is reached through GitHub's own install page */}
             {connected && canManage && !unsure && (
               <div className="mt-3">
-                <a
+                <AppLinks
+                  apps={apps}
                   href={connectHref}
-                  className="btn-secondary inline-flex items-center gap-2 text-sm"
-                >
-                  <Github size={14} />
-                  Connect a new organisation
-                </a>
+                  appHref={appHref}
+                  label="Connect a new organisation"
+                />
               </div>
             )}
             {(rows.length > 0 || connected) && (

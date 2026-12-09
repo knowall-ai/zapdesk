@@ -14,6 +14,9 @@ import { appBaseUrl } from '@/lib/install';
  * GET /api/github/connect?org=<devops org>&project=<project id> - Start
  * connecting a DevOps project to GitHub (#457).
  *
+ * `app=<App ID>` picks one of the server's GitHub Apps when it has more than
+ * one: a private App can only be installed on the organisation that owns it.
+ *
  * Only someone who may edit the project gets the link. The state names the
  * organization, project and user, and is signed, so the setup callback can
  * trust where the installation is meant to go.
@@ -35,8 +38,15 @@ export async function GET(request: NextRequest) {
         : `${appBaseUrl()}/projects/${encodeURIComponent(projectId)}?github=${reason}`
     );
 
-  const config = gitHubAppConfig();
-  if (!config) return back('unavailable');
+  // The App to use: the default one, or the one asked for, which must be set up
+  const appParam = request.nextUrl.searchParams.get('app');
+  const config = gitHubAppConfig(appParam ?? undefined);
+  if (!config) {
+    if (appParam !== null && gitHubAppConfig()) {
+      return NextResponse.json({ error: 'Unknown app' }, { status: 400 });
+    }
+    return back('unavailable');
+  }
   // From Settings → GitHub the project comes later, per repository
   if (!org || (!projectId && !fromSettings)) {
     return NextResponse.json({ error: 'org and project are required' }, { status: 400 });
@@ -52,6 +62,7 @@ export async function GET(request: NextRequest) {
     projectId,
     user: session.user.id,
     ...(fromSettings ? { from: 'settings' as const } : {}),
+    ...(appParam !== null ? { appId: config.appId } : {}),
   });
   // "Connect my GitHub account": sign in only, to list the organisations that
   // already have the App. Otherwise install it on another organisation.

@@ -3,8 +3,10 @@ import { getServerSessionWithToken } from '@/lib/server-session';
 import { validateOrganizationAccess } from '@/lib/devops-auth';
 import { AzureDevOpsService } from '@/lib/devops';
 import {
-  getInstallation,
+  findInstallation,
   gitHubAppConfig,
+  gitHubAppConfigs,
+  gitHubAppDetails,
   installationRepoDetails,
   installationSettingsUrl,
   manageableProjects,
@@ -12,7 +14,6 @@ import {
   repoListDigest,
   verifyInstallationGrant,
   writeProjectInstallation,
-  type GitHubAppConfig,
   type ProjectInstallation,
 } from '@/lib/github-app';
 import { planRepoChoice, repoProjects, type ProjectLink } from '@/lib/github-repo-settings';
@@ -204,7 +205,6 @@ async function writeChecked(
 }
 
 async function installationView(
-  config: GitHubAppConfig,
   installationId: number,
   links: ProjectLink[],
   /** Shown only through a grant: it must still cover these repositories. */
@@ -212,15 +212,17 @@ async function installationView(
 ) {
   try {
     // Asked first: once the App is uninstalled, listing its repositories fails
-    // too, and "removed on GitHub" is the message that helps
-    const installation = await getInstallation(config, installationId);
-    if (!installation) {
+    // too, and "removed on GitHub" is the message that helps. It is read
+    // through whichever of the server's Apps it belongs to.
+    const found = await findInstallation(installationId);
+    if (!found) {
       return {
         id: installationId,
         removed: true,
         error: 'This installation was removed on GitHub.',
       };
     }
+    const { config, installation } = found;
     const { repos, complete } = await installationRepoDetails(config, installationId);
     if (
       grant &&
@@ -242,6 +244,7 @@ async function installationView(
       account: installation.account,
       accountType: installation.accountType,
       repositorySelection: installation.repositorySelection,
+      appId: config.appId,
       settingsUrl: installationSettingsUrl(installation),
       // False past 1,000 repositories: the list is cut short, and saving is refused
       complete,
@@ -259,8 +262,7 @@ export async function GET(request: NextRequest) {
   const ctx = await context(request);
   if ('error' in ctx) return ctx.error;
 
-  const config = gitHubAppConfig();
-  if (!config) return NextResponse.json({ app: false }, { headers: NO_STORE });
+  if (!gitHubAppConfig()) return NextResponse.json({ app: false }, { headers: NO_STORE });
 
   try {
     const links = await projectLinks(ctx.org, ctx.accessToken, false);
@@ -280,12 +282,7 @@ export async function GET(request: NextRequest) {
     const installations = await Promise.all(
       [...ids, ...pending].map(async (id) => ({
         // Reached only through the grant: its repositories must not have changed
-        ...(await installationView(
-          config,
-          id,
-          links,
-          viaProject(id, links, manageable) ? null : grant
-        )),
+        ...(await installationView(id, links, viaProject(id, links, manageable) ? null : grant)),
         ...(pending.includes(id) ? { pending: true } : {}),
       }))
     );
@@ -297,6 +294,8 @@ export async function GET(request: NextRequest) {
         // A sign-in was sent but has expired: the page asks for a new one
         ...(grantParam && !grant ? { signInExpired: true } : {}),
         accounts: grant?.accounts ?? [],
+        // With more than one App, the page asks which to go to GitHub through
+        apps: gitHubAppConfigs().length > 1 ? await gitHubAppDetails() : [],
         installations,
         projects: links.map((entry) => ({
           id: entry.projectId,
@@ -383,8 +382,7 @@ export async function PUT(request: NextRequest) {
   const ctx = await context(request);
   if ('error' in ctx) return ctx.error;
 
-  const config = gitHubAppConfig();
-  if (!config) {
+  if (!gitHubAppConfig()) {
     return NextResponse.json({ error: 'The GitHub App is not set up' }, { status: 404 });
   }
 
@@ -427,14 +425,15 @@ export async function PUT(request: NextRequest) {
     }
 
     // Asked first, so an uninstalled App says so rather than failing the list
-    const installation = await getInstallation(config, installationId);
-    if (!installation) {
+    const found = await findInstallation(installationId);
+    if (!found) {
       return NextResponse.json(
         { error: 'This installation was removed on GitHub' },
         { status: 404 }
       );
     }
-    const { repos, complete } = await installationRepoDetails(config, installationId);
+    const { installation } = found;
+    const { repos, complete } = await installationRepoDetails(found.config, installationId);
     // Reached only through the grant: the App must read the same repositories
     // it did when the user showed they administer them all
     if (

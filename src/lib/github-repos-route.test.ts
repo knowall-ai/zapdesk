@@ -447,3 +447,90 @@ describe('PUT /api/github/repos', () => {
     expect(writes()).toHaveLength(0);
   });
 });
+
+describe('/api/github/repos with more than one App', () => {
+  const pem = privateKey.export({ type: 'pkcs1', format: 'pem' }).toString();
+  /** The App ID a GitHub request authenticated as, from its JWT. */
+  const jwtApp = (init?: RequestInit) => {
+    const auth = new Headers(init?.headers).get('Authorization') ?? '';
+    const payload = auth.replace('Bearer ', '').split('.')[1] ?? '';
+    try {
+      return String(JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')).iss);
+    } catch {
+      return '';
+    }
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearGitHubAppCaches();
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubEnv('NEXTAUTH_SECRET', 'test-secret');
+    vi.stubEnv('GITHUB_APP_ID', '1');
+    vi.stubEnv('GITHUB_APP_PRIVATE_KEY', pem);
+    vi.stubEnv('GITHUB_APP_SLUG', 'zapdesk');
+    vi.stubEnv('GITHUB_APP_CLIENT_ID', 'cid');
+    vi.stubEnv('GITHUB_APP_CLIENT_SECRET', 'csecret');
+    // A second organisation's own private App
+    vi.stubEnv(
+      'GITHUB_APPS',
+      JSON.stringify([
+        {
+          appId: '2',
+          privateKey: pem,
+          slug: 'zapdesk-fabrikam',
+          clientId: 'cid2',
+          clientSecret: 'csecret2',
+        },
+      ])
+    );
+    getServerSession.mockResolvedValue({ accessToken: 'devops-token', user: { id: 'u1' } });
+
+    // Installation 12, linked to p1, belongs to the second App only
+    world(['p1', 'p2']);
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url, init) => {
+      if (url.endsWith('/app')) {
+        return jwtApp(init) === '2'
+          ? Response.json({ name: 'ZapDesk Fabrikam', owner: { login: 'fabrikam' } })
+          : Response.json({ name: 'ZapDesk', owner: { login: 'contoso' } });
+      }
+      if (url.includes('/app/installations/12') && jwtApp(init) !== '2') {
+        return new Response('{}', { status: 404 });
+      }
+      return base(url, init);
+    });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it('shows an organisation connected through either App, and lists the Apps', async () => {
+    const { GET } = await import('@/app/api/github/repos/route');
+    const response = await GET(
+      new NextRequest('https://zapdesk.test/api/github/repos', {
+        headers: { 'x-devops-org': 'acme' },
+      })
+    );
+    const data = await response.json();
+    expect(data.apps).toEqual([
+      { appId: '1', name: 'ZapDesk', owner: 'contoso' },
+      { appId: '2', name: 'ZapDesk Fabrikam', owner: 'fabrikam' },
+    ]);
+    const installation = data.installations.find((i: { id: number }) => i.id === 12);
+    expect(installation.appId).toBe('2');
+    expect(installation.error).toBeUndefined();
+    expect(installation.repos.map((r: { fullName: string }) => r.fullName)).toEqual([
+      'contoso/portal',
+    ]);
+  });
+
+  it('saves repositories of an installation that belongs to the second App', async () => {
+    const response = await put({ installationId: 12, assignments: { 'contoso/portal': 'p2' } });
+    expect(response.status).toBe(200);
+    expect(writes().map(([url]) => url.includes('/projects/p2/'))).toEqual([true]);
+  });
+});

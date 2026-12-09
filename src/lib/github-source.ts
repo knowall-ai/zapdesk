@@ -46,7 +46,7 @@ export async function gitHubSourceFor(
   if (!env && !app) return null;
   if (!app) return { ...env!, failed: [] };
 
-  const mapping = await appProjectRepos(app, org, projects, accessToken);
+  const mapping = await appProjectRepos(org, projects, accessToken);
   const projectRepos: Record<string, string[]> = { ...(env?.projectRepos ?? {}) };
   for (const [project, repos] of Object.entries(mapping.projectRepos)) {
     projectRepos[project] = [...(projectRepos[project] ?? []), ...repos];

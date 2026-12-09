@@ -48,23 +48,76 @@ export interface GitHubAppConfig {
   webhookSecret?: string;
 }
 
-/** The App's settings, or null when the App is not set up on this server. */
-export function gitHubAppConfig(): GitHubAppConfig | null {
-  const appId = (process.env.GITHUB_APP_ID || '').trim();
+/** One App's settings from loose values, or null when any required one is missing. */
+function appConfigFrom(values: Record<string, unknown>): GitHubAppConfig | null {
+  const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
   // App Service settings cannot hold line breaks, so they may be written as \n
-  const privateKey = (process.env.GITHUB_APP_PRIVATE_KEY || '').replace(/\\n/g, '\n').trim();
-  const slug = (process.env.GITHUB_APP_SLUG || '').trim();
-  const clientId = (process.env.GITHUB_APP_CLIENT_ID || '').trim();
-  const clientSecret = (process.env.GITHUB_APP_CLIENT_SECRET || '').trim();
-  if (!appId || !privateKey || !slug || !clientId || !clientSecret) return null;
-  return {
-    appId,
+  const privateKey = text(values.privateKey).replace(/\\n/g, '\n').trim();
+  const config = {
+    appId: text(values.appId),
     privateKey,
-    slug,
-    clientId,
-    clientSecret,
-    webhookSecret: (process.env.GITHUB_APP_WEBHOOK_SECRET || '').trim() || undefined,
+    slug: text(values.slug),
+    clientId: text(values.clientId),
+    clientSecret: text(values.clientSecret),
   };
+  if (Object.values(config).some((value) => !value)) return null;
+  // Only a whole-number App ID: it is compared, and sent in signed links
+  if (!/^[1-9][0-9]{0,15}$/.test(config.appId)) return null;
+  return { ...config, webhookSecret: text(values.webhookSecret) || undefined };
+}
+
+/**
+ * Every GitHub App this server uses, the default first.
+ *
+ * The default App comes from the `GITHUB_APP_*` settings. `GITHUB_APPS` adds
+ * more, as a JSON array of `{appId, slug, clientId, clientSecret, privateKey,
+ * webhookSecret?}`: each GitHub organisation can then install its own private
+ * App, which GitHub only lets the organisation that owns it install. One App
+ * made public serves any number of organisations without this.
+ */
+export function gitHubAppConfigs(): GitHubAppConfig[] {
+  const configs: GitHubAppConfig[] = [];
+  const main = appConfigFrom({
+    appId: process.env.GITHUB_APP_ID,
+    privateKey: process.env.GITHUB_APP_PRIVATE_KEY,
+    slug: process.env.GITHUB_APP_SLUG,
+    clientId: process.env.GITHUB_APP_CLIENT_ID,
+    clientSecret: process.env.GITHUB_APP_CLIENT_SECRET,
+    webhookSecret: process.env.GITHUB_APP_WEBHOOK_SECRET,
+  });
+  if (main) configs.push(main);
+
+  const extra = (process.env.GITHUB_APPS || '').trim();
+  if (extra) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(extra);
+    } catch {
+      console.error('[GitHub App] GITHUB_APPS is not valid JSON; its apps are not used.');
+      parsed = [];
+    }
+    const list = Array.isArray(parsed) ? parsed : [];
+    list.forEach((entry, index) => {
+      const config =
+        entry && typeof entry === 'object' ? appConfigFrom(entry as Record<string, unknown>) : null;
+      if (!config) {
+        console.error(`[GitHub App] GITHUB_APPS entry ${index + 1} is incomplete; it is not used.`);
+      } else if (!configs.some((known) => known.appId === config.appId)) {
+        configs.push(config);
+      }
+    });
+  }
+  return configs;
+}
+
+/**
+ * An App's settings: the given one, or the default without an id. Null when
+ * no App (or not that one) is set up on this server.
+ */
+export function gitHubAppConfig(appId?: string): GitHubAppConfig | null {
+  const configs = gitHubAppConfigs();
+  if (appId === undefined) return configs[0] ?? null;
+  return configs.find((config) => config.appId === appId) ?? null;
 }
 
 const base64url = (input: Buffer | string) => Buffer.from(input).toString('base64url');
@@ -142,12 +195,95 @@ export async function getInstallation(
 const tokenCache = new Map<number, { token: string; expires: number }>();
 const reposCache = new Map<number, { repos: string[]; expires: number }>();
 const propertyCache = new Map<string, { value: ProjectInstallation | null; expires: number }>();
+/** The App each installation belongs to. An installation never moves to another App. */
+const installationAppCache = new Map<number, string>();
+const appDetailsCache = new Map<string, { details: GitHubAppDetails; expires: number }>();
 
 /** For tests: forget cached tokens, repository lists and project links. */
 export function clearGitHubAppCaches(): void {
   tokenCache.clear();
   reposCache.clear();
   propertyCache.clear();
+  installationAppCache.clear();
+  appDetailsCache.clear();
+}
+
+/**
+ * The installation and the App it belongs to, or null when none of this
+ * server's Apps has it (any more).
+ *
+ * Every installation belongs to exactly one App, and only that App can read
+ * it, so with more than one App set up each is asked in turn; the answer is
+ * remembered. A failure to reach GitHub is thrown rather than read as
+ * "removed".
+ */
+export async function findInstallation(
+  installationId: number
+): Promise<{ config: GitHubAppConfig; installation: GitHubInstallation } | null> {
+  const configs = gitHubAppConfigs();
+  const known = installationAppCache.get(installationId);
+  const ordered = known
+    ? [...configs.filter((c) => c.appId === known), ...configs.filter((c) => c.appId !== known)]
+    : configs;
+  let failure: unknown = null;
+  for (const config of ordered) {
+    try {
+      const installation = await getInstallation(config, installationId);
+      if (installation) {
+        installationAppCache.set(installationId, config.appId);
+        return { config, installation };
+      }
+    } catch (error) {
+      failure = error;
+    }
+  }
+  if (failure) throw failure;
+  return null;
+}
+
+/** The App that reads an installation, for when the installation's details are not needed. */
+export async function installationApp(installationId: number): Promise<GitHubAppConfig | null> {
+  const known = installationAppCache.get(installationId);
+  const cached = known ? gitHubAppConfig(known) : null;
+  if (cached) return cached;
+  // With one App there is nothing to choose
+  const configs = gitHubAppConfigs();
+  if (configs.length === 1) return configs[0];
+  return (await findInstallation(installationId))?.config ?? null;
+}
+
+/** What the settings page shows of an App, to tell one from another. */
+export interface GitHubAppDetails {
+  appId: string;
+  /** The App's name on GitHub. */
+  name: string;
+  /** The GitHub account that owns it: a private App installs only there. */
+  owner: string;
+}
+
+/** The name and owner of each App, from GitHub, kept for ten minutes. */
+export async function gitHubAppDetails(): Promise<GitHubAppDetails[]> {
+  return Promise.all(
+    gitHubAppConfigs().map(async (config) => {
+      const cached = appDetailsCache.get(config.appId);
+      if (cached && Date.now() < cached.expires) return cached.details;
+      const fallback = { appId: config.appId, name: config.slug, owner: '' };
+      try {
+        const response = await gitHub('/app', appJwt(config));
+        if (!response.ok) return fallback;
+        const data = (await response.json()) as { name?: string; owner?: { login?: string } };
+        const details = {
+          appId: config.appId,
+          name: data.name || config.slug,
+          owner: data.owner?.login ?? '',
+        };
+        appDetailsCache.set(config.appId, { details, expires: Date.now() + 10 * 60 * 1000 });
+        return details;
+      } catch {
+        return fallback;
+      }
+    })
+  );
 }
 
 /** How cached GitHub issues name an installation's credential. */
@@ -308,6 +444,8 @@ export interface ConnectState {
    * and a new connection shows no repositories until some are ticked.
    */
   from?: 'settings';
+  /** The App to install or sign in through, when not the default one. */
+  appId?: string;
   /** Expiry, ms since epoch. */
   exp: number;
 }
@@ -350,6 +488,7 @@ export function verifyConnectState(
     if (typeof state.exp !== 'number' || now > state.exp) return null;
     if (!state.org || !state.user) return null;
     if (state.from !== undefined && state.from !== 'settings') return null;
+    if (state.appId !== undefined && typeof state.appId !== 'string') return null;
     // Only Settings → GitHub may leave the project for later
     if (!state.projectId && state.from !== 'settings') return null;
     return state;
@@ -470,6 +609,8 @@ export interface GitHubAccount {
   type: string;
   /** The App's installation on it. */
   installationId: number;
+  /** The App that installation belongs to. */
+  appId?: string;
 }
 
 /** What the GitHub user who just authorised the App may connect. */
@@ -612,6 +753,7 @@ export async function userGitHub(
           login: account.login,
           type: 'Organization',
           installationId: installation.id,
+          appId: config.appId,
         });
       }
     } catch (error) {
@@ -844,7 +986,6 @@ export interface AppRepoMapping {
  * projects a user can see never reaches an installation of one they cannot.
  */
 export async function appProjectRepos(
-  config: GitHubAppConfig,
   org: string,
   projects: DevOpsProject[],
   accessToken: string
@@ -864,6 +1005,9 @@ export async function appProjectRepos(
       if (link.status !== 'fulfilled' || !link.value) return null;
       const value = link.value;
       try {
+        // Each installation is read through the App it belongs to
+        const config = await installationApp(value.installationId);
+        if (!config) throw new Error('No App set up on this server has this installation');
         const [repos, token] = await Promise.all([
           installationRepos(config, value.installationId),
           installationToken(config, value.installationId),

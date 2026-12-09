@@ -53,7 +53,8 @@ export async function GET(request: NextRequest) {
         : `${appBaseUrl()}/projects/${encodeURIComponent(state.projectId)}?github=${result}`
     );
 
-  const config = gitHubAppConfig();
+  // The App the admin went to GitHub through: the one the signed state names
+  const config = gitHubAppConfig(state.appId);
   if (!config) return back('unavailable');
 
   // An org member without rights asked their GitHub admin to approve it

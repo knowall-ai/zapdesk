@@ -5,6 +5,9 @@ import {
   repoListDigest,
   appProjectRepos,
   clearGitHubAppCaches,
+  findInstallation,
+  gitHubAppConfig,
+  gitHubAppConfigs,
   signConnectState,
   signInstallationGrant,
   readProjectInstallation,
@@ -32,6 +35,75 @@ const config: GitHubAppConfig = {
 };
 
 const fetchMock = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>();
+
+/** A second App, as another organisation's own private App would be. */
+const otherConfig: GitHubAppConfig = {
+  ...config,
+  appId: '67890',
+  slug: 'zapdesk-other',
+  clientId: 'other-client-id',
+  clientSecret: 'other-client-secret',
+  webhookSecret: 'other-hook-secret',
+};
+
+/** Set up the server's Apps the way App Service settings would: the first is the default. */
+function useApps(first: GitHubAppConfig, ...rest: GitHubAppConfig[]) {
+  vi.stubEnv('GITHUB_APP_ID', first.appId);
+  vi.stubEnv('GITHUB_APP_PRIVATE_KEY', first.privateKey.replace(/\n/g, '\\n'));
+  vi.stubEnv('GITHUB_APP_SLUG', first.slug);
+  vi.stubEnv('GITHUB_APP_CLIENT_ID', first.clientId);
+  vi.stubEnv('GITHUB_APP_CLIENT_SECRET', first.clientSecret);
+  vi.stubEnv('GITHUB_APP_WEBHOOK_SECRET', first.webhookSecret ?? '');
+  vi.stubEnv('GITHUB_APPS', rest.length ? JSON.stringify(rest) : '');
+}
+
+/** The App ID a GitHub request authenticated as, from its JWT. */
+function jwtApp(init?: RequestInit): string | undefined {
+  const auth = new Headers(init?.headers).get('Authorization') ?? '';
+  const payload = auth.replace('Bearer ', '').split('.')[1];
+  if (!payload) return undefined;
+  try {
+    return String(JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')).iss);
+  } catch {
+    return undefined;
+  }
+}
+
+describe('app settings', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it('reads the default App, then each one GITHUB_APPS adds', () => {
+    useApps(config, otherConfig);
+    expect(gitHubAppConfigs().map((c) => c.appId)).toEqual(['12345', '67890']);
+    expect(gitHubAppConfig()?.appId).toBe('12345');
+    expect(gitHubAppConfig('67890')?.slug).toBe('zapdesk-other');
+    expect(gitHubAppConfig('99999')).toBeNull();
+    // The key written with \n in the setting is a real PEM again
+    expect(gitHubAppConfig()?.privateKey).toBe(config.privateKey.trim());
+  });
+
+  it('skips an incomplete, repeated or badly written extra App', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    useApps(config, { ...otherConfig, clientSecret: '' }, config, {
+      ...otherConfig,
+      appId: 'not-a-number',
+    });
+    expect(gitHubAppConfigs().map((c) => c.appId)).toEqual(['12345']);
+    expect(error).toHaveBeenCalledTimes(2);
+
+    vi.stubEnv('GITHUB_APPS', '{not json');
+    expect(gitHubAppConfigs().map((c) => c.appId)).toEqual(['12345']);
+  });
+
+  it('uses GITHUB_APPS alone when no default App is set', () => {
+    vi.stubEnv('GITHUB_APP_ID', '');
+    vi.stubEnv('GITHUB_APPS', JSON.stringify([otherConfig]));
+    expect(gitHubAppConfig()?.appId).toBe('67890');
+  });
+});
 
 describe('app JWT', () => {
   it('is signed with the private key and names the App', () => {
@@ -122,6 +194,7 @@ describe('with GitHub and Azure DevOps', () => {
   });
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
@@ -204,7 +277,9 @@ describe('with GitHub and Azure DevOps', () => {
       // A fingerprint of the repositories checked, so later changes are noticed
       repoDigests: { '12': repoListDigest([1, 2]) },
       // Fabrikam is left out, and so is the personal account
-      accounts: [{ id: 500, login: 'contoso', type: 'Organization', installationId: 12 }],
+      accounts: [
+        { id: 500, login: 'contoso', type: 'Organization', installationId: 12, appId: '12345' },
+      ],
     });
   });
 
@@ -310,6 +385,7 @@ describe('with GitHub and Azure DevOps', () => {
   });
 
   it('maps each connected project to its installation repositories and token', async () => {
+    useApps(config);
     fetchMock.mockImplementation(async (url, init) => {
       if (url.includes('/projects/p1/properties')) {
         return Response.json({
@@ -337,7 +413,7 @@ describe('with GitHub and Azure DevOps', () => {
       { id: 'p1', name: 'Help Desk', url: '', state: 'wellFormed' },
       { id: 'p2', name: 'Internal', url: '', state: 'wellFormed' },
     ];
-    const mapping = await appProjectRepos(config, 'acme', projects, 'user-token');
+    const mapping = await appProjectRepos('acme', projects, 'user-token');
 
     expect(mapping.projectRepos).toEqual({ 'Help Desk': ['acme-gh/portal', 'acme-gh/API'] });
     expect(mapping.tokens).toEqual({ 'acme-gh/portal': 'inst-12', 'acme-gh/api': 'inst-12' });
@@ -345,6 +421,7 @@ describe('with GitHub and Azure DevOps', () => {
   });
 
   it('shows only the repositories ticked for a project, and none when none are', async () => {
+    useApps(config);
     const links: Record<string, unknown> = {
       p1: { installationId: 12, account: 'acme-gh', repos: ['ACME-GH/api', 'acme-gh/removed'] },
       p2: { installationId: 12, account: 'acme-gh', repos: [] },
@@ -371,10 +448,135 @@ describe('with GitHub and Azure DevOps', () => {
       { id: 'p1', name: 'Help Desk', url: '', state: 'wellFormed' },
       { id: 'p2', name: 'Internal', url: '', state: 'wellFormed' },
     ];
-    const mapping = await appProjectRepos(config, 'acme', projects, 'user-token');
+    const mapping = await appProjectRepos('acme', projects, 'user-token');
 
     // Ticked and still readable; a repository GitHub no longer allows drops out
     expect(mapping.projectRepos).toEqual({ 'Help Desk': ['acme-gh/API'] });
     expect(mapping.tokens).toEqual({ 'acme-gh/api': 'inst-12' });
+  });
+});
+
+describe('with more than one App', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearGitHubAppCaches();
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    useApps(config, otherConfig);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  /** GitHub where installation 77 belongs to the other App only. */
+  function gitHubWithOtherAppInstallation() {
+    fetchMock.mockImplementation(async (url, init) => {
+      const app = jwtApp(init);
+      if (url.endsWith('/app/installations/77') && app === '67890') {
+        return Response.json({
+          id: 77,
+          account: { login: 'fabrikam-gh', type: 'Organization' },
+          repository_selection: 'selected',
+        });
+      }
+      if (url.endsWith('/app/installations/77/access_tokens') && app === '67890') {
+        return Response.json({ token: 'inst-77', expires_at: '2099-01-01T00:00:00Z' });
+      }
+      if (url.includes('/installation/repositories')) {
+        return Response.json({ repositories: [{ full_name: 'fabrikam-gh/site' }] });
+      }
+      if (url.includes('/projects/p1/properties')) {
+        return Response.json({
+          value: [
+            {
+              name: 'ZapDesk.GitHubInstallation',
+              value: JSON.stringify({ installationId: 77, account: 'fabrikam-gh' }),
+            },
+          ],
+        });
+      }
+      return new Response('{}', { status: 404 });
+    });
+  }
+
+  it('finds the App an installation belongs to, and remembers it', async () => {
+    gitHubWithOtherAppInstallation();
+    const found = await findInstallation(77);
+    expect(found?.config.appId).toBe('67890');
+    expect(found?.installation.account).toBe('fabrikam-gh');
+
+    // Asked of the App it belongs to first the next time
+    fetchMock.mockClear();
+    await findInstallation(77);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(jwtApp(fetchMock.mock.calls[0][1])).toBe('67890');
+  });
+
+  it('reads as removed only when no App has the installation', async () => {
+    fetchMock.mockResolvedValue(new Response('{}', { status: 404 }));
+    expect(await findInstallation(77)).toBeNull();
+  });
+
+  it('passes on a GitHub failure rather than reading it as removed', async () => {
+    fetchMock.mockImplementation(async (_url, init) =>
+      jwtApp(init) === '12345'
+        ? new Response('{}', { status: 502 })
+        : new Response('{}', { status: 404 })
+    );
+    await expect(findInstallation(77)).rejects.toThrow('502');
+  });
+
+  it("reads a project's issues through the App its installation belongs to", async () => {
+    gitHubWithOtherAppInstallation();
+    const mapping = await appProjectRepos(
+      'acme',
+      [{ id: 'p1', name: 'Help Desk', url: '', state: 'wellFormed' }],
+      'user-token'
+    );
+    expect(mapping.projectRepos).toEqual({ 'Help Desk': ['fabrikam-gh/site'] });
+    expect(mapping.tokens).toEqual({ 'fabrikam-gh/site': 'inst-77' });
+    expect(mapping.failed).toEqual([]);
+  });
+
+  it('lists an organisation a sign-in found with the App it was made through', async () => {
+    fetchMock.mockImplementation(async (url, init) => {
+      if (url.includes('/login/oauth/access_token')) {
+        expect(JSON.parse(String(init?.body)).client_id).toBe('other-client-id');
+        return Response.json({ access_token: 'user' });
+      }
+      if (url.includes('/user/installations?')) {
+        return Response.json({
+          installations: [
+            { id: 77, account: { id: 9, login: 'fabrikam-gh', type: 'Organization' } },
+          ],
+        });
+      }
+      if (url.endsWith('/app/installations/77/access_tokens')) {
+        return Response.json({ token: 'inst-77', expires_at: '2099-01-01T00:00:00Z' });
+      }
+      if (url.includes('/installation/repositories?per_page=1')) {
+        return Response.json({ total_count: 1 });
+      }
+      if (url.includes('/user/installations/77/repositories')) {
+        return Response.json({ repositories: [{ id: 5, permissions: { admin: true } }] });
+      }
+      if (url.endsWith('/user')) return Response.json({ login: 'sam' });
+      return new Response('{}', { status: 404 });
+    });
+    const github = await userGitHub(otherConfig, 'code');
+    expect(github?.accounts).toEqual([
+      { id: 9, login: 'fabrikam-gh', type: 'Organization', installationId: 77, appId: '67890' },
+    ]);
+  });
+
+  it('keeps the chosen App in a signed connect link', () => {
+    const state = signConnectState(
+      { org: 'acme', projectId: '', user: 'u1', from: 'settings', appId: '67890' },
+      Date.now(),
+      'secret'
+    );
+    expect(verifyConnectState(state, Date.now(), 'secret')?.appId).toBe('67890');
   });
 });

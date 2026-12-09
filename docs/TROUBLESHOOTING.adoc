@@ -155,6 +155,9 @@
 |**The GitHub page lists no organisations after *Connect GitHub account***
 |GitHub shows the App only the organisations that already have it. ZapDesk then lists only those where you are an admin of every repository the App can read, and only when the App can read at least 1 and at most 1,000 repositories there. Check the App's repository selection on GitHub (*Manage on GitHub*). Click *Connect a new organisation* to install it on another one. If you uninstalled it by mistake, that installs it again.
 
+|**Connect a new organisation goes straight to one organisation's GitHub page**
+|The App is private, so GitHub lets only the organisation that owns it install it, and shows that organisation's settings when it is already there. Make the App public (*Advanced > Make public* in the App's settings on GitHub), or add the other organisation's own private App to `GITHUB_APPS` (see SETUP, *One App per organisation*) and pick it on the *GitHub* page.
+
 |**The GitHub page says "This installation was removed on GitHub"**
 |The App was uninstalled on GitHub while projects still used it. Click *Remove from ZapDesk*, then connect the organisation again.
 
