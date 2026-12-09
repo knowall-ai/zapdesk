@@ -345,8 +345,10 @@ connects to it.
   with a random secret (`GITHUB_APP_WEBHOOK_SECRET`). Optional: without it,
   changes show once the one-minute cache expires.
 . *Permissions*: Repository > *Issues*: read-only to only show issues, or
-  read and write to also change comments, titles, assignees, labels and
-  status from ZapDesk (see above for who can then do so). *Pull requests*:
+  read and write to also add comments and change titles, assignees and
+  status from ZapDesk (see above for who can then do so). A status change
+  sets ZapDesk's own status labels; other labels and existing comments are
+  not edited. *Pull requests*:
   read-only (for the Kanban board's pull request counts). *Metadata*:
   read-only.
   *Subscribe to events*: *Issues*.
