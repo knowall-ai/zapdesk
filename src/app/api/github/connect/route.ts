@@ -40,6 +40,15 @@ export async function GET(request: NextRequest) {
 
   // The App to use: the default one, or the one asked for, which must be set up
   const appParam = request.nextUrl.searchParams.get('app');
+  // Only Settings → GitHub may pick another App: it checks the admin owns
+  // every repository the App reads before anything is linked. A project
+  // page links an installation outright, so it keeps to the default App.
+  if (appParam !== null && !fromSettings) {
+    return NextResponse.json(
+      { error: 'Another app can only be chosen on the GitHub page' },
+      { status: 400 }
+    );
+  }
   const config = gitHubAppConfig(appParam ?? undefined);
   if (!config) {
     if (appParam !== null && gitHubAppConfig()) {

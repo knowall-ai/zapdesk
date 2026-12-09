@@ -354,3 +354,59 @@ describe('connect and setup with more than one App', () => {
     expect(await setup({ state, code: 'c' })).toBe('unavailable');
   });
 });
+
+describe('another App from a project page', () => {
+  const pem = privateKey.export({ type: 'pkcs1', format: 'pem' }).toString();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearGitHubAppCaches();
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubEnv('NEXTAUTH_SECRET', 'test-secret');
+    vi.stubEnv('NEXTAUTH_URL', 'https://zapdesk.test');
+    vi.stubEnv('GITHUB_APP_ID', '1');
+    vi.stubEnv('GITHUB_APP_PRIVATE_KEY', pem);
+    vi.stubEnv('GITHUB_APP_SLUG', 'zapdesk');
+    vi.stubEnv('GITHUB_APP_CLIENT_ID', 'cid');
+    vi.stubEnv('GITHUB_APP_CLIENT_SECRET', 'csecret');
+    vi.stubEnv(
+      'GITHUB_APPS',
+      JSON.stringify([
+        {
+          appId: '2',
+          privateKey: pem,
+          slug: 'zapdesk-fabrikam',
+          clientId: 'cid2',
+          clientSecret: 'csecret2',
+        },
+      ])
+    );
+    getServerSession.mockResolvedValue({ accessToken: 'devops-token', user: { id: 'u1' } });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  // A project page links an installation without the every-repository admin
+  // check the GitHub page makes, so it may only use the default App
+  it('refuses to start connecting a project through another App', async () => {
+    const { GET } = await import('@/app/api/github/connect/route');
+    const response = await GET(
+      new NextRequest('https://zapdesk.test/api/github/connect?org=acme&project=p1&app=2')
+    );
+    expect(response.status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('links nothing when a project state names another App', async () => {
+    world([77]);
+    const state = signConnectState({ org: 'acme', projectId: 'p1', user: 'u1', appId: '2' });
+    expect(await setup({ state, code: 'c', installation_id: '77' })).toBe('failed');
+    expect(devOpsWrites()).toHaveLength(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

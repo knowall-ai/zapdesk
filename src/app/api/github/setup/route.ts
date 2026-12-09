@@ -53,7 +53,10 @@ export async function GET(request: NextRequest) {
         : `${appBaseUrl()}/projects/${encodeURIComponent(state.projectId)}?github=${result}`
     );
 
-  // The App the admin went to GitHub through: the one the signed state names
+  // The App the admin went to GitHub through: the one the signed state names.
+  // Only Settings → GitHub picks another App (see /api/github/connect): a
+  // project page link skips its every-repository admin check.
+  if (state.appId !== undefined && state.from !== 'settings') return back('failed');
   const config = gitHubAppConfig(state.appId);
   if (!config) return back('unavailable');
 
