@@ -14,7 +14,7 @@ import Header from './Header';
  */
 
 const push = vi.fn();
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }));
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push }), usePathname: () => '/tickets' }));
 vi.mock('next-auth/react', () => ({
   signOut: vi.fn(),
   useSession: () => ({ status: 'authenticated', data: { user: { name: 'Dana' } } }),

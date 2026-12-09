@@ -99,7 +99,7 @@
 |GitHub issues are not configured. Either set up the ZapDesk GitHub App (`GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET` and `GITHUB_APP_PRIVATE_KEY`), or set both `GITHUB_TOKEN` and `GITHUB_PROJECT_REPOS`, in the App Service configuration and restart. Check the server log for `[GitHub] GITHUB_PROJECT_REPOS` warnings: the value must be a JSON object such as `{"Project": ["owner/repo"]}`.
 
 |**The toggle is there but no GitHub issues are listed**
-|With the ZapDesk GitHub App, the project must be connected: its project page shows the GitHub organisation, and *Choose repositories on GitHub* lists the repositories the App may read. With `GITHUB_PROJECT_REPOS`, the project name must match an Azure DevOps project in the selected organization that you can see (case does not matter). Only open issues and closed issues inside the board's closed window are listed -- the last 14 days, unless the Kanban Board's *Closed* control is set to *All*.
+|With the ZapDesk GitHub App, the repository must be ticked for that project on the *GitHub* page (`/setting`), step 3, and the App must be able to read it (*Manage on GitHub*). With `GITHUB_PROJECT_REPOS`, the project name must match an Azure DevOps project in the selected organization that you can see (case does not matter). Only open issues and closed issues inside the board's closed window are listed -- the last 14 days, unless the Kanban Board's *Closed* control is set to *All*.
 
 |**A ticket I closed a while ago is not on the Kanban board**
 |The board's *Closed* control limits the Closed column to the last 14 days. Set it to *All* to look further back; the board is slower that way, which is why the bounded window is the default. The 14 days are counted from when the item was closed, not from when it was last edited, so commenting on an old closed item does not bring it back onto the board. For an Azure DevOps work item, *All* lifts the date floor from the closed-work query. Two limits remain. One work item query returns at most 20,000 items, newest change first, so an organisation with more closed work than that loses the oldest of it and the server log says so. The other is a state name that one work item type calls Completed and another calls open or Resolved: that name cannot be queried as closed, so items in it are fetched by the 90-day query instead, and a closed item in such a state untouched for more than 90 days stays out of *All* (so does everything, while state discovery is only partial). A *GitHub issue* is limited differently: closed-issue reads stop at 500 per repository and 1,000 per `owner/*` entry, so a very old closed issue in a busy repository can fall outside them -- the server log warns when a repository has more recently closed items than it read.
@@ -151,6 +151,24 @@
 
 |**After installing the App: "That GitHub link has expired"**
 |The link is valid for 30 minutes and only for the person who clicked *Connect GitHub*. Click it again.
+
+|**The GitHub page lists no organisations after *Connect GitHub account***
+|GitHub shows the App only the organisations that already have it. ZapDesk then lists only those where you are an admin of every repository the App can read, and only when the App can read at least 1 and at most 1,000 repositories there. Check the App's repository selection on GitHub (*Manage on GitHub*). Click *Connect a new organisation* to install it on another one. If you uninstalled it by mistake, that installs it again.
+
+|**Connect a new organisation goes straight to one organisation's GitHub page**
+|The App is private, so GitHub lets only the organisation that owns it install it, and shows that organisation's settings when it is already there. Make the App public (*Advanced > Make public* in the App's settings on GitHub), or add the other organisation's own private App to `GITHUB_APPS` (see SETUP, *One App per organisation*) and pick it on the *GitHub* page.
+
+|**The GitHub page says "This installation was removed on GitHub"**
+|The App was uninstalled on GitHub while projects still used it. Click *Remove from ZapDesk*, then connect the organisation again.
+
+|**The GitHub page says "The app's repositories on GitHub changed since you signed in"**
+|Someone added or removed a repository for the App after you connected your GitHub account. Click *Connect GitHub account* again, so ZapDesk checks you are still an admin of all of them.
+
+|**The GitHub page says "ZapDesk did not hear back in time" and nothing can be changed**
+|A save or disconnect took too long, or the server reported an error, so part of it may not have been saved. Click *Reload page* to see what was saved, then try again. ZapDesk starts no new write after 40 seconds. A write already sent to Azure DevOps can still finish after the reload, though, so if a choice looks wrong a minute later, reload and save it again.
+
+|**A new organisation shows "Installed, not saved yet" and disappears later**
+|Nothing is saved until repositories are ticked and saved in step 3, within an hour of connecting. After that, click *Connect GitHub account* again: the organisation is listed while it still has the App.
 
 |**The project is connected but no GitHub issues show**
 |Check the App was given the repositories on GitHub (*Choose repositories on GitHub* on the project page). Changes to the repository list take up to five minutes to show.
