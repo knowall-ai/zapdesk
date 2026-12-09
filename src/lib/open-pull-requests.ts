@@ -12,6 +12,7 @@ import { getGitHubOpenPullRequests } from '@/lib/github-open-pull-requests';
 import { sourcesRequested, type PullRequestSession } from '@/lib/pr-activity-sources';
 import type {
   OpenPullRequest,
+  OpenPullRequestCountsResponse,
   OpenPullRequestsResponse,
   PullRequestAttention,
   User,
@@ -39,8 +40,9 @@ export function isMe(person: User, me: Me): boolean {
  * Why `pr` needs the signed-in person, if it does.
  *
  * Theirs: a reviewer asked for changes (or, on DevOps, is waiting for them),
- * or it is approved and nobody required has still to approve, so it can be
- * merged. Someone else's: they were asked to review and have not answered.
+ * or it is approved and nobody required has still to approve. That is what
+ * ZapDesk sees, not a promise the merge is allowed: GitHub branch rules and
+ * Azure DevOps policies are not read. Someone else's: they were asked to review and have not answered.
  * A draft is not ready for review, so it only needs its author when a
  * reviewer asked for changes.
  */
@@ -66,19 +68,35 @@ export function attentionFor(pr: OpenPullRequest, me: Me): PullRequestAttention 
     : undefined;
 }
 
-/** Mark each pull request with whether it is the signed-in person's, and why it needs them. */
+/** A person as the browser needs them: matching on email is done here, on the server. */
+const shown = (person: User): User => ({ ...person, email: '' });
+
+/**
+ * Mark each pull request with whether it is the signed-in person's, and why
+ * it needs them, then drop every email address: the page shows names only.
+ */
 export function markForMe(pullRequests: OpenPullRequest[], me: Me): OpenPullRequest[] {
   return pullRequests.map((pr) => ({
     ...pr,
+    author: shown(pr.author),
+    reviewers: pr.reviewers.map((reviewer) => ({ ...reviewer, person: shown(reviewer.person) })),
     mine: isMe(pr.author, me),
     attention: attentionFor(pr, me),
   }));
 }
 
+interface Collected {
+  pullRequests: OpenPullRequest[];
+  failedProjects: string[];
+  truncatedProjects: string[];
+}
+
+const NONE: Collected = { pullRequests: [], failedProjects: [], truncatedProjects: [] };
+
 /**
  * Every open pull request the user can see, from the sources `sources` asks
- * for (the header toggle), newest first. A GitHub failure marks its projects
- * incomplete rather than costing the DevOps ones.
+ * for (the header toggle), newest first, with reviewers. A GitHub failure
+ * marks its projects incomplete rather than costing the DevOps ones.
  */
 export async function collectOpenPullRequests(
   devopsService: AzureDevOpsService,
@@ -87,48 +105,91 @@ export async function collectOpenPullRequests(
   me: Me,
   sources: string | null
 ): Promise<OpenPullRequestsResponse> {
+  const collected = await collect(devopsService, organization, session, sources, true);
+  return {
+    ...collected,
+    pullRequests: markForMe(collected.pullRequests, me).sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt)
+    ),
+  };
+}
+
+/**
+ * Open pull requests per project, for the Projects page. Only the listings
+ * are read: no reviews and no people, so a visit to Projects costs one GitHub
+ * request per repository rather than one per pull request.
+ */
+export async function countOpenPullRequests(
+  devopsService: AzureDevOpsService,
+  organization: string,
+  session: PullRequestSession,
+  sources: string | null
+): Promise<OpenPullRequestCountsResponse> {
+  const { pullRequests, failedProjects, truncatedProjects } = await collect(
+    devopsService,
+    organization,
+    session,
+    sources,
+    false
+  );
+  const counts: Record<string, number> = {};
+  for (const pr of pullRequests) counts[pr.project] = (counts[pr.project] ?? 0) + 1;
+  return { counts, failedProjects, truncatedProjects };
+}
+
+async function collect(
+  devopsService: AzureDevOpsService,
+  organization: string,
+  session: PullRequestSession,
+  sources: string | null,
+  withReviews: boolean
+): Promise<Collected> {
   const { includeDevOps, includeGitHub } = sourcesRequested(sources);
   const projects = await devopsService.getProjects();
 
   const [devops, github] = await Promise.all([
-    includeDevOps
-      ? devopsService.getOpenPullRequests(projects)
-      : { pullRequests: [] as OpenPullRequest[], failedProjects: [] as string[] },
-    includeGitHub ? gitHubOpen(devopsService, organization, session, projects) : null,
+    includeDevOps ? devopsService.getOpenPullRequests(projects) : NONE,
+    includeGitHub ? gitHubOpen(devopsService, organization, session, projects, withReviews) : NONE,
   ]);
 
-  const pullRequests = markForMe(
-    [...devops.pullRequests, ...(github?.pullRequests ?? [])],
-    me
-  ).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  const failedProjects = [
-    ...new Set([...devops.failedProjects, ...(github?.failedProjects ?? [])]),
-  ];
-  return { pullRequests, failedProjects };
+  const unique = (lists: string[][]) => [...new Set(lists.flat())];
+  return {
+    pullRequests: [...devops.pullRequests, ...github.pullRequests],
+    failedProjects: unique([devops.failedProjects, github.failedProjects]),
+    truncatedProjects: unique([devops.truncatedProjects, github.truncatedProjects]),
+  };
 }
 
 async function gitHubOpen(
   devopsService: AzureDevOpsService,
   organization: string,
   session: PullRequestSession,
-  projects: Awaited<ReturnType<AzureDevOpsService['getProjects']>>
-): Promise<{ pullRequests: OpenPullRequest[]; failedProjects: string[] } | null> {
+  projects: Awaited<ReturnType<AzureDevOpsService['getProjects']>>,
+  withReviews: boolean
+): Promise<Collected> {
   try {
     const source = await gitHubSourceFor(organization, projects, session.accessToken ?? '');
-    if (!source) return null;
-    const { devOpsUsers, linkedAccounts } = await gitHubPeopleFor(
-      organization,
+    if (!source) return NONE;
+    // A count shows no people, so it skips reading who is who.
+    const people = withReviews
+      ? await gitHubPeopleFor(
+          organization,
+          source,
+          () => devopsService.getOrganizationUsers(),
+          session.tenantId
+        )
+      : {};
+    const found = await getGitHubOpenPullRequests(
+      projects,
       source,
-      () => devopsService.getOrganizationUsers(),
-      session.tenantId
+      { userMap: source.userMap, ...people },
+      { withReviews }
     );
-    return await getGitHubOpenPullRequests(projects, source, {
-      userMap: source.userMap,
-      devOpsUsers,
-      linkedAccounts,
-    });
+    // A connection that could not be read at all lists no repositories, so
+    // nothing above would notice its projects are missing.
+    return { ...found, failedProjects: [...source.failed, ...found.failedProjects] };
   } catch (error) {
     console.error('Error fetching open GitHub pull requests:', error);
-    return { pullRequests: [], failedProjects: projects.map((p) => p.name) };
+    return { ...NONE, failedProjects: projects.map((p) => p.name) };
   }
 }

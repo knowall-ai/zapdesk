@@ -788,8 +788,9 @@ export interface PullRequestReviewer {
  *
  * `review`: they were asked to review it and have not answered.
  * `changes-requested`: theirs, and a reviewer asked for changes.
- * `approved`: theirs, approved and with no one asking for changes, so it
- * can be merged.
+ * `approved`: theirs, approved, with no one asking for changes and no
+ * required reviewer outstanding. Branch rules and policies are not read, so
+ * GitHub or Azure DevOps may still block the merge.
  */
 export type PullRequestAttention = 'review' | 'changes-requested' | 'approved';
 
@@ -813,8 +814,21 @@ export interface OpenPullRequest {
 
 export interface OpenPullRequestsResponse {
   pullRequests: OpenPullRequest[];
-  /** Projects whose pull requests could not be read. */
+  /**
+   * What could not be read: project names, or a GitHub connection
+   * (`owner/*`) whose repositories are unknown.
+   */
   failedProjects: string[];
+  /** Projects with more open pull requests than were read. */
+  truncatedProjects: string[];
+}
+
+/** Open pull requests per project, for the Projects page. */
+export interface OpenPullRequestCountsResponse {
+  /** Project name to its count of open pull requests. */
+  counts: Record<string, number>;
+  failedProjects: string[];
+  truncatedProjects: string[];
 }
 
 /** A column definition pulled from DevOps state configuration */

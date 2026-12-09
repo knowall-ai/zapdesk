@@ -3725,11 +3725,14 @@ export class AzureDevOpsService {
    * Every open (active) pull request in every project, with its reviewers,
    * for the Pull requests page. A project that can't be read is reported
    * rather than failing the lot. `mine` and `attention` are left for the
-   * caller, which knows who is signed in.
+   * caller, which knows who is signed in. `truncatedProjects` names projects
+   * with more open than one request returns (500), so only some are listed.
    */
-  async getOpenPullRequests(
-    projects?: { name: string }[]
-  ): Promise<{ pullRequests: OpenPullRequest[]; failedProjects: string[] }> {
+  async getOpenPullRequests(projects?: { name: string }[]): Promise<{
+    pullRequests: OpenPullRequest[];
+    failedProjects: string[];
+    truncatedProjects: string[];
+  }> {
     const list = projects ?? (await this.getProjects());
     const results = await Promise.allSettled(
       list.map((project) => this.listPullRequests(project.name, { status: 'active' }))
@@ -3737,6 +3740,7 @@ export class AzureDevOpsService {
 
     const pullRequests: OpenPullRequest[] = [];
     const failedProjects: string[] = [];
+    const truncatedProjects: string[] = [];
     results.forEach((result, i) => {
       const projectName = list[i].name;
       if (result.status === 'rejected') {
@@ -3744,11 +3748,12 @@ export class AzureDevOpsService {
         failedProjects.push(projectName);
         return;
       }
+      if (result.value.length >= PULL_REQUEST_PAGE_SIZE) truncatedProjects.push(projectName);
       for (const pr of result.value) {
         pullRequests.push(this.toOpenPullRequest(pr, projectName));
       }
     });
-    return { pullRequests, failedProjects };
+    return { pullRequests, failedProjects, truncatedProjects };
   }
 
   private toOpenPullRequest(pr: RawPullRequest, projectName: string): OpenPullRequest {
@@ -3877,7 +3882,7 @@ export class AzureDevOpsService {
       `${this.baseUrl}/${encodeURIComponent(projectName)}/_apis/git/pullrequests`
     );
     url.searchParams.set('api-version', '7.1');
-    url.searchParams.set('$top', '500');
+    url.searchParams.set('$top', String(PULL_REQUEST_PAGE_SIZE));
     for (const [key, value] of Object.entries(criteria)) {
       url.searchParams.set(`searchCriteria.${key}`, value);
     }
@@ -3992,6 +3997,9 @@ export class AzureDevOpsService {
 // Pull request activity for the Kanban board's 24-hour summary.
 const MAX_PULL_REQUESTS_TO_CHECK = 100;
 const PULL_REQUEST_BATCH_SIZE = 10;
+
+/** How many pull requests one list request returns at most. */
+const PULL_REQUEST_PAGE_SIZE = 500;
 
 interface RawPullRequest {
   pullRequestId: number;

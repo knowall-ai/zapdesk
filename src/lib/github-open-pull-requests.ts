@@ -109,24 +109,33 @@ export function gitHubReviewers(
   return [...reviewers.values(), ...teams];
 }
 
-async function openInRepo(repo: string, token: string): Promise<GitHubOpenPullRequest[]> {
-  const found: GitHubOpenPullRequest[] = [];
+/** Open pull requests read, and whether there were more than the page ceiling allows. */
+interface Listing {
+  items: GitHubOpenPullRequest[];
+  truncated: boolean;
+}
+
+async function openInRepo(repo: string, token: string): Promise<Listing> {
+  const items: GitHubOpenPullRequest[] = [];
   for (let page = 1; page <= MAX_PAGES; page++) {
     const batch = await gitHubGet<GitHubOpenPullRequest[]>(
       `${GITHUB_API_URL}/repos/${repo}/pulls?state=open&sort=created&direction=desc&per_page=${PAGE_SIZE}&page=${page}`,
       token,
       repo
     );
-    found.push(...batch);
-    if (batch.length < PAGE_SIZE) break;
+    items.push(...batch);
+    if (batch.length < PAGE_SIZE) return { items, truncated: false };
   }
-  return found;
+  return { items, truncated: true };
 }
 
-/** Every open pull request in an organisation (an `owner/*` mapping), through search. */
-async function openInOrg(wildcard: string, token: string): Promise<GitHubOpenPullRequest[]> {
+/**
+ * Every open pull request in an organisation (an `owner/*` mapping), through
+ * search. Search leaves out who was asked to review; see `withDetails`.
+ */
+async function openInOrg(wildcard: string, token: string): Promise<Listing> {
   const query = encodeURIComponent(`org:${wildcard.slice(0, -2)} is:pr is:open`);
-  const found: GitHubOpenPullRequest[] = [];
+  const items: GitHubOpenPullRequest[] = [];
   for (let page = 1; page <= MAX_PAGES; page++) {
     const data = await gitHubGet<{ items?: GitHubOpenPullRequest[] }>(
       `${GITHUB_API_URL}/search/issues?q=${query}&sort=created&order=desc&per_page=${PAGE_SIZE}&page=${page}`,
@@ -134,10 +143,10 @@ async function openInOrg(wildcard: string, token: string): Promise<GitHubOpenPul
       wildcard
     );
     const batch = data.items ?? [];
-    found.push(...batch);
-    if (batch.length < PAGE_SIZE) break;
+    items.push(...batch);
+    if (batch.length < PAGE_SIZE) return { items, truncated: false };
   }
-  return found;
+  return { items, truncated: true };
 }
 
 interface Found {
@@ -145,19 +154,38 @@ interface Found {
   repo: string;
   project: string;
   token: string;
+  /** Found through search, which does not say who was asked to review. */
+  fromSearch: boolean;
+}
+
+export interface GitHubOpenPullRequestOptions {
+  /**
+   * Read who is reviewing each one (the newest `MAX_REVIEWED_PULL_REQUESTS`).
+   * Off for a count, which needs only the listing: reviews cost a request per
+   * pull request against the same rate limit as issues.
+   */
+  withReviews?: boolean;
+}
+
+export interface GitHubOpenPullRequests {
+  pullRequests: OpenPullRequest[];
+  /** Projects with a repository that could not be read. */
+  failedProjects: string[];
+  /** Projects with a repository holding more open than were read. */
+  truncatedProjects: string[];
 }
 
 /**
  * Open pull requests in the GitHub repositories mapped to these projects.
- * `failedProjects` names projects with a repository that could not be read.
  * A pull request whose reviews cannot be read still shows, with the reviewers
  * GitHub listed as requested.
  */
 export async function getGitHubOpenPullRequests(
   projects: DevOpsProject[],
   source: GitHubPullRequestSource,
-  people: GitHubPeople
-): Promise<{ pullRequests: OpenPullRequest[]; failedProjects: string[] }> {
+  people: GitHubPeople,
+  { withReviews = true }: GitHubOpenPullRequestOptions = {}
+): Promise<GitHubOpenPullRequests> {
   const plan = pullRequestTargets(projects, source.projectRepos);
   const tokenFor = (repo: string) => source.credentialFor?.(repo)?.token ?? source.token;
   const settled = await Promise.allSettled(
@@ -168,6 +196,7 @@ export async function getGitHubOpenPullRequests(
 
   const found: Found[] = [];
   const failedProjects = new Set<string>();
+  const truncatedProjects = new Set<string>();
   settled.forEach((result, index) => {
     const { repo, project } = plan.targets[index];
     if (result.status === 'rejected') {
@@ -175,41 +204,19 @@ export async function getGitHubOpenPullRequests(
       failedProjects.add(project);
       return;
     }
+    if (result.value.truncated) truncatedProjects.add(project);
     const wholeOrg = isOrgWildcard(repo);
-    for (const pr of result.value) {
+    for (const pr of result.value.items) {
       const prRepo = wholeOrg ? repoFromUrl(pr.repository_url) : repo;
       if (!prRepo || !pr.user) continue;
       if (wholeOrg && skipForWildcard(prRepo, plan)) continue;
       // The credential that listed it can read its reviews.
-      found.push({ pr, repo: prRepo, project, token: tokenFor(repo) });
+      found.push({ pr, repo: prRepo, project, token: tokenFor(repo), fromSearch: wholeOrg });
     }
   });
 
   const reviews = new Map<Found, GitHubReview[]>();
-  const toReview = [...found]
-    .sort((a, b) => b.pr.created_at.localeCompare(a.pr.created_at))
-    .slice(0, MAX_REVIEWED_PULL_REQUESTS);
-  for (let i = 0; i < toReview.length; i += REVIEW_BATCH_SIZE) {
-    await Promise.all(
-      toReview.slice(i, i + REVIEW_BATCH_SIZE).map(async (item) => {
-        try {
-          reviews.set(
-            item,
-            await gitHubGet<GitHubReview[]>(
-              `${GITHUB_API_URL}/repos/${item.repo}/pulls/${item.pr.number}/reviews?per_page=${PAGE_SIZE}`,
-              item.token,
-              `${item.repo}#${item.pr.number}`
-            )
-          );
-        } catch (error) {
-          console.error(
-            `[GitHub] Failed to read reviews of ${item.repo}#${item.pr.number}:`,
-            error
-          );
-        }
-      })
-    );
-  }
+  if (withReviews) await readReviews(found, reviews);
 
   const pullRequests = found.map(
     (item): OpenPullRequest => ({
@@ -222,9 +229,50 @@ export async function getGitHubOpenPullRequests(
       author: gitHubUserToPerson(item.pr.user as GitHubUser, people),
       createdAt: item.pr.created_at,
       isDraft: item.pr.draft === true,
-      reviewers: gitHubReviewers(item.pr, reviews.get(item) ?? [], people),
+      reviewers: withReviews ? gitHubReviewers(item.pr, reviews.get(item) ?? [], people) : [],
       mine: false,
     })
   );
-  return { pullRequests, failedProjects: [...failedProjects] };
+  return {
+    pullRequests,
+    failedProjects: [...failedProjects],
+    truncatedProjects: [...truncatedProjects],
+  };
+}
+
+/**
+ * Read the reviews of the newest open pull requests, a few at a time. One
+ * found through search is read whole first, since search leaves out who was
+ * asked to review; its `pr` is replaced with the full one.
+ */
+async function readReviews(found: Found[], reviews: Map<Found, GitHubReview[]>): Promise<void> {
+  const newest = [...found]
+    .sort((a, b) => b.pr.created_at.localeCompare(a.pr.created_at))
+    .slice(0, MAX_REVIEWED_PULL_REQUESTS);
+  for (let i = 0; i < newest.length; i += REVIEW_BATCH_SIZE) {
+    await Promise.all(
+      newest.slice(i, i + REVIEW_BATCH_SIZE).map(async (item) => {
+        const scope = `${item.repo}#${item.pr.number}`;
+        const path = `${GITHUB_API_URL}/repos/${item.repo}/pulls/${item.pr.number}`;
+        try {
+          if (item.fromSearch) {
+            item.pr = {
+              ...item.pr,
+              ...(await gitHubGet<GitHubOpenPullRequest>(path, item.token, scope)),
+            };
+          }
+          reviews.set(
+            item,
+            await gitHubGet<GitHubReview[]>(
+              `${path}/reviews?per_page=${PAGE_SIZE}`,
+              item.token,
+              scope
+            )
+          );
+        } catch (error) {
+          console.error(`[GitHub] Failed to read reviews of ${scope}:`, error);
+        }
+      })
+    );
+  }
 }

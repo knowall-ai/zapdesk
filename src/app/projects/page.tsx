@@ -12,8 +12,8 @@ import { format } from 'date-fns';
 import type { Organization, SLALevel } from '@/types';
 import { useOrganization } from '@/components/providers/OrganizationProvider';
 import { useSourceFilter } from '@/components/providers/SourceProvider';
-import { openPullRequestCounts } from '@/lib/pull-request-filters';
-import type { OpenPullRequestsResponse } from '@/types';
+import FailedProjectsNotice from '@/components/common/FailedProjectsNotice';
+import type { OpenPullRequestCountsResponse } from '@/types';
 
 interface ProjectWithSLA extends Organization {
   sla?: SLALevel;
@@ -30,18 +30,18 @@ export default function ProjectsPage() {
   const [projects, setProjects] = useState<ProjectWithSLA[]>([]);
   const [loading, setLoading] = useState(true);
   const { sourceFilter, sourceReady } = useSourceFilter();
-  /**
-   * Open pull requests per project (lower-cased name), and the projects whose
-   * pull requests could not be read, for the organisation and sources in `key`.
-   */
+  /** Open pull request counts, for the organisation and sources in `key`; `error` when unreadable. */
   const [prResult, setPrResult] = useState<{
     key: string;
-    counts: Map<string, number>;
-    failed: Set<string>;
+    data?: OpenPullRequestCountsResponse;
   } | null>(null);
   const prKey = `${selectedOrganization?.accountName ?? ''}|${sourceFilter}`;
-  const prCounts = prResult?.key === prKey ? prResult.counts : null;
-  const prFailed = prResult?.key === prKey ? prResult.failed : new Set<string>();
+  const prCounts = prResult?.key === prKey ? pullRequestCounts(prResult.data) : null;
+  // Failures that are not one project (a GitHub connection, `owner/*`) can
+  // be missing from any count, so they are said once above the table.
+  const prUnplaced = (prCounts?.failed ?? []).filter(
+    (name) => !projects.some((project) => project.name.toLowerCase() === name.toLowerCase())
+  );
 
   useEffect(() => {
     if (status === 'unauthenticated') {
@@ -88,24 +88,19 @@ export default function ProjectsPage() {
     if (!session?.hasDevOpsToken || !selectedOrganization || !sourceReady) return;
     const controller = new AbortController();
     const key = `${selectedOrganization.accountName}|${sourceFilter}`;
-    const sources = sourceFilter === 'both' ? '' : `?sources=${sourceFilter}`;
-    fetch(`/api/devops/pull-requests${sources}`, {
+    const sources = sourceFilter === 'both' ? '' : `&sources=${sourceFilter}`;
+    fetch(`/api/devops/pull-requests?counts=1${sources}`, {
       headers: { 'x-devops-org': selectedOrganization.accountName },
       signal: controller.signal,
     })
       .then(async (response) => {
         if (!response.ok) throw new Error(`Pull requests: ${response.status}`);
-        const data = (await response.json()) as OpenPullRequestsResponse;
-        setPrResult({
-          key,
-          counts: openPullRequestCounts(data.pullRequests),
-          failed: new Set(data.failedProjects.map((name) => name.toLowerCase())),
-        });
+        setPrResult({ key, data: (await response.json()) as OpenPullRequestCountsResponse });
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         console.error('Failed to fetch pull request counts:', error);
-        setPrResult({ key, counts: new Map(), failed: new Set(['*']) });
+        setPrResult({ key });
       });
     return () => controller.abort();
   }, [session?.hasDevOpsToken, selectedOrganization, sourceFilter, sourceReady]);
@@ -145,6 +140,13 @@ export default function ProjectsPage() {
             </a>
           )}
         </div>
+
+        <FailedProjectsNotice
+          projects={prUnplaced}
+          subject="Pull request counts"
+          what="pull requests"
+          className="mb-4"
+        />
 
         {/* Count */}
         <p className="mb-4 text-sm" style={{ color: 'var(--text-muted)' }}>
@@ -291,7 +293,7 @@ export default function ProjectsPage() {
                       )}
                     </td>
                     <td className="px-4 py-3 text-center">
-                      <PullRequestCount name={project.name} counts={prCounts} failed={prFailed} />
+                      <PullRequestCount name={project.name} counts={prCounts} />
                     </td>
                     <td className="px-4 py-3 text-center">
                       {project.epicCount !== undefined && project.epicCount > 0 ? (
@@ -335,16 +337,33 @@ export default function ProjectsPage() {
   );
 }
 
+interface PullRequestCounts {
+  /** Lower-cased project name to its count. */
+  byProject: Map<string, number>;
+  /** Lower-cased names of projects whose counts are incomplete. */
+  failedSet: Set<string>;
+  truncatedSet: Set<string>;
+  /** As the server named them, for the notice. */
+  failed: string[];
+  /** The whole request failed, so no count can be trusted. */
+  unknown: boolean;
+}
+
+function pullRequestCounts(data?: OpenPullRequestCountsResponse): PullRequestCounts {
+  const lower = (names: string[] = []) => new Set(names.map((name) => name.toLowerCase()));
+  return {
+    byProject: new Map(
+      Object.entries(data?.counts ?? {}).map(([name, count]) => [name.toLowerCase(), count])
+    ),
+    failedSet: lower(data?.failedProjects),
+    truncatedSet: lower(data?.truncatedProjects),
+    failed: data?.failedProjects ?? [],
+    unknown: !data,
+  };
+}
+
 /** A project's open pull requests, linking to them on the Pull requests page. */
-function PullRequestCount({
-  name,
-  counts,
-  failed,
-}: {
-  name: string;
-  counts: Map<string, number> | null;
-  failed: Set<string>;
-}) {
+function PullRequestCount({ name, counts }: { name: string; counts: PullRequestCounts | null }) {
   if (!counts) {
     return (
       <span className="text-sm" style={{ color: 'var(--text-muted)' }} aria-label="Loading">
@@ -353,7 +372,7 @@ function PullRequestCount({
     );
   }
   const key = name.toLowerCase();
-  if (failed.has(key) || failed.has('*')) {
+  if (counts.unknown || counts.failedSet.has(key)) {
     return (
       <span
         className="text-sm"
@@ -364,7 +383,8 @@ function PullRequestCount({
       </span>
     );
   }
-  const count = counts.get(key) ?? 0;
+  const count = counts.byProject.get(key) ?? 0;
+  const more = counts.truncatedSet.has(key);
   if (count === 0) {
     return (
       <span className="text-sm" style={{ color: 'var(--text-muted)' }}>
@@ -376,9 +396,14 @@ function PullRequestCount({
     <Link
       href={`/pull-requests?view=all&project=${encodeURIComponent(name)}`}
       className="badge-brand inline-flex h-6 min-w-6 items-center justify-center rounded-full px-2 text-sm font-medium transition-colors hover:opacity-80"
-      title={`${count} open pull request${count === 1 ? '' : 's'}`}
+      title={
+        more
+          ? `At least ${count} open pull requests: only the newest were read`
+          : `${count} open pull request${count === 1 ? '' : 's'}`
+      }
     >
       {count}
+      {more ? '+' : ''}
     </Link>
   );
 }

@@ -1,6 +1,26 @@
-import { describe, it, expect } from 'vitest';
-import { attentionFor, isMe, markForMe } from './open-pull-requests';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { OpenPullRequest, PullRequestReviewer, User } from '@/types';
+
+const github = vi.hoisted(() => ({
+  source: null as null | { failed: string[]; userMap: Record<string, string> },
+  open: vi.fn(),
+  people: vi.fn(),
+}));
+vi.mock('@/lib/github-source', () => ({
+  gitHubSourceFor: async () => github.source,
+  gitHubAvailable: () => true,
+}));
+vi.mock('@/lib/github-people', () => ({ gitHubPeopleFor: github.people }));
+vi.mock('@/lib/github-open-pull-requests', () => ({ getGitHubOpenPullRequests: github.open }));
+
+import {
+  attentionFor,
+  collectOpenPullRequests,
+  countOpenPullRequests,
+  isMe,
+  markForMe,
+} from './open-pull-requests';
+import type { AzureDevOpsService } from './devops';
 
 const alex: User = { id: 'a', displayName: 'Alex Morgan', email: 'alex.morgan@example.com' };
 const sam: User = { id: 's', displayName: 'Sam Taylor', email: 'sam.taylor@example.com' };
@@ -100,6 +120,14 @@ describe('attentionFor', () => {
 });
 
 describe('markForMe', () => {
+  it('sends no email addresses to the browser, after matching on them', () => {
+    const [marked] = markForMe([pr({ author: alex, reviewers: [reviewer(sam, 'approved')] })], me);
+    expect(marked.mine).toBe(true);
+    expect(marked.author.email).toBe('');
+    expect(marked.reviewers[0].person.email).toBe('');
+    expect(marked.author.displayName).toBe('Alex Morgan');
+  });
+
   it('marks mine and why each needs me', () => {
     const [review, own] = markForMe(
       [
@@ -110,5 +138,54 @@ describe('markForMe', () => {
     );
     expect(review).toMatchObject({ mine: false, attention: 'review' });
     expect(own).toMatchObject({ mine: true, attention: 'approved' });
+  });
+});
+
+describe('collecting', () => {
+  const projects = [{ id: 'p1', name: 'Contoso' }];
+  const devops = {
+    getProjects: async () => projects,
+    getOpenPullRequests: vi.fn(async () => ({
+      pullRequests: [pr({ id: 1, source: 'devops', reviewers: [reviewer(alex, 'requested')] })],
+      failedProjects: [],
+      truncatedProjects: ['Contoso'],
+    })),
+    getOrganizationUsers: async () => [],
+  } as unknown as AzureDevOpsService;
+
+  beforeEach(() => {
+    github.source = { failed: ['fabrikam/*'], userMap: {} };
+    github.people.mockReset();
+    github.people.mockResolvedValue({ devOpsUsers: [], linkedAccounts: {} });
+    github.open.mockReset();
+    github.open.mockResolvedValue({
+      pullRequests: [pr({ id: 2, createdAt: '2026-12-05T00:00:00Z' })],
+      failedProjects: [],
+      truncatedProjects: [],
+    });
+  });
+
+  it('merges both sources newest first, and names a GitHub connection it could not read', async () => {
+    const result = await collectOpenPullRequests(devops, 'contoso', {}, me, null);
+    expect(result.pullRequests.map((p) => p.id)).toEqual([2, 1]);
+    expect(result.pullRequests[1].attention).toBe('review');
+    expect(result.failedProjects).toEqual(['fabrikam/*']);
+    expect(result.truncatedProjects).toEqual(['Contoso']);
+    expect(github.open.mock.calls[0][3]).toEqual({ withReviews: true });
+  });
+
+  it('counts per project without reading reviews or people', async () => {
+    const result = await countOpenPullRequests(devops, 'contoso', {}, null);
+    expect(result.counts).toEqual({ Contoso: 2 });
+    expect(github.open.mock.calls[0][3]).toEqual({ withReviews: false });
+    expect(github.people).not.toHaveBeenCalled();
+  });
+
+  it('marks every project incomplete when GitHub fails outright, keeping DevOps', async () => {
+    github.open.mockRejectedValue(new Error('GitHub down'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const result = await countOpenPullRequests(devops, 'contoso', {}, null);
+    expect(result.counts).toEqual({ Contoso: 1 });
+    expect(result.failedProjects).toEqual(['Contoso']);
   });
 });

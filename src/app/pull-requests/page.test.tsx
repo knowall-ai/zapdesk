@@ -16,8 +16,10 @@ vi.mock('next-auth/react', () => ({
 vi.mock('@/components/layout', () => ({
   MainLayout: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));
+// One object, as the real provider gives: a new one each render would refetch.
+const organization = vi.hoisted(() => ({ selectedOrganization: { accountName: 'contoso' } }));
 vi.mock('@/components/providers/OrganizationProvider', () => ({
-  useOrganization: () => ({ selectedOrganization: { accountName: 'contoso' } }),
+  useOrganization: () => organization,
 }));
 vi.mock('@/components/providers/SourceProvider', () => ({
   useSourceFilter: () => ({ sourceFilter: 'both', sourceReady: true }),
@@ -70,7 +72,9 @@ beforeEach(() => {
     'fetch',
     vi.fn(
       async () =>
-        new Response(JSON.stringify({ pullRequests, failedProjects: [] }), { status: 200 })
+        new Response(JSON.stringify({ pullRequests, failedProjects: [], truncatedProjects: [] }), {
+          status: 200,
+        })
     )
   );
 });

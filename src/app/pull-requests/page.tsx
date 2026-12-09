@@ -33,7 +33,9 @@ const VIEW_LABELS: Record<PullRequestView, string> = {
 const ATTENTION: Record<PullRequestAttention, { label: string; color: string }> = {
   review: { label: 'Review requested', color: 'var(--warning)' },
   'changes-requested': { label: 'Changes requested', color: 'var(--priority-urgent)' },
-  approved: { label: 'Ready to merge', color: 'var(--color-success)' },
+  // Approved as far as ZapDesk can see: GitHub branch rules and DevOps
+  // policies are not read, so it does not claim the merge is allowed.
+  approved: { label: 'Approved', color: 'var(--color-success)' },
 };
 
 const REVIEW_STATE: Record<
@@ -274,6 +276,11 @@ function PullRequestsPageContent() {
           what="pull requests"
           className="mb-4"
         />
+        {data && data.truncatedProjects.length > 0 && (
+          <p className="mb-4 text-sm" style={{ color: 'var(--text-muted)' }}>
+            Only the newest open pull requests were read for {data.truncatedProjects.join(', ')}.
+          </p>
+        )}
 
         <div className="card overflow-x-auto">
           <table className="w-full">

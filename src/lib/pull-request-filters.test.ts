@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import {
   countPullRequestViews,
   filterPullRequests,
-  openPullRequestCounts,
   parsePullRequestView,
 } from './pull-request-filters';
 import type { OpenPullRequest } from '@/types';
@@ -72,13 +71,5 @@ describe('countPullRequestViews', () => {
       mine: 2,
       all: 4,
     });
-  });
-});
-
-describe('openPullRequestCounts', () => {
-  it('counts per project, ignoring case', () => {
-    const counts = openPullRequestCounts([...all, pr({ project: 'contoso' })]);
-    expect(counts.get('contoso')).toBe(5);
-    expect(counts.get('fabrikam')).toBe(1);
   });
 });

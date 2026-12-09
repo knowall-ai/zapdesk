@@ -51,8 +51,8 @@ function matchesFilters(pr: OpenPullRequest, filters: Omit<PullRequestFilters, '
 
 /**
  * The pull requests to list. "Needs my attention" puts review requests first,
- * then your own pull requests with changes asked for, then those ready to
- * merge; each group, and every other view, newest first.
+ * then your own pull requests with changes asked for, then your own
+ * approved ones; each group, and every other view, newest first.
  */
 export function filterPullRequests(
   pullRequests: OpenPullRequest[],
@@ -81,14 +81,4 @@ export function countPullRequestViews(
     mine: matching.filter((pr) => inView(pr, 'mine')).length,
     all: matching.length,
   };
-}
-
-/** Open pull requests per project, by lower-cased project name, for the Projects page. */
-export function openPullRequestCounts(pullRequests: OpenPullRequest[]): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const pr of pullRequests) {
-    const key = pr.project.toLowerCase();
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  return counts;
 }

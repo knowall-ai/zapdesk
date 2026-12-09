@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerSessionWithToken } from '@/lib/server-session';
 import { validateOrganizationAccess } from '@/lib/devops-auth';
 import { AzureDevOpsService } from '@/lib/devops';
-import { collectOpenPullRequests } from '@/lib/open-pull-requests';
+import { collectOpenPullRequests, countOpenPullRequests } from '@/lib/open-pull-requests';
 
 /**
  * Every open pull request the user can see, from Azure DevOps and from the
@@ -11,7 +11,8 @@ import { collectOpenPullRequests } from '@/lib/open-pull-requests';
  * Projects page's counts.
  *
  * `?sources=devops` or `?sources=github` follows the header toggle; anything
- * else is both.
+ * else is both. `?counts=1` answers only how many are open per project, which
+ * is all the Projects page needs, and costs far fewer GitHub requests.
  */
 export async function GET(request: NextRequest) {
   try {
@@ -31,12 +32,19 @@ export async function GET(request: NextRequest) {
     }
 
     const devopsService = new AzureDevOpsService(session.accessToken, organization);
+    const params = new URL(request.url).searchParams;
+    const sources = params.get('sources');
+    if (params.get('counts') === '1') {
+      return NextResponse.json(
+        await countOpenPullRequests(devopsService, organization, session, sources)
+      );
+    }
     const response = await collectOpenPullRequests(
       devopsService,
       organization,
       session,
       { email: session.user?.email, name: session.user?.name },
-      new URL(request.url).searchParams.get('sources')
+      sources
     );
     return NextResponse.json(response);
   } catch (error) {

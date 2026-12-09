@@ -140,10 +140,91 @@ describe('getGitHubOpenPullRequests', () => {
       people
     );
 
-    expect(result).toEqual({ pullRequests: [], failedProjects: ['Fabrikam'] });
+    expect(result).toEqual({
+      pullRequests: [],
+      failedProjects: ['Fabrikam'],
+      truncatedProjects: [],
+    });
     expect(fetchMock.mock.calls.map(([url]) => String(url))).not.toContainEqual(
       expect.stringContaining('hidden/repo')
     );
+  });
+
+  it('reads no reviews for a count', async () => {
+    fetchMock.mockImplementation(async () =>
+      answer([
+        {
+          number: 3,
+          title: 'Fix login',
+          html_url: 'https://github.com/contoso/portal/pull/3',
+          user: user('sam-t'),
+          created_at: '2026-12-01T10:00:00Z',
+        },
+      ])
+    );
+
+    const result = await getGitHubOpenPullRequests(
+      projects,
+      { token: 'token', projectRepos: { Contoso: ['contoso/portal'] } },
+      people,
+      { withReviews: false }
+    );
+    expect(result.pullRequests).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('says when a repository has more open than were read', async () => {
+    const page = Array.from({ length: 100 }, (_, i) => ({
+      number: i + 1,
+      title: `Change ${i + 1}`,
+      html_url: `https://github.com/contoso/portal/pull/${i + 1}`,
+      user: user('sam-t'),
+      created_at: '2026-12-01T10:00:00Z',
+    }));
+    fetchMock.mockImplementation(async () => answer(page));
+
+    const result = await getGitHubOpenPullRequests(
+      projects,
+      { token: 'token', projectRepos: { Contoso: ['contoso/portal'] } },
+      people,
+      { withReviews: false }
+    );
+    expect(result.truncatedProjects).toEqual(['Contoso']);
+    expect(result.pullRequests).toHaveLength(300);
+  });
+
+  it('reads a pull request found through an organisation search whole, to see who was asked', async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.includes('/search/issues')) {
+        return answer({
+          items: [
+            {
+              number: 9,
+              title: 'Tidy styles',
+              html_url: 'https://github.com/contoso/site/pull/9',
+              user: user('sam-t'),
+              created_at: '2026-12-01T10:00:00Z',
+              repository_url: 'https://api.github.com/repos/contoso/site',
+            },
+          ],
+        });
+      }
+      if (url.endsWith('/repos/contoso/site/pulls/9')) {
+        return answer({ number: 9, requested_reviewers: [user('alex-m')], draft: false });
+      }
+      if (url.includes('/pulls/9/reviews')) return answer([]);
+      return answer({ message: 'Not Found' }, 404);
+    });
+
+    const result = await getGitHubOpenPullRequests(
+      projects,
+      { token: 'token', projectRepos: { Contoso: ['contoso/*'] } },
+      people
+    );
+    expect(result.pullRequests[0]).toMatchObject({
+      repository: 'contoso/site',
+      reviewers: [{ state: 'requested', person: { displayName: 'Alex Morgan' } }],
+    });
   });
 
   it('still lists a pull request whose reviews cannot be read', async () => {
