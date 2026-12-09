@@ -17,6 +17,7 @@ import {
 import type { TicketFieldChange } from '@/lib/email-templates';
 import { titleProblem } from '@/lib/ticket-title';
 import { updateFailureStatus } from '@/lib/devops-error';
+import { InlineImageError, uploadInlineImages } from '@/lib/inline-images';
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -34,7 +35,33 @@ const PATCH_FIELDS = new Set([
   'workItemType',
   'completedWork',
   'remainingWork',
+  'approvedBy',
+  'approvedDate',
 ]);
+
+/** A calendar day, as a date input gives it. */
+const CALENDAR_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Longest identity string accepted for Approved By ("Name <email>"). */
+const MAX_IDENTITY_LENGTH = 512;
+
+/**
+ * "Name <email>", the form the people picker sends and DevOps resolves to one
+ * person. A bare name can match several people, or nobody.
+ */
+const IDENTITY = /^[^<>]*[^<>\s][^<>]* <[^<>\s@]+@[^<>\s@]+>$/;
+
+/**
+ * Whether `value` names a real day, such as 2026-11-18.
+ *
+ * The pattern alone lets 2026-02-31 through, which DevOps would refuse with an
+ * error that names nothing useful.
+ */
+function isCalendarDay(value: string): boolean {
+  if (!CALENDAR_DAY.test(value)) return false;
+  const day = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(day.getTime()) && day.toISOString().slice(0, 10) === value;
+}
 
 /** Lowest priority DevOps uses: 1 is urgent, 4 is low. */
 const MAX_PRIORITY = 4;
@@ -241,6 +268,31 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
       }
     }
 
+    // Approval (set from the details panel). A string sets it, null clears it.
+    // Checked before the project lookup, so bad input costs no DevOps request.
+    if (
+      body.approvedBy !== undefined &&
+      body.approvedBy !== null &&
+      (typeof body.approvedBy !== 'string' ||
+        body.approvedBy.length > MAX_IDENTITY_LENGTH ||
+        !IDENTITY.test(body.approvedBy.trim()))
+    ) {
+      return NextResponse.json(
+        { error: 'approvedBy must be "Name <email>", or null to clear it' },
+        { status: 400 }
+      );
+    }
+    if (
+      body.approvedDate !== undefined &&
+      body.approvedDate !== null &&
+      (typeof body.approvedDate !== 'string' || !isCalendarDay(body.approvedDate))
+    ) {
+      return NextResponse.json(
+        { error: 'approvedDate must be a day (YYYY-MM-DD), or null to clear it' },
+        { status: 400 }
+      );
+    }
+
     const {
       assignee,
       assignToMe,
@@ -254,6 +306,8 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
       workItemType,
       completedWork,
       remainingWork,
+      approvedBy,
+      approvedDate,
     } = body;
 
     const organization = request.headers.get('x-devops-org') || undefined;
@@ -281,7 +335,14 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
       workItemType?: string;
       completedWork?: number;
       remainingWork?: number;
+      approvedBy?: string | null;
+      approvedDate?: string | null;
     } = {};
+
+    if (approvedBy !== undefined) {
+      updates.approvedBy = approvedBy === null ? null : approvedBy.trim();
+    }
+    if (approvedDate !== undefined) updates.approvedDate = approvedDate;
 
     // Hours were checked above, before any DevOps lookup.
     if (completedWork !== undefined) updates.completedWork = completedWork;
@@ -337,6 +398,17 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
 
     if (mitigation !== undefined) {
       updates.mitigation = mitigation;
+    }
+
+    // Pasted screenshots become DevOps attachments first: DevOps strips an
+    // inline data: image, and the picture was lost. Done after every check
+    // above, so a request that is refused uploads nothing (#697 review).
+    if (typeof updates.description === 'string') {
+      updates.description = await uploadInlineImages(
+        updates.description,
+        projectName,
+        devopsService
+      );
     }
 
     // Snapshot what the customer can see before changing it, so they can be
@@ -445,6 +517,9 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     return NextResponse.json({ ticket });
   } catch (error) {
     console.error('Error updating ticket:', error);
+    if (error instanceof InlineImageError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
     // Say why, with a status the client can tell apart (#531): every refusal
     // used to come back as a 500, so a DevOps rule violation, an expired
     // token and a missing permission all reached the user as one "Failed to

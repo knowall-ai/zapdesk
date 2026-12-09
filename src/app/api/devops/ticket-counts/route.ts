@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSessionWithToken } from '@/lib/server-session';
 import { AzureDevOpsService } from '@/lib/devops';
+import { isClosedNotRemoved } from '@/lib/ticket-views';
 import type { TicketStatus } from '@/types';
 
 export async function GET(request: NextRequest) {
@@ -36,7 +37,7 @@ export async function GET(request: NextRequest) {
           activeStatuses.includes(t.status) && t.assignee?.email?.toLowerCase() === currentUserEmail
       ).length,
       unassigned: tickets.filter((t) => activeStatuses.includes(t.status) && !t.assignee).length,
-      allActive: tickets.filter((t) => activeStatuses.includes(t.status)).length,
+      allActive: tickets.filter((t) => t.status !== 'Closed').length,
       recentlyUpdated: tickets.filter((t) => t.updatedAt >= sevenDaysAgo).length,
       createdToday: tickets.filter((t) => t.createdAt >= today).length,
       pending: tickets.filter((t) => t.status === 'Pending').length,
@@ -45,6 +46,7 @@ export async function GET(request: NextRequest) {
         const recent = t.updatedAt >= sevenDaysAgo;
         return solved && recent;
       }).length,
+      closed: tickets.filter(isClosedNotRemoved).length,
     };
 
     // A project that failed contributes no tickets, so every count below is

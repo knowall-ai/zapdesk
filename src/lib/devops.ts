@@ -46,6 +46,12 @@ import { configuredDevOpsOrg, devOpsOrgOrDefault } from './devops-org';
 import { boardFieldsToRequest, ticketFieldsToRequest } from './work-item-fields';
 import { BOARD_WORK_ITEM_TYPES } from './board-work-item-types';
 import { isPendingStateName, statusNamedByState } from './state-categories';
+import {
+  recordedAuthorFor,
+  recordedAuthors,
+  type RawRevision,
+  type RecordedAuthor,
+} from './comment-revisions';
 
 /**
  * Read the resolution value from a work item, checking all possible field names
@@ -1200,10 +1206,13 @@ export class AzureDevOpsService {
 
   // Get comments for a work item
   async getWorkItemComments(projectName: string, workItemId: number): Promise<TicketComment[]> {
-    const response = await fetch(
-      `${this.baseUrl}/${encodeURIComponent(projectName)}/_apis/wit/workitems/${workItemId}/comments?api-version=7.0-preview`,
-      { headers: this.headers }
-    );
+    const [response, recorded] = await Promise.all([
+      fetch(
+        `${this.baseUrl}/${encodeURIComponent(projectName)}/_apis/wit/workitems/${workItemId}/comments?api-version=7.0-preview`,
+        { headers: this.headers }
+      ),
+      this.getRecordedCommentAuthors(projectName, workItemId),
+    ]);
 
     if (!response.ok) {
       throw new Error(`Failed to fetch comments: ${response.statusText}`);
@@ -1217,15 +1226,58 @@ export class AzureDevOpsService {
           text: string;
           createdDate: string;
           createdBy: { displayName: string; uniqueName: string; id: string; imageUrl?: string };
-        }) => ({
-          id: c.id,
-          content: stripInternalNoteMarker(c.text),
-          createdAt: new Date(c.createdDate),
-          author: commentAuthor(c.text, c.createdBy),
-          isInternal: isInternalNote(c.text),
-        })
+        }) => {
+          // An imported comment: the history names its real author and time.
+          const original = recordedAuthorFor(c, recorded);
+          return {
+            id: c.id,
+            content: stripInternalNoteMarker(c.text),
+            createdAt: new Date(original?.at ?? c.createdDate),
+            author: original
+              ? {
+                  id: original.by.id ?? original.by.displayName ?? '',
+                  displayName: original.by.displayName ?? '',
+                  email: original.by.uniqueName?.includes('@') ? original.by.uniqueName : '',
+                  avatarUrl: original.by.imageUrl,
+                }
+              : commentAuthor(c.text, c.createdBy),
+            isInternal: isInternalNote(c.text),
+          };
+        }
       ) || []
     );
+  }
+
+  /**
+   * The author and time each comment-adding revision records (see
+   * comment-revisions.ts). Comments still load if this read fails; they
+   * then show as the Comments list has them.
+   */
+  private async getRecordedCommentAuthors(
+    projectName: string,
+    workItemId: number
+  ): Promise<Map<number, RecordedAuthor>> {
+    const PAGE = 200;
+    const revisions: RawRevision[] = [];
+    try {
+      // One deadline for every page, body reads included: it, not a page
+      // count, bounds the read, so a long history is read to its end.
+      const signal = AbortSignal.timeout(ORG_LOOKUP_TIMEOUT_MS);
+      for (let page = 0; ; page++) {
+        const response = await fetch(
+          `${this.baseUrl}/${encodeURIComponent(projectName)}/_apis/wit/workitems/${workItemId}/updates?$top=${PAGE}&$skip=${page * PAGE}&api-version=7.0`,
+          { headers: this.headers, signal }
+        );
+        if (!response.ok) return new Map();
+        const data = await response.json();
+        const batch: RawRevision[] = Array.isArray(data.value) ? data.value : [];
+        revisions.push(...batch);
+        if (batch.length < PAGE) break;
+      }
+      return recordedAuthors(revisions);
+    } catch {
+      return new Map();
+    }
   }
 
   // Get work item update history (revisions with field changes)
@@ -1672,7 +1724,13 @@ export class AzureDevOpsService {
     const response = await fetch(url, { headers: this.headers });
 
     if (!response.ok) {
-      throw new Error(`Failed to fetch field info: ${response.statusText}`);
+      // The status travels with the error: a type without the field is a
+      // 404, and callers tell that apart from a failure by the number, not
+      // by a status text that can be empty.
+      throw new DevOpsApiError(
+        response.status,
+        `Failed to fetch field info: ${response.statusText || response.status}`
+      );
     }
 
     const data = await response.json();
@@ -2001,9 +2059,35 @@ export class AzureDevOpsService {
       workItemType?: string;
       completedWork?: number;
       remainingWork?: number;
+      /** "Name <email>" to set, null to clear. */
+      approvedBy?: string | null;
+      /** A day, YYYY-MM-DD, to set; null to clear. */
+      approvedDate?: string | null;
     }
   ): Promise<DevOpsWorkItem> {
     const patchDocument: Array<{ op: string; path: string; value: string | number | null }> = [];
+
+    // Approval, from the details panel. The day is stored as midnight UTC,
+    // which is how the state-change dialog's date input has always saved it,
+    // and how the panel reads it back.
+    if (updates.approvedBy !== undefined) {
+      patchDocument.push(
+        updates.approvedBy === null
+          ? { op: 'remove', path: '/fields/Custom.ApprovedBy', value: null }
+          : { op: 'add', path: '/fields/Custom.ApprovedBy', value: updates.approvedBy }
+      );
+    }
+    if (updates.approvedDate !== undefined) {
+      patchDocument.push(
+        updates.approvedDate === null
+          ? { op: 'remove', path: '/fields/Custom.ApprovedDate', value: null }
+          : {
+              op: 'add',
+              path: '/fields/Custom.ApprovedDate',
+              value: `${updates.approvedDate}T00:00:00Z`,
+            }
+      );
+    }
 
     // Time spent and remaining (#7728). 'add' sets the field whether or not it
     // already has a value.

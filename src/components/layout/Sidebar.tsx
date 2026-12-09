@@ -15,6 +15,7 @@ import {
   Clock,
   UserCheck,
   AlertCircle,
+  Archive,
   CheckCircle,
   CalendarCheck,
   ClipboardList,
@@ -23,9 +24,15 @@ import {
   ChevronsLeft,
   ChevronsRight,
   Star,
+  Github,
 } from 'lucide-react';
 import ZapDeskIcon from '@/components/common/ZapDeskIcon';
-import { isDefaultViewId, saveDefaultView, useDefaultView } from '@/lib/default-view';
+import {
+  FALLBACK_VIEW,
+  isDefaultViewId,
+  saveDefaultView,
+  useDefaultView,
+} from '@/lib/default-view';
 
 interface ViewItem {
   id: string;
@@ -64,6 +71,7 @@ const mainNavItems = [
     icon: <CalendarCheck size={20} />,
     href: '/monthly-checkpoint',
   },
+  { id: 'github', name: 'GitHub', icon: <Github size={20} />, href: '/setting' },
   { id: 'admin', name: 'Admin', icon: <Settings size={20} />, href: '/admin' },
 ];
 
@@ -75,6 +83,7 @@ interface SidebarProps {
     recentlyUpdated: number;
     pending: number;
     recentlySolved: number;
+    closed: number;
     createdToday: number;
     failedProjects?: string[];
   };
@@ -108,6 +117,7 @@ export default function Sidebar({
     recentlyUpdated: 0,
     pending: 0,
     recentlySolved: 0,
+    closed: 0,
     createdToday: 0,
   };
 
@@ -131,7 +141,7 @@ export default function Sidebar({
     },
     {
       id: 'all-active',
-      name: 'All active tickets',
+      name: 'All open tickets',
       icon: <AlertCircle size={16} />,
       href: '/tickets?view=all-active',
       count: counts.allActive,
@@ -163,6 +173,13 @@ export default function Sidebar({
       icon: <CheckCircle size={16} />,
       href: '/tickets?view=recently-solved',
       count: counts.recentlySolved,
+    },
+    {
+      id: 'closed',
+      name: 'Closed tickets',
+      icon: <Archive size={16} />,
+      href: '/tickets?view=closed',
+      count: counts.closed,
     },
   ];
 
@@ -264,10 +281,13 @@ export default function Sidebar({
               const currentSearch = searchParams.toString();
               const currentUrl = pathname + (currentSearch ? `?${currentSearch}` : '');
               const isDefault = defaultView === view.id;
-              // "/tickets" with no view shows the default, so that row is current too.
+              // "/tickets" with no view shows the starred view, or All open tickets
+              // when none is starred, so that row is current too.
               const isActive =
                 currentUrl === view.href ||
-                (isDefault && pathname === '/tickets' && !searchParams.get('view'));
+                ((defaultView ?? FALLBACK_VIEW) === view.id &&
+                  pathname === '/tickets' &&
+                  !searchParams.get('view'));
               const starLabel = isDefault
                 ? `Stop opening "${view.name}" by default`
                 : `Open "${view.name}" by default`;

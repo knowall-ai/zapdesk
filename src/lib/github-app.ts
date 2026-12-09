@@ -48,23 +48,76 @@ export interface GitHubAppConfig {
   webhookSecret?: string;
 }
 
-/** The App's settings, or null when the App is not set up on this server. */
-export function gitHubAppConfig(): GitHubAppConfig | null {
-  const appId = (process.env.GITHUB_APP_ID || '').trim();
+/** One App's settings from loose values, or null when any required one is missing. */
+function appConfigFrom(values: Record<string, unknown>): GitHubAppConfig | null {
+  const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
   // App Service settings cannot hold line breaks, so they may be written as \n
-  const privateKey = (process.env.GITHUB_APP_PRIVATE_KEY || '').replace(/\\n/g, '\n').trim();
-  const slug = (process.env.GITHUB_APP_SLUG || '').trim();
-  const clientId = (process.env.GITHUB_APP_CLIENT_ID || '').trim();
-  const clientSecret = (process.env.GITHUB_APP_CLIENT_SECRET || '').trim();
-  if (!appId || !privateKey || !slug || !clientId || !clientSecret) return null;
-  return {
-    appId,
+  const privateKey = text(values.privateKey).replace(/\\n/g, '\n').trim();
+  const config = {
+    appId: text(values.appId),
     privateKey,
-    slug,
-    clientId,
-    clientSecret,
-    webhookSecret: (process.env.GITHUB_APP_WEBHOOK_SECRET || '').trim() || undefined,
+    slug: text(values.slug),
+    clientId: text(values.clientId),
+    clientSecret: text(values.clientSecret),
   };
+  if (Object.values(config).some((value) => !value)) return null;
+  // Only a whole-number App ID: it is compared, and sent in signed links
+  if (!/^[1-9][0-9]{0,15}$/.test(config.appId)) return null;
+  return { ...config, webhookSecret: text(values.webhookSecret) || undefined };
+}
+
+/**
+ * Every GitHub App this server uses, the default first.
+ *
+ * The default App comes from the `GITHUB_APP_*` settings. `GITHUB_APPS` adds
+ * more, as a JSON array of `{appId, slug, clientId, clientSecret, privateKey,
+ * webhookSecret?}`: each GitHub organisation can then install its own private
+ * App, which GitHub only lets the organisation that owns it install. One App
+ * made public serves any number of organisations without this.
+ */
+export function gitHubAppConfigs(): GitHubAppConfig[] {
+  const configs: GitHubAppConfig[] = [];
+  const main = appConfigFrom({
+    appId: process.env.GITHUB_APP_ID,
+    privateKey: process.env.GITHUB_APP_PRIVATE_KEY,
+    slug: process.env.GITHUB_APP_SLUG,
+    clientId: process.env.GITHUB_APP_CLIENT_ID,
+    clientSecret: process.env.GITHUB_APP_CLIENT_SECRET,
+    webhookSecret: process.env.GITHUB_APP_WEBHOOK_SECRET,
+  });
+  if (main) configs.push(main);
+
+  const extra = (process.env.GITHUB_APPS || '').trim();
+  if (extra) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(extra);
+    } catch {
+      console.error('[GitHub App] GITHUB_APPS is not valid JSON; its apps are not used.');
+      parsed = [];
+    }
+    const list = Array.isArray(parsed) ? parsed : [];
+    list.forEach((entry, index) => {
+      const config =
+        entry && typeof entry === 'object' ? appConfigFrom(entry as Record<string, unknown>) : null;
+      if (!config) {
+        console.error(`[GitHub App] GITHUB_APPS entry ${index + 1} is incomplete; it is not used.`);
+      } else if (!configs.some((known) => known.appId === config.appId)) {
+        configs.push(config);
+      }
+    });
+  }
+  return configs;
+}
+
+/**
+ * An App's settings: the given one, or the default without an id. Null when
+ * no App (or not that one) is set up on this server.
+ */
+export function gitHubAppConfig(appId?: string): GitHubAppConfig | null {
+  const configs = gitHubAppConfigs();
+  if (appId === undefined) return configs[0] ?? null;
+  return configs.find((config) => config.appId === appId) ?? null;
 }
 
 const base64url = (input: Buffer | string) => Buffer.from(input).toString('base64url');
@@ -99,8 +152,23 @@ async function gitHub(path: string, token: string, init: RequestInit = {}): Prom
 export interface GitHubInstallation {
   id: number;
   account: string;
+  /** 'Organization' or 'User': where the installation's settings live on GitHub. */
+  accountType: string;
   /** 'all' or 'selected' repositories. */
   repositorySelection: string;
+}
+
+/**
+ * The GitHub page where an installation's repository access is changed.
+ *
+ * Only an organisation owner, or an admin of a repository, can give the App
+ * access to it, so ZapDesk links there rather than changing access itself.
+ */
+export function installationSettingsUrl(installation: GitHubInstallation): string {
+  const id = encodeURIComponent(String(installation.id));
+  return installation.accountType === 'User'
+    ? `https://github.com/settings/installations/${id}`
+    : `https://github.com/organizations/${encodeURIComponent(installation.account)}/settings/installations/${id}`;
 }
 
 /** The installation as GitHub knows it, or null when it does not exist (any more). */
@@ -113,12 +181,13 @@ export async function getInstallation(
   if (!response.ok) throw new Error(`GitHub returned ${response.status} for the installation`);
   const data = (await response.json()) as {
     id: number;
-    account?: { login?: string };
+    account?: { login?: string; type?: string };
     repository_selection?: string;
   };
   return {
     id: data.id,
     account: data.account?.login ?? '',
+    accountType: data.account?.type ?? 'Organization',
     repositorySelection: data.repository_selection ?? 'selected',
   };
 }
@@ -126,12 +195,99 @@ export async function getInstallation(
 const tokenCache = new Map<number, { token: string; expires: number }>();
 const reposCache = new Map<number, { repos: string[]; expires: number }>();
 const propertyCache = new Map<string, { value: ProjectInstallation | null; expires: number }>();
+/** The App each installation belongs to. An installation never moves to another App. */
+const installationAppCache = new Map<number, string>();
+const appDetailsCache = new Map<string, { details: GitHubAppDetails; expires: number }>();
 
 /** For tests: forget cached tokens, repository lists and project links. */
 export function clearGitHubAppCaches(): void {
   tokenCache.clear();
   reposCache.clear();
   propertyCache.clear();
+  installationAppCache.clear();
+  appDetailsCache.clear();
+}
+
+/**
+ * The installation and the App it belongs to, or null when none of this
+ * server's Apps has it (any more).
+ *
+ * Every installation belongs to exactly one App, and only that App can read
+ * it. Once known, only that App is asked; otherwise every App is asked at
+ * once, so one slow App costs one GitHub timeout, not one per App. A failure
+ * to reach GitHub is thrown rather than read as "removed".
+ */
+export async function findInstallation(
+  installationId: number
+): Promise<{ config: GitHubAppConfig; installation: GitHubInstallation } | null> {
+  const configs = gitHubAppConfigs();
+  // An installation never moves to another App: if its App no longer has it,
+  // it was removed
+  const known = configs.find((c) => c.appId === installationAppCache.get(installationId));
+  if (known) {
+    const installation = await getInstallation(known, installationId);
+    return installation ? { config: known, installation } : null;
+  }
+
+  const results = await Promise.allSettled(
+    configs.map((config) => getInstallation(config, installationId))
+  );
+  let failure: unknown = null;
+  for (const [index, result] of results.entries()) {
+    if (result.status === 'rejected') {
+      failure ??= result.reason;
+    } else if (result.value) {
+      installationAppCache.set(installationId, configs[index].appId);
+      return { config: configs[index], installation: result.value };
+    }
+  }
+  if (failure) throw failure;
+  return null;
+}
+
+/** The App that reads an installation, for when the installation's details are not needed. */
+export async function installationApp(installationId: number): Promise<GitHubAppConfig | null> {
+  const known = installationAppCache.get(installationId);
+  const cached = known ? gitHubAppConfig(known) : null;
+  if (cached) return cached;
+  // With one App there is nothing to choose
+  const configs = gitHubAppConfigs();
+  if (configs.length === 1) return configs[0];
+  return (await findInstallation(installationId))?.config ?? null;
+}
+
+/** What the settings page shows of an App, to tell one from another. */
+export interface GitHubAppDetails {
+  appId: string;
+  /** The App's name on GitHub. */
+  name: string;
+  /** The GitHub account that owns it: a private App installs only there. */
+  owner: string;
+}
+
+/** The name and owner of each App, from GitHub, kept for ten minutes. */
+export async function gitHubAppDetails(): Promise<GitHubAppDetails[]> {
+  return Promise.all(
+    gitHubAppConfigs().map(async (config) => {
+      const cached = appDetailsCache.get(config.appId);
+      if (cached && Date.now() < cached.expires) return cached.details;
+      const fallback = { appId: config.appId, name: config.slug, owner: '' };
+      try {
+        const response = await gitHub('/app', appJwt(config));
+        if (!response.ok) return fallback;
+        const data = (await response.json()) as { name?: string; owner?: { login?: string } };
+        const details = {
+          appId: config.appId,
+          name: data.name || config.slug,
+          owner: data.owner?.login ?? '',
+        };
+        appDetailsCache.set(config.appId, { details, expires: Date.now() + 10 * 60 * 1000 });
+        return details;
+      } catch {
+        return fallback;
+      }
+    })
+  );
 }
 
 /** How cached GitHub issues name an installation's credential. */
@@ -206,15 +362,94 @@ export async function installationRepos(
   return repos;
 }
 
+/** A repository the installation may read, as the settings page lists it. */
+export interface InstallationRepo {
+  /** GitHub's id for the repository: unlike the name, it is never reused. */
+  id: number;
+  fullName: string;
+  private: boolean;
+  archived: boolean;
+  /** Open issues and pull requests together, as GitHub counts them. */
+  openItems: number;
+}
+
+/**
+ * Every repository the installation may read, with the details the settings
+ * page shows. Not cached: an admin who has just given the App access to a
+ * repository on GitHub expects to see it on the next load.
+ */
+export async function installationRepoDetails(
+  config: GitHubAppConfig,
+  installationId: number
+): Promise<{ repos: InstallationRepo[]; complete: boolean }> {
+  const token = await installationToken(config, installationId);
+  const repos: InstallationRepo[] = [];
+  // False when the page cap stopped the read: a save must not treat the
+  // repositories past it as gone. Judged by GitHub's own total, so exactly
+  // 1,000 repositories still counts as complete.
+  let total: number | null = null;
+  let ended = false;
+  for (let page = 1; page <= MAX_REPO_PAGES; page++) {
+    const response = await gitHub(`/installation/repositories?per_page=100&page=${page}`, token);
+    if (!response.ok) {
+      throw new Error(`GitHub returned ${response.status} listing installation repositories`);
+    }
+    const data = (await response.json()) as {
+      total_count?: number;
+      repositories?: Array<{
+        id: number;
+        full_name: string;
+        private?: boolean;
+        archived?: boolean;
+        open_issues_count?: number;
+      }>;
+    };
+    const batch = data.repositories ?? [];
+    repos.push(
+      ...batch.map((repo) => ({
+        id: repo.id,
+        fullName: repo.full_name,
+        private: repo.private === true,
+        archived: repo.archived === true,
+        openItems: repo.open_issues_count ?? 0,
+      }))
+    );
+    total ??= data.total_count ?? null;
+    if (batch.length < 100) {
+      ended = true;
+      break;
+    }
+  }
+  // Without a total, a short last page is the only sign the list ended
+  const complete = total === null ? ended : repos.length >= total;
+  // The list the issue mapping reads is now out of date as well
+  reposCache.set(installationId, {
+    repos: repos.map((repo) => repo.fullName),
+    expires: Date.now() + REPOS_CACHE_TTL_MS,
+  });
+  return { repos, complete };
+}
+
 // ---------------------------------------------------------------- connect state
 
 /** What a "Connect GitHub" link is for. Signed, so it cannot be changed or forged. */
 export interface ConnectState {
   /** Azure DevOps organization. */
   org: string;
+  /**
+   * The project the connection is kept on. Empty when started from Admin →
+   * GitHub: there the repositories are given projects after installing.
+   */
   projectId: string;
   /** Who started it: the session user id. */
   user: string;
+  /**
+   * 'settings' when started from Settings → GitHub: the admin is sent back there,
+   * and a new connection shows no repositories until some are ticked.
+   */
+  from?: 'settings';
+  /** The App to install or sign in through, when not the default one. */
+  appId?: string;
   /** Expiry, ms since epoch. */
   exp: number;
 }
@@ -255,32 +490,155 @@ export function verifyConnectState(
   try {
     const state = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as ConnectState;
     if (typeof state.exp !== 'number' || now > state.exp) return null;
-    if (!state.org || !state.projectId || !state.user) return null;
+    if (!state.org || !state.user) return null;
+    if (state.from !== undefined && state.from !== 'settings') return null;
+    if (state.appId !== undefined && typeof state.appId !== 'string') return null;
+    // Only Settings → GitHub may leave the project for later
+    if (!state.projectId && state.from !== 'settings') return null;
     return state;
   } catch {
     return null;
   }
 }
 
-/** Where to send an admin to install the App and pick repositories. */
-export function installUrl(config: GitHubAppConfig, state: string): string {
-  return `https://github.com/apps/${encodeURIComponent(config.slug)}/installations/new?state=${encodeURIComponent(state)}`;
+// ---------------------------------------------------------------- installation grant
+
+/**
+ * Proof, for an hour after signing in to GitHub, that this user may connect
+ * these installations to their DevOps organization.
+ *
+ * From Settings → GitHub nothing is saved when GitHub sends the admin back: the
+ * repositories still need projects. Installation ids alone prove nothing
+ * (anyone could type another company's), so the setup callback asks GitHub
+ * which ones the user can reach, then signs this. The page hands it back when
+ * listing and saving those installations' repositories.
+ */
+export interface InstallationGrant {
+  /** Installations the user showed GitHub they can reach. */
+  installationIds: number[];
+  /** Their GitHub username, shown as "Connected as …". */
+  login?: string;
+  /** Their own account and organisations, for the page to offer. */
+  accounts?: GitHubAccount[];
+  /**
+   * The fingerprint of each installation's repositories when the grant was
+   * made (`repoListDigest`), by installation id. If the App's repositories
+   * change, the grant no longer covers that installation.
+   */
+  repoDigests?: Record<string, string>;
+  /** Azure DevOps organization. */
+  org: string;
+  /** The session user it was given to. */
+  user: string;
+  /** Expiry, ms since epoch. */
+  exp: number;
+}
+
+/** How long an admin has to tick repositories after installing. */
+const GRANT_TTL_MS = 60 * 60 * 1000;
+
+function grantSignature(payload: string, secret: string): Buffer {
+  return createHmac('sha256', secret).update(`github-grant:${payload}`).digest();
+}
+
+export function signInstallationGrant(
+  grant: Omit<InstallationGrant, 'exp'>,
+  now = Date.now(),
+  secret = stateSecret()
+): string {
+  const payload = base64url(JSON.stringify({ ...grant, exp: now + GRANT_TTL_MS }));
+  return `${payload}.${grantSignature(payload, secret).toString('base64url')}`;
+}
+
+/** The grant, when it is ours, unchanged, unexpired and for this user and organization. */
+export function verifyInstallationGrant(
+  value: string | null | undefined,
+  expected: { org: string; user: string },
+  now = Date.now(),
+  secret?: string
+): InstallationGrant | null {
+  // Checked before the secret is read, so a request without a grant needs none
+  if (!value) return null;
+  const [payload, signature, extra] = value.split('.');
+  if (!payload || !signature || extra !== undefined) return null;
+
+  const check = grantSignature(payload, secret ?? stateSecret());
+  const given = Buffer.from(signature, 'base64url');
+  if (given.length !== check.length || !timingSafeEqual(given, check)) return null;
+
+  try {
+    const grant = JSON.parse(
+      Buffer.from(payload, 'base64url').toString('utf8')
+    ) as InstallationGrant;
+    if (typeof grant.exp !== 'number' || now > grant.exp) return null;
+    if (
+      !Array.isArray(grant.installationIds) ||
+      !grant.installationIds.every((id) => Number.isInteger(id) && id > 0)
+    ) {
+      return null;
+    }
+    if (grant.user !== expected.user) return null;
+    if (String(grant.org).toLowerCase() !== expected.org.toLowerCase()) return null;
+    return grant;
+  } catch {
+    return null;
+  }
 }
 
 /**
- * True when the GitHub user who just authorised the App can access the
- * installation.
- *
- * The installation id arrives in the browser's URL, so on its own it proves
- * nothing: anyone could paste another company's id. GitHub sends a one-time
- * code with it, which is exchanged here for the user's token; that token
- * lists only the installations the user can reach.
+ * Where to send an admin to sign in to GitHub through the App, so ZapDesk can
+ * list the organisations they can reach that already have the App installed.
+ * GitHub sends them back to the App's callback URL with a one-time code.
  */
-export async function userCanAccessInstallation(
-  config: GitHubAppConfig,
-  code: string,
-  installationId: number
-): Promise<boolean> {
+export function authorizeUrl(config: GitHubAppConfig, state: string): string {
+  return `https://github.com/login/oauth/authorize?client_id=${encodeURIComponent(config.clientId)}&state=${encodeURIComponent(state)}`;
+}
+
+/**
+ * Where to send an admin to install the App and pick repositories. With a
+ * target, GitHub goes straight to that organisation or account.
+ */
+export function installUrl(config: GitHubAppConfig, state: string, targetId?: number): string {
+  const app = `https://github.com/apps/${encodeURIComponent(config.slug)}/installations/new`;
+  return targetId
+    ? `${app}/permissions?target_id=${encodeURIComponent(String(targetId))}&state=${encodeURIComponent(state)}`
+    : `${app}?state=${encodeURIComponent(state)}`;
+}
+
+/** A GitHub organisation the signed-in user may connect to ZapDesk. */
+export interface GitHubAccount {
+  id: number;
+  login: string;
+  /** Always 'Organization': personal accounts are not offered. */
+  type: string;
+  /** The App's installation on it. */
+  installationId: number;
+  /** The App that installation belongs to. */
+  appId?: string;
+}
+
+/** What the GitHub user who just authorised the App may connect. */
+export interface UserGitHub {
+  /** Their GitHub username. */
+  login: string;
+  /**
+   * Installations whose every repository this user administers. Only these
+   * may be connected from a sign-in: being able to see one repository of an
+   * installation is not enough to choose what shows from all of them.
+   */
+  manageableInstallationIds: number[];
+  /** The fingerprint of each of those installations' repositories, by id. */
+  repoDigests: Record<string, string>;
+  /** The organisations behind those installations. */
+  accounts: GitHubAccount[];
+}
+
+/**
+ * The user's GitHub token for a one-time code from GitHub, or null when the
+ * code could not be exchanged. The token is used and then dropped: ZapDesk
+ * does not keep it.
+ */
+async function exchangeCode(config: GitHubAppConfig, code: string): Promise<string | null> {
   const tokenResponse = await fetch('https://github.com/login/oauth/access_token', {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
@@ -297,14 +655,138 @@ export async function userCanAccessInstallation(
   };
   if (!tokenResponse.ok || !tokenData.access_token) {
     console.warn('[GitHub App] Could not exchange the authorisation code:', tokenData.error);
-    return false;
+    return null;
   }
+  return tokenData.access_token;
+}
 
+/**
+ * A short fingerprint of a set of repositories, by GitHub's ids (which, unlike
+ * names, are never reused), ignoring order. A grant keeps one per
+ * installation, so a repository added to the App after the user signed in is
+ * noticed instead of shown to them, even one reusing a removed one's name.
+ */
+export function repoListDigest(repoIds: number[]): string {
+  const list = repoIds.map(String).sort();
+  return createHash('sha256').update(list.join('\n')).digest('hex').slice(0, 32);
+}
+
+/**
+ * The fingerprint of the installation's repositories when the user
+ * administers every one of them, or null when they do not.
+ *
+ * This is the proof that they may choose what shows from it. An organisation
+ * owner administers every repository; so does someone who installed the App
+ * on their own repositories. A collaborator who can only read one repository
+ * does not pass, even though GitHub lists the installation for them.
+ */
+async function userAdministersInstallation(
+  config: GitHubAppConfig,
+  userToken: string,
+  installationId: number
+): Promise<string | null> {
+  // How many repositories the App can read there
+  const appToken = await installationToken(config, installationId);
+  const all = await gitHub('/installation/repositories?per_page=1', appToken);
+  if (!all.ok) return null;
+  const total = ((await all.json()) as { total_count?: number }).total_count ?? 0;
+  if (total === 0 || total > MAX_REPO_PAGES * 100) return null;
+
+  // The ones this user can reach, each with their permission on it
+  const ids: number[] = [];
   for (let page = 1; page <= MAX_REPO_PAGES; page++) {
     const response = await gitHub(
-      `/user/installations?per_page=100&page=${page}`,
-      tokenData.access_token
+      `/user/installations/${installationId}/repositories?per_page=100&page=${page}`,
+      userToken
     );
+    if (!response.ok) return null;
+    const data = (await response.json()) as {
+      repositories?: Array<{ id?: number; permissions?: { admin?: boolean } }>;
+    };
+    const batch = data.repositories ?? [];
+    if (batch.some((repo) => repo.permissions?.admin !== true)) return null;
+    ids.push(...batch.map((repo) => repo.id ?? 0));
+    if (batch.length < 100) break;
+  }
+  return ids.length === total && !ids.includes(0) ? repoListDigest(ids) : null;
+}
+
+/**
+ * The GitHub organisations the user who just authorised the App may connect,
+ * or null when the one-time code could not be exchanged or GitHub could not
+ * list their installations.
+ *
+ * Installation ids arrive in the browser's URL, so on their own they prove
+ * nothing. GitHub sends a one-time code with them, exchanged here for the
+ * user's token; each installation that token can reach is then checked with
+ * `userAdministersInstallation`.
+ */
+export async function userGitHub(
+  config: GitHubAppConfig,
+  code: string
+): Promise<UserGitHub | null> {
+  const token = await exchangeCode(config, code);
+  if (!token) return null;
+
+  type Account = { id?: number; login?: string; type?: string };
+  const installations: Array<{ id: number; account?: Account }> = [];
+  for (let page = 1; page <= MAX_REPO_PAGES; page++) {
+    const response = await gitHub(`/user/installations?per_page=100&page=${page}`, token);
+    if (!response.ok) return null;
+    const data = (await response.json()) as { installations?: typeof installations };
+    const batch = data.installations ?? [];
+    installations.push(...batch);
+    if (batch.length < 100) break;
+  }
+
+  const me = await gitHub('/user', token).catch(() => null);
+  const login = me?.ok ? (((await me.json()) as Account).login ?? '') : '';
+
+  const accounts: GitHubAccount[] = [];
+  const repoDigests: Record<string, string> = {};
+  for (const installation of installations) {
+    const account = installation.account;
+    // ZapDesk connects organisations, not personal accounts
+    if (!account?.id || !account.login || account.type === 'User') continue;
+    try {
+      const digest = await userAdministersInstallation(config, token, installation.id);
+      if (digest) {
+        repoDigests[String(installation.id)] = digest;
+        accounts.push({
+          id: account.id,
+          login: account.login,
+          type: 'Organization',
+          installationId: installation.id,
+          appId: config.appId,
+        });
+      }
+    } catch (error) {
+      console.warn(`[GitHub App] Could not check installation ${installation.id}:`, error);
+    }
+  }
+
+  return {
+    login,
+    manageableInstallationIds: accounts.map((account) => account.installationId),
+    repoDigests,
+    accounts,
+  };
+}
+
+/**
+ * True when the GitHub user who just authorised the App can reach the
+ * installation: the check the project page's Connect GitHub has always made.
+ * It stops at the page that lists the installation.
+ */
+export async function userCanAccessInstallation(
+  config: GitHubAppConfig,
+  code: string,
+  installationId: number
+): Promise<boolean> {
+  const token = await exchangeCode(config, code);
+  if (!token) return false;
+  for (let page = 1; page <= MAX_REPO_PAGES; page++) {
+    const response = await gitHub(`/user/installations?per_page=100&page=${page}`, token);
     if (!response.ok) return false;
     const data = (await response.json()) as { installations?: Array<{ id: number }> };
     const batch = data.installations ?? [];
@@ -321,6 +803,12 @@ export interface ProjectInstallation {
   installationId: number;
   /** GitHub organisation or user the App is installed on, for display. */
   account: string;
+  /**
+   * The installation's repositories this project shows, chosen in Admin →
+   * GitHub. Absent means all of them: what a connection made from the project
+   * page, or before the choice existed, has always meant.
+   */
+  repos?: string[];
 }
 
 function propertiesUrl(org: string, projectId: string): string {
@@ -332,7 +820,11 @@ function parseInstallation(value: unknown): ProjectInstallation | null {
     const parsed = typeof value === 'string' ? JSON.parse(value) : value;
     const installationId = Number(parsed?.installationId);
     if (!Number.isInteger(installationId) || installationId <= 0) return null;
-    return { installationId, account: String(parsed?.account ?? '') };
+    const link: ProjectInstallation = { installationId, account: String(parsed?.account ?? '') };
+    if (Array.isArray(parsed?.repos)) {
+      link.repos = parsed.repos.filter((repo: unknown): repo is string => typeof repo === 'string');
+    }
+    return link;
   } catch {
     return null;
   }
@@ -342,11 +834,13 @@ function parseInstallation(value: unknown): ProjectInstallation | null {
 export async function readProjectInstallation(
   org: string,
   projectId: string,
-  accessToken: string
+  accessToken: string,
+  /** Skip the cached copy: for the read just before a change is written. */
+  { fresh = false }: { fresh?: boolean } = {}
 ): Promise<ProjectInstallation | null> {
   const key = propertyCacheKey(org, projectId, accessToken);
   const cached = propertyCache.get(key);
-  if (cached && Date.now() < cached.expires) return cached.value;
+  if (!fresh && cached && Date.now() < cached.expires) return cached.value;
 
   const response = await fetch(
     `${propertiesUrl(org, projectId)}?keys=${encodeURIComponent(INSTALLATION_PROPERTY)}&api-version=7.1-preview.1`,
@@ -356,7 +850,9 @@ export async function readProjectInstallation(
     }
   );
   if (!response.ok) {
-    throw new Error(`Azure DevOps returned ${response.status} reading project properties`);
+    const error = new Error(`Azure DevOps returned ${response.status} reading project properties`);
+    (error as Error & { status?: number }).status = response.status;
+    throw error;
   }
   const data = (await response.json()) as { value?: Array<{ name: string; value: unknown }> };
   const property = data.value?.find((entry) => entry.name === INSTALLATION_PROPERTY);
@@ -379,19 +875,25 @@ export async function writeProjectInstallation(
   const operation = value
     ? [{ op: 'add', path: `/${INSTALLATION_PROPERTY}`, value: JSON.stringify(value) }]
     : [{ op: 'remove', path: `/${INSTALLATION_PROPERTY}` }];
-  const response = await fetch(`${propertiesUrl(org, projectId)}?api-version=7.1-preview.1`, {
-    method: 'PATCH',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json-patch+json',
-    },
-    body: JSON.stringify(operation),
-    signal: AbortSignal.timeout(DEVOPS_TIMEOUT_MS),
-  });
-  // Every user's cached copy of this project's link is now out of date
-  const prefix = `${org.toLowerCase()}/${projectId}/`;
-  for (const key of propertyCache.keys()) {
-    if (key.startsWith(prefix)) propertyCache.delete(key);
+  let response: Response;
+  try {
+    response = await fetch(`${propertiesUrl(org, projectId)}?api-version=7.1-preview.1`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json-patch+json',
+      },
+      body: JSON.stringify(operation),
+      signal: AbortSignal.timeout(DEVOPS_TIMEOUT_MS),
+    });
+  } finally {
+    // Every user's cached copy of this project's link may now be out of date,
+    // even when the write timed out: Azure DevOps may still have saved it, and
+    // the next read must ask Azure DevOps rather than show the old copy
+    const prefix = `${org.toLowerCase()}/${projectId}/`;
+    for (const key of propertyCache.keys()) {
+      if (key.startsWith(prefix)) propertyCache.delete(key);
+    }
   }
   // Removing a property that is not there is not an error worth showing
   if (!response.ok && !(value === null && response.status === 404)) {
@@ -434,6 +936,41 @@ export async function canManageProject(
   }
 }
 
+/**
+ * Which of the projects the user may edit, in one Azure DevOps call. Any
+ * failure reads as "may not": the page then offers nothing it cannot save.
+ */
+export async function manageableProjects(
+  org: string,
+  projectIds: string[],
+  accessToken: string
+): Promise<Set<string>> {
+  if (projectIds.length === 0) return new Set();
+  try {
+    const response = await fetch(
+      `https://dev.azure.com/${encodeURIComponent(org)}/_apis/security/permissionevaluationbatch?api-version=7.1-preview.1`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          alwaysAllowAdministrators: false,
+          evaluations: projectIds.map((projectId) => ({
+            securityNamespaceId: PROJECT_NAMESPACE_ID,
+            token: `$PROJECT:vstfs:///Classification/TeamProject/${projectId}`,
+            permissions: PROJECT_GENERIC_WRITE,
+          })),
+        }),
+        signal: AbortSignal.timeout(DEVOPS_TIMEOUT_MS),
+      }
+    );
+    if (!response.ok) return new Set();
+    const data = (await response.json()) as { evaluations?: Array<{ value?: boolean }> };
+    return new Set(projectIds.filter((_, index) => data.evaluations?.[index]?.value === true));
+  } catch {
+    return new Set();
+  }
+}
+
 // ---------------------------------------------------------------- issues source
 
 export interface AppRepoMapping {
@@ -453,42 +990,64 @@ export interface AppRepoMapping {
  * projects a user can see never reaches an installation of one they cannot.
  */
 export async function appProjectRepos(
-  config: GitHubAppConfig,
   org: string,
   projects: DevOpsProject[],
   accessToken: string
 ): Promise<AppRepoMapping> {
   const mapping: AppRepoMapping = { projectRepos: {}, tokens: {}, installations: {}, failed: [] };
 
+  // In project name order, the order the GitHub page uses too: a repository
+  // two projects claim then shows under the same project in both places,
+  // whichever GitHub read happens to finish first
+  const ordered = [...projects].sort((a, b) => a.name.localeCompare(b.name));
   const links = await Promise.allSettled(
-    projects.map((project) => readProjectInstallation(org, project.id, accessToken))
+    ordered.map((project) => readProjectInstallation(org, project.id, accessToken))
   );
 
-  await Promise.all(
+  const reads = await Promise.all(
     links.map(async (link, index) => {
-      if (link.status !== 'fulfilled' || !link.value) return;
-      const project = projects[index];
+      if (link.status !== 'fulfilled' || !link.value) return null;
+      const value = link.value;
       try {
+        // Each installation is read through the App it belongs to
+        const config = await installationApp(value.installationId);
+        if (!config) throw new Error('No App set up on this server has this installation');
         const [repos, token] = await Promise.all([
-          installationRepos(config, link.value.installationId),
-          installationToken(config, link.value.installationId),
+          installationRepos(config, value.installationId),
+          installationToken(config, value.installationId),
         ]);
-        mapping.projectRepos[project.name] = repos;
-        for (const repo of repos) {
-          const key = repo.toLowerCase();
-          if (key in mapping.tokens) continue;
-          mapping.tokens[key] = token;
-          mapping.installations[key] = link.value.installationId;
-        }
+        return { project: ordered[index], link: value, repos, token };
       } catch (error) {
         console.error(
-          `[GitHub App] Could not read installation ${link.value.installationId} for ${project.name}:`,
+          `[GitHub App] Could not read installation ${value.installationId} for ${ordered[index].name}:`,
           error
         );
-        mapping.failed.push(link.value.account ? `${link.value.account}/*` : project.name);
+        return { project: ordered[index], link: value, error: true as const };
       }
     })
   );
+
+  for (const read of reads) {
+    if (!read) continue;
+    if ('error' in read) {
+      mapping.failed.push(read.link.account ? `${read.link.account}/*` : read.project.name);
+      continue;
+    }
+    // Only the repositories ticked for this project, when a choice was made.
+    // Matched against what the installation can still read, so one removed
+    // from it on GitHub drops out here too.
+    const chosen = read.link.repos?.map((repo) => repo.toLowerCase());
+    const shown = chosen
+      ? read.repos.filter((repo) => chosen.includes(repo.toLowerCase()))
+      : read.repos;
+    if (shown.length > 0) mapping.projectRepos[read.project.name] = shown;
+    for (const repo of shown) {
+      const key = repo.toLowerCase();
+      if (key in mapping.tokens) continue;
+      mapping.tokens[key] = read.token;
+      mapping.installations[key] = read.link.installationId;
+    }
+  }
 
   return mapping;
 }

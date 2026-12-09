@@ -500,6 +500,19 @@ export function gitHubIssueToTicket(
  * One page of issues. `scope` is `owner/repo` for a repository, or `owner/*`
  * for every repository of an organization the token can read.
  */
+/**
+ * The `labels` filter for a closed-issue read, or nothing (#708).
+ *
+ * The Tickets tab only shows issues with the ticket label, so it asks GitHub
+ * for closed ones with that label alone. Reading every closed issue and pull
+ * request and filtering afterwards ran an organization past the page cap,
+ * and left older labelled issues unread. Open issues are still read in full,
+ * so the page can tell "no issue carries the label" from "no issues" (#607).
+ */
+function closedLabelClause(closedLabel?: string): string {
+  return closedLabel ? `&labels=${encodeURIComponent(closedLabel)}` : '';
+}
+
 async function fetchIssuePage(scope: string, token: string, query: string): Promise<GitHubIssue[]> {
   const url = isOrgWildcard(scope)
     ? `${GITHUB_API_URL}/orgs/${scope.slice(0, -2)}/issues?filter=all&${query}`
@@ -538,9 +551,27 @@ async function fetchIssuePage(scope: string, token: string, query: string): Prom
 export async function fetchRepoIssues(
   repo: string,
   token: string,
-  closedSince: string | null = closedIssuesSince()
+  closedSince: string | null = closedIssuesSince(),
+  closedLabel?: string
 ): Promise<GitHubIssue[]> {
+  return (await readRepoIssues(repo, token, closedSince, closedLabel)).issues;
+}
+
+/**
+ * `fetchRepoIssues`, saying whether a page cap was reached (#705).
+ *
+ * The caps bound each request, since every ZapDesk user shares the token's
+ * rate limit, so a repository past them is read only in part. `truncated`
+ * says so, so the page can warn rather than show a short list as complete.
+ */
+export async function readRepoIssues(
+  repo: string,
+  token: string,
+  closedSince: string | null = closedIssuesSince(),
+  closedLabel?: string
+): Promise<{ issues: GitHubIssue[]; truncated: boolean }> {
   const issues: GitHubIssue[] = [];
+  let truncated = false;
 
   for (let page = 1; page <= MAX_OPEN_PAGES; page++) {
     const batch = await fetchIssuePage(
@@ -550,6 +581,12 @@ export async function fetchRepoIssues(
     );
     issues.push(...batch);
     if (batch.length < PAGE_SIZE) break;
+    if (page === MAX_OPEN_PAGES) {
+      truncated = true;
+      console.warn(
+        `[GitHub] ${repo} has more than ${MAX_OPEN_PAGES * PAGE_SIZE} open items; the rest are not shown.`
+      );
+    }
   }
 
   const sinceClause = closedSince ? `&since=${encodeURIComponent(closedSince)}` : '';
@@ -557,18 +594,19 @@ export async function fetchRepoIssues(
     const batch = await fetchIssuePage(
       repo,
       token,
-      `state=closed${sinceClause}&per_page=${PAGE_SIZE}&page=${page}`
+      `state=closed${sinceClause}${closedLabelClause(closedLabel)}&per_page=${PAGE_SIZE}&page=${page}`
     );
     issues.push(...batch);
     if (batch.length < PAGE_SIZE) break;
     if (page === MAX_OPEN_PAGES) {
+      truncated = true;
       console.warn(
-        `[GitHub] ${repo} has more than ${MAX_OPEN_PAGES * PAGE_SIZE} recently closed items; the rest are not shown.`
+        `[GitHub] ${repo} has more than ${MAX_OPEN_PAGES * PAGE_SIZE} closed items in the window read; the rest are not shown.`
       );
     }
   }
 
-  return issues.filter((issue) => !issue.pull_request);
+  return { issues: issues.filter((issue) => !issue.pull_request), truncated };
 }
 
 /**
@@ -588,13 +626,17 @@ export async function fetchRepoIssues(
 export async function fetchOrgIssues(
   wildcard: string,
   token: string,
-  closedSince: string | null = closedIssuesSince()
+  closedSince: string | null = closedIssuesSince(),
+  closedLabel?: string
 ): Promise<{ issues: GitHubIssue[]; truncated: boolean }> {
   const issues: GitHubIssue[] = [];
   const sinceClause = closedSince ? `&since=${encodeURIComponent(closedSince)}` : '';
   let truncated = false;
 
-  for (const query of ['state=open', `state=closed${sinceClause}`]) {
+  for (const query of [
+    'state=open',
+    `state=closed${sinceClause}${closedLabelClause(closedLabel)}`,
+  ]) {
     for (let page = 1; page <= MAX_ORG_PAGES; page++) {
       const batch = await fetchIssuePage(
         wildcard,
@@ -688,7 +730,8 @@ async function cachedRepoIssues(
   token: string,
   credential: string,
   closedWindow: ClosedWindow = 'recent',
-  boardDate: Date = new Date()
+  boardDate: Date = new Date(),
+  closedLabel?: string
 ): Promise<CachedIssues> {
   // The board day is only part of the key for the bounded window. "All" has no
   // `since` bound at all, so its read is identical whatever day the board is
@@ -696,15 +739,17 @@ async function cachedRepoIssues(
   // history and repeat the same paged reads against a rate limit every ZapDesk
   // user shares.
   const dayKey = closedWindow === 'all' ? 'any-day' : boardDayKey(boardDate);
-  const key = `${credential}|${repo.toLowerCase()}|${closedWindow}|${dayKey}`;
+  // The label last, and encoded: it holds different issues, so it must not
+  // share an entry, and keyParts splits on '|'.
+  const key = `${credential}|${repo.toLowerCase()}|${closedWindow}|${dayKey}|${encodeURIComponent(closedLabel ?? '')}`;
   const cached = issuesCache.get(key);
   if (cached && Date.now() - cached.timestamp < ISSUES_CACHE_TTL_MS) {
     return { issues: cached.issues, truncated: cached.truncated };
   }
   const closedSince = closedIssuesSince(closedWindow, boardDate);
   const read: CachedIssues = isOrgWildcard(repo)
-    ? await fetchOrgIssues(repo, token, closedSince)
-    : { issues: await fetchRepoIssues(repo, token, closedSince), truncated: false };
+    ? await fetchOrgIssues(repo, token, closedSince, closedLabel)
+    : await readRepoIssues(repo, token, closedSince, closedLabel);
   issuesCache.set(key, { ...read, timestamp: Date.now() });
   return read;
 }
@@ -743,9 +788,9 @@ export interface GitHubTicketsResult {
   /** Repositories that could not be read; the rest are still returned. */
   failedRepos: string[];
   /**
-   * `owner/*` entries whose organization has more issues than one read takes,
-   * so some of its repositories may be missing (#621). Repositories the mapping
-   * names are read on their own and are complete whatever this says.
+   * Mapping entries read only in part, so some of their issues may be missing:
+   * an `owner/*` organization with more issues than one read takes (#621), or
+   * a named repository past its own page caps (#705).
    */
   truncatedRepos: string[];
 }
@@ -786,7 +831,12 @@ export async function getGitHubTickets(
    */
   closedWindow: ClosedWindow = 'recent',
   /** The day the board is showing, so a historical board reads its own window. */
-  boardDate: Date = new Date()
+  boardDate: Date = new Date(),
+  /**
+   * Read only closed issues with this label (#708). The Tickets tab passes the
+   * ticket label; the boards pass nothing, since they show every issue.
+   */
+  closedLabel?: string
 ): Promise<GitHubTicketsResult> {
   const people: GitHubPeople = { userMap: config.userMap ?? {}, devOpsUsers, linkedAccounts };
   const byName = new Map(projects.map((p) => [p.name.toLowerCase(), p]));
@@ -817,8 +867,22 @@ export async function getGitHubTickets(
     targets.map(({ repo }) => {
       const credential = config.credentialFor?.(repo);
       return credential
-        ? cachedRepoIssues(repo, credential.token, credential.id, closedWindow, boardDate)
-        : cachedRepoIssues(repo, config.token, SERVER_CREDENTIAL, closedWindow, boardDate);
+        ? cachedRepoIssues(
+            repo,
+            credential.token,
+            credential.id,
+            closedWindow,
+            boardDate,
+            closedLabel
+          )
+        : cachedRepoIssues(
+            repo,
+            config.token,
+            SERVER_CREDENTIAL,
+            closedWindow,
+            boardDate,
+            closedLabel
+          );
     })
   );
 

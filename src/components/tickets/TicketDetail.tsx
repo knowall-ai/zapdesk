@@ -59,10 +59,14 @@ import FileIcon from '../common/FileIcon';
 import ZapDialog from './ZapDialog';
 import AttachmentList from './AttachmentList';
 import EffortHoursField from './EffortHoursField';
-import ApprovalDetails from './ApprovalDetails';
+import ApprovalField, { type ApprovalUpdate } from './ApprovalField';
 import TicketHistory from './TicketHistory';
 import RequiredFieldsDialog from './RequiredFieldsDialog';
-import { fetchStateRequirements, type RequiredField } from '@/hooks/useWorkItemActions';
+import {
+  fetchStateRequirements,
+  valuesToSend,
+  type RequiredField,
+} from '@/hooks/useWorkItemActions';
 import {
   getTemplateConfig,
   hasMitigationField,
@@ -71,7 +75,9 @@ import {
 import { useClickOutside } from '@/hooks';
 import { useDevOpsApi } from '@/hooks/useDevOpsApi';
 import { assigneeIdentity } from '@/lib/assignee';
-import { newestFirst } from '@/lib/comment-order';
+import { orderComments, useCommentOrder } from '@/lib/comment-order';
+import { formatUkTime } from '@/lib/uk-time';
+import CommentOrderToggle from './CommentOrderToggle';
 import { MAX_TITLE_LENGTH, titleProblem } from '@/lib/ticket-title';
 
 type DetailTab = 'details' | 'history';
@@ -93,6 +99,8 @@ interface TicketDetailProps {
   onResolutionChange?: (resolution: string) => Promise<void>;
   onMitigationChange?: (mitigation: string) => Promise<void>;
   onEffortChange?: (hours: EffortHoursUpdate) => Promise<void>;
+  /** Absent: Approved By and Approved Date are read-only. */
+  onApprovalChange?: (update: ApprovalUpdate) => Promise<void>;
   onUploadAttachment?: (file: File) => Promise<Attachment>;
   onRefreshTicket?: () => Promise<void>;
   // Move to DevOps Recycle Bin. Caller is responsible for navigation/refresh
@@ -132,6 +140,7 @@ export default function TicketDetail({
   onResolutionChange,
   onMitigationChange,
   onEffortChange,
+  onApprovalChange,
   onUploadAttachment,
   onRefreshTicket,
   onDelete,
@@ -146,6 +155,7 @@ export default function TicketDetail({
   // should read as a Work Item, not a Ticket (issue #372).
   const isTicket = hasTicketTag(ticket.tags);
   const [activeTab, setActiveTab] = useState<DetailTab>('details');
+  const commentOrder = useCommentOrder();
   const [newComment, setNewComment] = useState('');
 
   // Public is the default because it is the common action and matches what
@@ -473,11 +483,18 @@ export default function TicketDetail({
     }
   };
 
-  const handleConfirmPendingStateChange = async () => {
+  const handleConfirmPendingStateChange = async (options?: { skipOptional?: boolean }) => {
     if (!pendingStateChange || !onStateChange) return;
     setIsUpdatingState(true);
     try {
-      await onStateChange(pendingStateChange.state, pendingStateFieldValues);
+      await onStateChange(
+        pendingStateChange.state,
+        valuesToSend(
+          pendingStateChange.requiredFields,
+          pendingStateFieldValues,
+          options?.skipOptional
+        )
+      );
       setPendingStateChange(null);
       setPendingStateFieldValues({});
       setPendingStateMemberSearch('');
@@ -1514,15 +1531,18 @@ export default function TicketDetail({
 
             {/* Comments */}
             <div className="card p-4">
-              <h3
-                className="mb-3 text-xs font-medium uppercase"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                Comments ({comments.length})
-              </h3>
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h3
+                  className="text-xs font-medium uppercase"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  Comments ({comments.length})
+                </h3>
+                {comments.length > 1 && <CommentOrderToggle order={commentOrder} />}
+              </div>
               {comments.length > 0 ? (
                 <div className="space-y-4">
-                  {newestFirst(comments).map((comment) => (
+                  {orderComments(comments, commentOrder).map((comment) => (
                     <div
                       key={comment.id}
                       className={`rounded-md p-3 ${comment.isInternal ? 'border-l-4' : ''}`}
@@ -1554,7 +1574,7 @@ export default function TicketDetail({
                               </span>
                             )}
                             <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                              {format(comment.createdAt, 'dd MMM yyyy, HH:mm')}
+                              {formatUkTime(comment.createdAt)}
                             </span>
                           </div>
                           <UserHtml
@@ -2099,6 +2119,17 @@ export default function TicketDetail({
               </div>
             )}
 
+            {/* Approval, below Type: who approved it and when, editable when
+                the type has the fields. */}
+            <ApprovalField
+              itemId={ticket.id}
+              project={ticket.project}
+              workItemType={ticket.workItemType}
+              approvedBy={ticket.approvedBy}
+              approvedDate={ticket.approvedDate}
+              onSave={onApprovalChange}
+            />
+
             {/* Tags */}
             <div>
               <label
@@ -2214,8 +2245,6 @@ export default function TicketDetail({
                 onSave={onEffortChange}
               />
             </div>
-
-            <ApprovalDetails approvedBy={ticket.approvedBy} approvedDate={ticket.approvedDate} />
 
             {/* Dates */}
             <div>
