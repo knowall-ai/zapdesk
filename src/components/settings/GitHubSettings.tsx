@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ExternalLink, Github, Loader2, Lock, RefreshCw, Search, Unplug } from 'lucide-react';
+import { ExternalLink, Github, Loader2, Lock, RefreshCw, Search, Unplug, X } from 'lucide-react';
 
 /**
  * Settings → GitHub, in three steps:
@@ -612,6 +612,7 @@ export default function GitHubSettings({ org }: { org: string }) {
                 projects={projects}
                 unsure={unsure}
                 onUnsure={() => setUnsure(true)}
+                onClose={() => setSelectedId(null)}
                 onSaved={(text) => {
                   setResult({ text, ok: true });
                   reload();
@@ -636,6 +637,7 @@ function InstallationCard({
   projects,
   unsure,
   onUnsure,
+  onClose,
   onSaved,
 }: {
   org: string;
@@ -647,6 +649,8 @@ function InstallationCard({
   unsure: boolean;
   /** Tell the page a request got no answer in time. */
   onUnsure: () => void;
+  /** Close the panel, back to step 3's prompt. */
+  onClose: () => void;
   onSaved: (message: string) => void;
 }) {
   const repos = useMemo(() => installation.repos ?? [], [installation.repos]);
@@ -678,6 +682,30 @@ function InstallationCard({
   const visible = query
     ? repos.filter((repo) => repo.fullName.toLowerCase().includes(query.toLowerCase()))
     : repos;
+
+  // A repository on a project the user cannot edit stays as it is
+  const editable = (repo: RepoRow) => {
+    const projectId = draft[repo.fullName] ?? null;
+    return projectId === null || choices.some((p) => p.id === projectId);
+  };
+  /**
+   * Change every repository in the list as shown (all of them, or the ones the
+   * search matches) that the user may change.
+   */
+  const changeVisible = (next: (projectId: string | null) => string | null) =>
+    setDraft((d) => {
+      const updated = { ...d };
+      for (const repo of visible) {
+        if (editable(repo)) updated[repo.fullName] = next(d[repo.fullName] ?? null);
+      }
+      return updated;
+    });
+  const tickedVisible = visible.filter((repo) => draft[repo.fullName] && editable(repo));
+
+  const close = () => {
+    if (changed > 0 && !window.confirm('Close without saving your changes?')) return;
+    onClose();
+  };
 
   const save = useCallback(async () => {
     setBusy(true);
@@ -801,6 +829,16 @@ function InstallationCard({
           )}
         </div>
         <div className="flex flex-wrap gap-2">
+          <button
+            onClick={close}
+            disabled={busy}
+            className="btn-secondary order-last flex items-center gap-2 text-sm disabled:opacity-50"
+            title="Close this list"
+            aria-label="Close"
+          >
+            <X size={14} />
+            Close
+          </button>
           {installation.settingsUrl && (
             <a
               href={installation.settingsUrl}
@@ -828,6 +866,50 @@ function InstallationCard({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
+        </div>
+      )}
+
+      {repos.length > 0 && defaultProject && (
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => changeVisible((projectId) => projectId ?? defaultProject)}
+            disabled={frozen}
+            className="btn-secondary text-sm disabled:opacity-50"
+          >
+            {query ? 'Tick all found' : 'Tick all'}
+          </button>
+          <button
+            onClick={() => changeVisible(() => null)}
+            disabled={frozen}
+            className="btn-secondary text-sm disabled:opacity-50"
+          >
+            {query ? 'Untick all found' : 'Untick all'}
+          </button>
+          {choices.length > 1 && (
+            <label
+              className="flex items-center gap-2 text-sm"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              Set project for all ticked:
+              <select
+                className="input py-1 text-sm"
+                aria-label="Project for all ticked repositories"
+                value=""
+                disabled={frozen || tickedVisible.length === 0}
+                onChange={(e) => {
+                  const projectId = e.target.value;
+                  if (projectId) changeVisible((current) => (current ? projectId : null));
+                }}
+              >
+                <option value="">Choose a project</option>
+                {choices.map((project) => (
+                  <option key={project.id} value={project.id}>
+                    {project.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
         </div>
       )}
 
