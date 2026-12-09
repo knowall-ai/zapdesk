@@ -347,7 +347,11 @@ connects to it.
 . *Permissions*: Repository > *Issues*: read-only to only show issues, or
   read and write to also add comments and change titles and status from
   ZapDesk (see above for who can then do so). Changing the status adds or
-  removes the status labels ZapDesk manages, such as `blocked`. *Pull requests*:
+  removes the status labels ZapDesk manages: `status: open`, `status: in
+  progress`, `status: in-progress`, `status: pending`, `blocked` and
+  `status: resolved`. It writes the issue's whole label list as ZapDesk last
+  read it, so a label added or removed on GitHub in the minute before can be
+  undone (https://github.com/knowall-ai/zapdesk/issues/765[#765]). *Pull requests*:
   read-only (for the Kanban board's pull request counts). *Metadata*:
   read-only.
   *Subscribe to events*: *Issues*.
