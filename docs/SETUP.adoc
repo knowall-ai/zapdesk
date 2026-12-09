@@ -360,9 +360,10 @@ appears in the sidebar. It opens the GitHub page (`/setting`), in three steps:
 . *Choose repositories to show in ZapDesk*: tick a repository and choose the
   Azure DevOps project it shows under, then *Save*. Unticked repositories do
   not show. When the server token mapping (`GITHUB_PROJECT_REPOS`) is also
-  set up, it wins for any repository it lists: the repository still shows,
-  under the project the mapping names, whatever is ticked here. Remove it
-  from the mapping to choose it here.
+  set up, a repository it names (`owner/repo`) wins: it still shows, under
+  the project the mapping names, whatever is ticked here. Remove it from the
+  mapping to choose it here. A whole-organisation entry (`owner/*`) does not
+  win: a repository ticked here shows under the project chosen here.
 
 Organisation owners can install the App on any of its repositories. A
 repository admin can install it on their own repositories. Other members can
