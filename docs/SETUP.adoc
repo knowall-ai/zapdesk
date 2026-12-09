@@ -384,6 +384,38 @@ changing anything else.
 * *Disconnect* removes the link. Uninstalling the App on GitHub stops it
   working too.
 
+==== One App per organisation
+
+A *private* GitHub App (*Only on this account*) can only be installed on the
+account that owns it. Its *Connect a new organisation* then goes straight to
+that one organisation. To let another organisation connect, either make the
+App public (*Advanced > Make public* in the App's settings), or let that
+organisation register its own private App and add it to ZapDesk:
+
+. The other organisation registers an App as above, under its own account,
+  with the same callback and webhook URLs and permissions, but with *Where
+  can this GitHub App be installed?* set to *Only on this account*. A *Callback URL*
+  takes effect only for the ZapDesk it points to, so each ZapDesk needs its
+  own App or the App's first callback URL set to it.
+. Add the App to `GITHUB_APPS`, a JSON array, in the App Service
+  configuration, and restart:
++
+[source,json]
+----
+[{"appId": "123456", "slug": "zapdesk-contoso", "clientId": "Iv1.example",
+  "clientSecret": "...", "privateKey": "-----BEGIN RSA PRIVATE KEY-----\n...",
+  "webhookSecret": "..."}]
+----
++
+`webhookSecret` is optional. The `GITHUB_APP_*` App stays the default.
+
+With more than one App, the *GitHub* page's *Connect GitHub account* and
+*Connect a new organisation* show one button per App, named with the
+organisation that owns it. ZapDesk works out which App each connected
+organisation belongs to by asking GitHub, so nothing more is stored on the
+projects. Removing an App from `GITHUB_APPS` stops its organisations' issues
+showing; the *GitHub* page then says they were removed.
+
 === Token
 
 Create a GitHub token the server uses to read issues, and set it as

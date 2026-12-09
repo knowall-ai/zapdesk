@@ -251,3 +251,162 @@ describe('GET /api/github/setup', () => {
     expect(devOpsWrites()).toHaveLength(0);
   });
 });
+
+vi.mock('@/lib/devops-auth', () => ({ validateOrganizationAccess: async () => true }));
+
+describe('connect and setup with more than one App', () => {
+  const pem = privateKey.export({ type: 'pkcs1', format: 'pem' }).toString();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearGitHubAppCaches();
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubEnv('NEXTAUTH_SECRET', 'test-secret');
+    vi.stubEnv('NEXTAUTH_URL', 'https://zapdesk.test');
+    vi.stubEnv('GITHUB_APP_ID', '1');
+    vi.stubEnv('GITHUB_APP_PRIVATE_KEY', pem);
+    vi.stubEnv('GITHUB_APP_SLUG', 'zapdesk');
+    vi.stubEnv('GITHUB_APP_CLIENT_ID', 'cid');
+    vi.stubEnv('GITHUB_APP_CLIENT_SECRET', 'csecret');
+    vi.stubEnv(
+      'GITHUB_APPS',
+      JSON.stringify([
+        {
+          appId: '2',
+          privateKey: pem,
+          slug: 'zapdesk-fabrikam',
+          clientId: 'cid2',
+          clientSecret: 'csecret2',
+        },
+      ])
+    );
+    getServerSession.mockResolvedValue({ accessToken: 'devops-token', user: { id: 'u1' } });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  const connect = async (query: string) => {
+    const { GET } = await import('@/app/api/github/connect/route');
+    return GET(new NextRequest(`https://zapdesk.test/api/github/connect?${query}`));
+  };
+
+  it('sends the admin to the chosen App on GitHub, and keeps it in the state', async () => {
+    const response = await connect('org=acme&from=settings&app=2');
+    const location = new URL(response.headers.get('location') || '');
+    expect(location.pathname).toBe('/apps/zapdesk-fabrikam/installations/new');
+    const { verifyConnectState } = await import('./github-app');
+    expect(verifyConnectState(location.searchParams.get('state'))?.appId).toBe('2');
+
+    const signIn = await connect('org=acme&from=settings&action=signin&app=2');
+    expect(signIn.headers.get('location')).toContain('client_id=cid2');
+  });
+
+  it('uses the default App when none is chosen', async () => {
+    const response = await connect('org=acme&from=settings');
+    expect(new URL(response.headers.get('location') || '').pathname).toBe(
+      '/apps/zapdesk/installations/new'
+    );
+  });
+
+  it('refuses an App that is not set up', async () => {
+    const response = await connect('org=acme&from=settings&app=3');
+    expect(response.status).toBe(400);
+  });
+
+  it('checks the sign-in through the App the admin went to GitHub with', async () => {
+    world([77]);
+    const state = signConnectState({
+      org: 'acme',
+      projectId: '',
+      user: 'u1',
+      from: 'settings',
+      appId: '2',
+    });
+    const response = await (
+      await import('@/app/api/github/setup/route')
+    ).GET(
+      new NextRequest(
+        `https://zapdesk.test/api/github/setup?state=${encodeURIComponent(state)}&code=c`
+      )
+    );
+    const exchange = fetchMock.mock.calls.find(([url]) => url.includes('/login/oauth/'));
+    expect(JSON.parse(String(exchange?.[1]?.body)).client_id).toBe('cid2');
+    const grant = verifyInstallationGrant(
+      new URL(response.headers.get('location') || '').searchParams.get('grant'),
+      { org: 'acme', user: 'u1' }
+    );
+    expect(grant?.accounts?.[0]).toMatchObject({ installationId: 77, appId: '2' });
+  });
+
+  it('stops when the App the state names is no longer set up', async () => {
+    const state = signConnectState({
+      org: 'acme',
+      projectId: '',
+      user: 'u1',
+      from: 'settings',
+      appId: '3',
+    });
+    expect(await setup({ state, code: 'c' })).toBe('unavailable');
+  });
+});
+
+describe('another App from a project page', () => {
+  const pem = privateKey.export({ type: 'pkcs1', format: 'pem' }).toString();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearGitHubAppCaches();
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubEnv('NEXTAUTH_SECRET', 'test-secret');
+    vi.stubEnv('NEXTAUTH_URL', 'https://zapdesk.test');
+    vi.stubEnv('GITHUB_APP_ID', '1');
+    vi.stubEnv('GITHUB_APP_PRIVATE_KEY', pem);
+    vi.stubEnv('GITHUB_APP_SLUG', 'zapdesk');
+    vi.stubEnv('GITHUB_APP_CLIENT_ID', 'cid');
+    vi.stubEnv('GITHUB_APP_CLIENT_SECRET', 'csecret');
+    vi.stubEnv(
+      'GITHUB_APPS',
+      JSON.stringify([
+        {
+          appId: '2',
+          privateKey: pem,
+          slug: 'zapdesk-fabrikam',
+          clientId: 'cid2',
+          clientSecret: 'csecret2',
+        },
+      ])
+    );
+    getServerSession.mockResolvedValue({ accessToken: 'devops-token', user: { id: 'u1' } });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  // A project page links an installation without the every-repository admin
+  // check the GitHub page makes, so it may only use the default App
+  it('refuses to start connecting a project through another App', async () => {
+    const { GET } = await import('@/app/api/github/connect/route');
+    const response = await GET(
+      new NextRequest('https://zapdesk.test/api/github/connect?org=acme&project=p1&app=2')
+    );
+    expect(response.status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('links nothing when a project state names another App', async () => {
+    world([77]);
+    const state = signConnectState({ org: 'acme', projectId: 'p1', user: 'u1', appId: '2' });
+    expect(await setup({ state, code: 'c', installation_id: '77' })).toBe('failed');
+    expect(devOpsWrites()).toHaveLength(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
