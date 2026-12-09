@@ -463,11 +463,12 @@ Create a GitHub token the server uses for issues, and set it as
   also comment on, edit and change the status of them from ZapDesk (see
   above: anyone who can see a mapped project can then do so). *Pull
   requests*: read-only; they feed the Kanban board's 24h summary.
-* Give the token write access only when ZapDesk serves one Azure DevOps
-  organisation. The mapping below matches projects by name in every
-  organisation, so with several organisations someone who sees a project of
-  the same name in another one could change the issues too. Use the GitHub
-  App there instead: it is connected per project.
+* Use the token only when ZapDesk serves one Azure DevOps organisation. The
+  mapping below matches projects by name in every organisation, so with
+  several organisations someone who sees a project of the same name in
+  another one could read the issues, even with a read-only token, and change
+  them with write access. Use the GitHub App there instead: it is connected
+  per project.
 
 The token stays on the server. It is shared by every ZapDesk user, so it has
 one rate limit (5,000 requests an hour); ZapDesk reuses each repository's
