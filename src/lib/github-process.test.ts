@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   GITHUB_MANAGED_LABELS,
   GITHUB_STATES,
-  gitHubLabelsAfterStatus,
+  gitHubLabelChanges,
   gitHubStateCategory,
   gitHubStatusFor,
   gitHubWriteForStatus,
@@ -113,30 +113,31 @@ describe('gitHubWriteForStatus', () => {
   });
 });
 
-describe('gitHubLabelsAfterStatus', () => {
-  it('leaves the repository’s own labels alone', () => {
-    expect(gitHubLabelsAfterStatus(['bug', 'ticket'], 'Pending')).toEqual([
-      'bug',
-      'ticket',
-      'status: pending',
-    ]);
+describe('gitHubLabelChanges', () => {
+  it('never names the repository’s own labels', () => {
+    expect(gitHubLabelChanges(['bug', 'ticket'], 'Pending')).toEqual({
+      add: 'status: pending',
+      remove: [],
+    });
   });
 
-  it('replaces the previous status label rather than stacking another on', () => {
-    expect(gitHubLabelsAfterStatus(['ticket', 'status: open'], 'In Progress')).toEqual([
-      'ticket',
-      'status: in progress',
-    ]);
+  it('swaps the previous status label rather than stacking another on', () => {
+    expect(gitHubLabelChanges(['ticket', 'status: open'], 'In Progress')).toEqual({
+      add: 'status: in progress',
+      remove: ['status: open'],
+    });
   });
 
-  it('clears every status label for a status that needs none', () => {
-    expect(gitHubLabelsAfterStatus(['ticket', 'status: in progress', 'blocked'], 'New')).toEqual([
-      'ticket',
-    ]);
+  it('removes every status label for a status that needs none', () => {
+    expect(gitHubLabelChanges(['ticket', 'status: in progress', 'blocked'], 'New')).toEqual({
+      remove: ['status: in progress', 'blocked'],
+    });
   });
 
-  it('does not add a label the issue already carries', () => {
-    expect(gitHubLabelsAfterStatus(['Status: Pending'], 'Pending')).toEqual(['Status: Pending']);
+  it('does not add a label the issue already carries, and keeps its spelling', () => {
+    expect(gitHubLabelChanges(['Status: Pending', 'Status: Open'], 'Pending')).toEqual({
+      remove: ['Status: Open'],
+    });
   });
 });
 
@@ -153,7 +154,8 @@ describe('the template itself', () => {
       'Closed',
     ] as TicketStatus[]) {
       const write = gitHubWriteForStatus(status);
-      const labels = gitHubLabelsAfterStatus(['ticket'], status);
+      const { add } = gitHubLabelChanges(['ticket'], status);
+      const labels = add ? ['ticket', add] : ['ticket'];
 
       expect(
         gitHubStatusFor({

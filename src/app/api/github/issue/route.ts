@@ -113,13 +113,7 @@ export async function PATCH(request: NextRequest) {
     // After the edit, so a title change and a status change in one request do
     // not race each other onto the same issue.
     const issue = body.status
-      ? await setIssueStatus(
-          access.repo,
-          access.number,
-          access.token,
-          body.status as TicketStatus,
-          access.ticket.tags ?? []
-        )
+      ? await setIssueStatus(access.repo, access.number, access.token, body.status as TicketStatus)
       : null;
 
     return NextResponse.json({

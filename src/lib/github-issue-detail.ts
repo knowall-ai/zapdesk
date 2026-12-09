@@ -12,7 +12,7 @@
 
 import { sanitizeEmailHtml } from './email-clean';
 import { GitHubApiError, type GitHubIssue, type GitHubUser } from './github-issues';
-import { gitHubLabelsAfterStatus, gitHubWriteForStatus } from './github-process';
+import { gitHubLabelChanges, gitHubWriteForStatus } from './github-process';
 import type { TicketStatus } from '@/types';
 
 const GITHUB_API_URL = 'https://api.github.com';
@@ -256,23 +256,42 @@ export async function updateIssue(
  * open, which is recoverable, where a closed issue still labelled "in
  * progress" reads as a bug in the board.
  *
- * `currentLabels` are the issue's labels now, so the repository's own --
- * `bug`, `ticket`, a component name -- survive the write.
+ * The labels are read fresh and changed one by one, never replaced as a set
+ * (#765): replacing them from the copy ZapDesk listed earlier would undo a
+ * label someone changed on GitHub since. Only ZapDesk's own status labels are
+ * added or removed.
  */
 export async function setIssueStatus(
   repo: string,
   number: number,
   token: string,
-  status: TicketStatus,
-  currentLabels: readonly string[]
+  status: TicketStatus
 ): Promise<GitHubIssue> {
   const write = gitHubWriteForStatus(status);
-  const labels = gitHubLabelsAfterStatus(currentLabels, status);
+  const labelsPath = `/repos/${repo}/issues/${number}/labels`;
 
-  await gitHub(`/repos/${repo}/issues/${number}/labels`, token, {
-    method: 'PUT',
-    body: JSON.stringify({ labels }),
-  });
+  const current = (await (await gitHub(`${labelsPath}?per_page=100`, token)).json()) as Array<{
+    name: string;
+  }>;
+  const changes = gitHubLabelChanges(
+    current.map((label) => label.name),
+    status
+  );
+
+  for (const label of changes.remove) {
+    try {
+      await gitHub(`${labelsPath}/${encodeURIComponent(label)}`, token, { method: 'DELETE' });
+    } catch (error) {
+      // Someone else took it off in the meantime: the outcome wanted.
+      if (!(error instanceof GitHubApiError && error.status === 404)) throw error;
+    }
+  }
+  if (changes.add) {
+    await gitHub(labelsPath, token, {
+      method: 'POST',
+      body: JSON.stringify({ labels: [changes.add] }),
+    });
+  }
 
   const response = await gitHub(`/repos/${repo}/issues/${number}`, token, {
     method: 'PATCH',
