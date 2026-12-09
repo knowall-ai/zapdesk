@@ -307,9 +307,12 @@ Optional. ZapDesk can show GitHub issues beside Azure DevOps work items in the
 tickets list and on the Kanban boards, for projects that track work in GitHub
 as well as, or instead of, DevOps. Each row or card links to the issue on
 GitHub, and the ticket pop-up can comment on it, edit it and change its status.
-Those changes need *Issues: Read and write*; with read-only access, issues
+Those changes need *Issues: Read and write*. With *Issues: Read-only*, issues
 still show, but every change fails with "ZapDesk cannot write to this
-repository".
+repository". Choose read-only to only show issues. Give write access only when
+people who can see a mapped project should change its GitHub issues from
+ZapDesk: ZapDesk makes the change with the token or App, so it does not check
+each person's own GitHub access.
 
 There are two ways to set this up; both can be used together.
 
@@ -443,14 +446,15 @@ showing; the *GitHub* page then says they were removed.
 
 === Token
 
-Create a GitHub token the server uses to read and update issues, and set it as
+Create a GitHub token the server uses for issues, and set it as
 `GITHUB_TOKEN` in the App Service configuration.
 
 * A fine-grained personal access token is enough.
 * Repository access: only the repositories you will map.
-* Permissions: *Issues*: read and write (to comment, edit and change status
-  from ZapDesk). *Pull requests*: read-only; they feed the Kanban board's 24h
-  summary.
+* Permissions: *Issues*: read-only to only show issues, or read and write to
+  also comment on, edit and change the status of them from ZapDesk (see
+  above: anyone who can see a mapped project can then do so). *Pull
+  requests*: read-only; they feed the Kanban board's 24h summary.
 
 The token stays on the server. It is shared by every ZapDesk user, so it has
 one rate limit (5,000 requests an hour); ZapDesk reuses each repository's
