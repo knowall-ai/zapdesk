@@ -393,7 +393,8 @@ App public (*Advanced > Make public* in the App's settings), or let that
 organisation register its own private App and add it to ZapDesk:
 
 . The other organisation registers an App as above, under its own account,
-  with the same callback and webhook URLs and permissions. A *Callback URL*
+  with the same callback and webhook URLs and permissions, but with *Where
+  can this GitHub App be installed?* set to *Only on this account*. A *Callback URL*
   takes effect only for the ZapDesk it points to, so each ZapDesk needs its
   own App or the App's first callback URL set to it.
 . Add the App to `GITHUB_APPS`, a JSON array, in the App Service

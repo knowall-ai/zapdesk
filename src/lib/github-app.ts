@@ -213,28 +213,32 @@ export function clearGitHubAppCaches(): void {
  * server's Apps has it (any more).
  *
  * Every installation belongs to exactly one App, and only that App can read
- * it, so with more than one App set up each is asked in turn; the answer is
- * remembered. A failure to reach GitHub is thrown rather than read as
- * "removed".
+ * it. Once known, only that App is asked; otherwise every App is asked at
+ * once, so one slow App costs one GitHub timeout, not one per App. A failure
+ * to reach GitHub is thrown rather than read as "removed".
  */
 export async function findInstallation(
   installationId: number
 ): Promise<{ config: GitHubAppConfig; installation: GitHubInstallation } | null> {
   const configs = gitHubAppConfigs();
-  const known = installationAppCache.get(installationId);
-  const ordered = known
-    ? [...configs.filter((c) => c.appId === known), ...configs.filter((c) => c.appId !== known)]
-    : configs;
+  // An installation never moves to another App: if its App no longer has it,
+  // it was removed
+  const known = configs.find((c) => c.appId === installationAppCache.get(installationId));
+  if (known) {
+    const installation = await getInstallation(known, installationId);
+    return installation ? { config: known, installation } : null;
+  }
+
+  const results = await Promise.allSettled(
+    configs.map((config) => getInstallation(config, installationId))
+  );
   let failure: unknown = null;
-  for (const config of ordered) {
-    try {
-      const installation = await getInstallation(config, installationId);
-      if (installation) {
-        installationAppCache.set(installationId, config.appId);
-        return { config, installation };
-      }
-    } catch (error) {
-      failure = error;
+  for (const [index, result] of results.entries()) {
+    if (result.status === 'rejected') {
+      failure ??= result.reason;
+    } else if (result.value) {
+      installationAppCache.set(installationId, configs[index].appId);
+      return { config: configs[index], installation: result.value };
     }
   }
   if (failure) throw failure;

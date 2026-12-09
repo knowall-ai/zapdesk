@@ -279,6 +279,8 @@ export async function GET(request: NextRequest) {
       ...new Set(links.flatMap((entry) => (entry.link ? [entry.link.installationId] : []))),
     ].filter((id) => mayManage(id, links, manageable, grant));
     const pending = (grant?.installationIds ?? []).filter((id) => !ids.includes(id));
+    // The Apps' names are read alongside the installations, not after them
+    const appsRead = gitHubAppConfigs().length > 1 ? gitHubAppDetails() : Promise.resolve([]);
     const installations = await Promise.all(
       [...ids, ...pending].map(async (id) => ({
         // Reached only through the grant: its repositories must not have changed
@@ -295,7 +297,7 @@ export async function GET(request: NextRequest) {
         ...(grantParam && !grant ? { signInExpired: true } : {}),
         accounts: grant?.accounts ?? [],
         // With more than one App, the page asks which to go to GitHub through
-        apps: gitHubAppConfigs().length > 1 ? await gitHubAppDetails() : [],
+        apps: await appsRead,
         installations,
         projects: links.map((entry) => ({
           id: entry.projectId,

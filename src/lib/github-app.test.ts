@@ -514,6 +514,28 @@ describe('with more than one App', () => {
     expect(jwtApp(fetchMock.mock.calls[0][1])).toBe('67890');
   });
 
+  it('asks every App at once, so a slow App costs one wait, not one per App', async () => {
+    let release: (response: Response) => void = () => {};
+    const slow = new Promise<Response>((resolve) => (release = resolve));
+    fetchMock.mockImplementation(() => slow);
+
+    const lookup = findInstallation(77);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(fetchMock.mock.calls.map(([, init]) => jwtApp(init)).sort()).toEqual(['12345', '67890']);
+    release(new Response('{}', { status: 404 }));
+    expect(await lookup).toBeNull();
+  });
+
+  it('once an installation is known, asks only its App, and reads a 404 there as removed', async () => {
+    gitHubWithOtherAppInstallation();
+    await findInstallation(77);
+
+    fetchMock.mockClear();
+    fetchMock.mockResolvedValue(new Response('{}', { status: 404 }));
+    expect(await findInstallation(77)).toBeNull();
+    expect(fetchMock.mock.calls.map(([, init]) => jwtApp(init))).toEqual(['67890']);
+  });
+
   it('reads as removed only when no App has the installation', async () => {
     fetchMock.mockResolvedValue(new Response('{}', { status: 404 }));
     expect(await findInstallation(77)).toBeNull();
