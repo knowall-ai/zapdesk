@@ -307,12 +307,18 @@ Optional. ZapDesk can show GitHub issues beside Azure DevOps work items in the
 tickets list and on the Kanban boards, for projects that track work in GitHub
 as well as, or instead of, DevOps. Each row or card links to the issue on
 GitHub, and the ticket pop-up can comment on it, edit it and change its status.
+The pop-up opens only issues ZapDesk read recently: a closed issue last updated
+more than 14 days ago can be listed under closed tickets, but opening it says
+"That issue is not one ZapDesk can show you".
 Those changes need *Issues: Read and write*. With *Issues: Read-only*, issues
 still show, but every change fails with "ZapDesk cannot write to this
 repository". Choose read-only to only show issues. Give write access only when
 people who can see a mapped project should change its GitHub issues from
 ZapDesk: ZapDesk makes the change with the token or App, so it does not check
-each person's own GitHub access.
+each person's own GitHub access. A comment posted from ZapDesk appears on
+GitHub as written by the token's account or the App, and ends with the ZapDesk
+user's name (or their email address, when their sign-in has no name). Everyone
+who can read the repository sees it, which on a public repository is anyone.
 
 There are two ways to set this up; both can be used together.
 
@@ -338,9 +344,10 @@ connects to it.
 . *Webhook*: active, URL `https://zapdesk.yourdomain.com/api/github/webhook`,
   with a random secret (`GITHUB_APP_WEBHOOK_SECRET`). Optional: without it,
   changes show once the one-minute cache expires.
-. *Permissions*: Repository > *Issues*: read and write (comments, titles,
-  assignees, labels and status are changed from ZapDesk), *Pull requests*:
-  read-only (for the Kanban board's pull request counts), *Metadata*:
+. *Permissions*: Repository > *Issues*: read-only to only show issues, or
+  read and write to also change comments, titles, assignees, labels and
+  status from ZapDesk (see above for who can then do so). *Pull requests*:
+  read-only (for the Kanban board's pull request counts). *Metadata*:
   read-only.
   *Subscribe to events*: *Issues*.
 . *Where can this GitHub App be installed?*: *Any account*.
