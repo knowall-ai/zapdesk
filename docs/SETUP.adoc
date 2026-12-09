@@ -345,10 +345,9 @@ connects to it.
   with a random secret (`GITHUB_APP_WEBHOOK_SECRET`). Optional: without it,
   changes show once the one-minute cache expires.
 . *Permissions*: Repository > *Issues*: read-only to only show issues, or
-  read and write to also add comments and change titles, assignees and
-  status from ZapDesk (see above for who can then do so). A status change
-  sets ZapDesk's own status labels; other labels and existing comments are
-  not edited. *Pull requests*:
+  read and write to also add comments and change titles and status from
+  ZapDesk (see above for who can then do so). Changing the status adds or
+  removes the status labels ZapDesk manages, such as `blocked`. *Pull requests*:
   read-only (for the Kanban board's pull request counts). *Metadata*:
   read-only.
   *Subscribe to events*: *Issues*.
@@ -464,6 +463,11 @@ Create a GitHub token the server uses for issues, and set it as
   also comment on, edit and change the status of them from ZapDesk (see
   above: anyone who can see a mapped project can then do so). *Pull
   requests*: read-only; they feed the Kanban board's 24h summary.
+* Give the token write access only when ZapDesk serves one Azure DevOps
+  organisation. The mapping below matches projects by name in every
+  organisation, so with several organisations someone who sees a project of
+  the same name in another one could change the issues too. Use the GitHub
+  App there instead: it is connected per project.
 
 The token stays on the server. It is shared by every ZapDesk user, so it has
 one rate limit (5,000 requests an hour); ZapDesk reuses each repository's
