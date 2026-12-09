@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { signOut, useSession } from 'next-auth/react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import {
   Search,
   Bell,
@@ -40,6 +40,9 @@ export default function Header({ onMenuClick }: HeaderProps) {
   const { photoUrl } = useProfilePhoto(status === 'authenticated');
   const { get: getDevOps, hasOrganization } = useDevOpsApi();
   const router = useRouter();
+  // The GitHub settings page is about connecting GitHub, not reading work:
+  // its search box is hidden (keeping its space) and the source switch is not shown
+  const onGitHubSettings = usePathname() === '/setting';
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
@@ -187,7 +190,10 @@ export default function Header({ onMenuClick }: HeaderProps) {
       </button>
 
       {/* Search */}
-      <div className="flex max-w-xl flex-1 items-center">
+      <div
+        className={`flex max-w-xl flex-1 items-center ${onGitHubSettings ? 'invisible' : ''}`}
+        aria-hidden={onGitHubSettings || undefined}
+      >
         <div className="relative w-full" ref={searchContainerRef}>
           <div className="pointer-events-none absolute inset-y-0 left-3 flex items-center">
             {isSearching ? (
@@ -312,7 +318,7 @@ export default function Header({ onMenuClick }: HeaderProps) {
       {/* Right side actions */}
       <div className="ml-2 flex items-center gap-1 sm:ml-4 sm:gap-2">
         {/* Source toggle: Azure DevOps, GitHub or both */}
-        <SourceSwitcher />
+        {!onGitHubSettings && <SourceSwitcher />}
 
         {/* Organization Switcher */}
         <OrganizationSwitcher />
@@ -362,7 +368,7 @@ export default function Header({ onMenuClick }: HeaderProps) {
                     Profile
                   </Link>
                   <Link
-                    href="/settings"
+                    href="/setting"
                     className="flex items-center gap-3 px-4 py-2 text-sm transition-colors hover:bg-[var(--surface-hover)]"
                     style={{ color: 'var(--text-secondary)' }}
                     onClick={() => setShowUserMenu(false)}
