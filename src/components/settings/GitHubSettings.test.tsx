@@ -118,3 +118,90 @@ describe('GitHubSettings repository list', () => {
     expect(within(document.body).getByText(/next to an organisation above/)).toBeTruthy();
   });
 });
+
+describe('GitHubSettings repository list with a search', () => {
+  // Ten or more repositories, so the page offers a search
+  const many = {
+    ...settings,
+    installations: [
+      {
+        ...settings.installations[0],
+        repos: [
+          ...['api-1', 'api-2', 'api-3', 'api-4', 'api-5'].map((name) => repo(`contoso/${name}`)),
+          repo('contoso/api-6', 'p1'),
+          ...['web-1', 'web-2', 'web-3'].map((name) => repo(`contoso/${name}`)),
+          repo('contoso/web-4', 'p1'),
+        ],
+      },
+    ],
+  };
+
+  beforeEach(() => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json(many))
+    );
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    sessionStorage.clear();
+  });
+
+  async function search(text: string) {
+    await openRepositories();
+    fireEvent.change(screen.getByPlaceholderText('Search repositories'), {
+      target: { value: text },
+    });
+  }
+
+  it('ticks only the repositories the search matches', async () => {
+    await search('api');
+    fireEvent.click(screen.getByRole('button', { name: 'Tick all found' }));
+    fireEvent.change(screen.getByPlaceholderText('Search repositories'), {
+      target: { value: '' },
+    });
+
+    for (const name of ['api-1', 'api-2', 'api-3', 'api-4', 'api-5', 'api-6']) {
+      expect(checkbox(`contoso/${name}`).checked).toBe(true);
+    }
+    for (const name of ['web-1', 'web-2', 'web-3']) {
+      expect(checkbox(`contoso/${name}`).checked).toBe(false);
+    }
+    expect(checkbox('contoso/web-4').checked).toBe(true);
+  });
+
+  it('unticks only the repositories the search matches', async () => {
+    await search('web');
+    fireEvent.click(screen.getByRole('button', { name: 'Untick all found' }));
+    fireEvent.change(screen.getByPlaceholderText('Search repositories'), {
+      target: { value: '' },
+    });
+
+    expect(checkbox('contoso/web-4').checked).toBe(false);
+    expect(checkbox('contoso/api-6').checked).toBe(true);
+  });
+
+  it('sets the project only for ticked repositories the search matches', async () => {
+    await search('web');
+    fireEvent.click(screen.getByRole('button', { name: 'Tick all found' }));
+    fireEvent.change(
+      screen.getByRole('combobox', { name: 'Project for all ticked repositories' }),
+      {
+        target: { value: 'p2' },
+      }
+    );
+    fireEvent.change(screen.getByPlaceholderText('Search repositories'), {
+      target: { value: '' },
+    });
+
+    const projectOf = (name: string) =>
+      (screen.getByRole('combobox', { name: `Project for contoso/${name}` }) as HTMLSelectElement)
+        .value;
+    expect(projectOf('web-1')).toBe('p2');
+    expect(projectOf('web-4')).toBe('p2');
+    // Outside the search: keeps its project
+    expect(projectOf('api-6')).toBe('p1');
+  });
+});
