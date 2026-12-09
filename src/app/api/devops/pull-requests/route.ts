@@ -26,14 +26,15 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'No organization specified' }, { status: 400 });
     }
 
+    // Before the access check, which reads from Azure DevOps.
+    const params = new URL(request.url).searchParams;
+    const invalid = invalidQuery(params);
+    if (invalid) return NextResponse.json({ error: invalid }, { status: 400 });
+
     const hasAccess = await validateOrganizationAccess(session.accessToken, organization);
     if (!hasAccess) {
       return NextResponse.json({ error: 'Access denied' }, { status: 403 });
     }
-
-    const params = new URL(request.url).searchParams;
-    const invalid = invalidQuery(params);
-    if (invalid) return NextResponse.json({ error: invalid }, { status: 400 });
 
     const devopsService = new AzureDevOpsService(session.accessToken, organization);
     const sources = params.get('sources');

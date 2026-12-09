@@ -103,13 +103,27 @@ describe('Pull requests page', () => {
   });
 
   it('says when reviews could not be read, so an empty list is not taken as certain', async () => {
+    params.value = new URLSearchParams('view=all');
     vi.stubGlobal(
       'fetch',
       vi.fn(
         async () =>
           new Response(
             JSON.stringify({
-              pullRequests: [pr({ id: 9, title: 'Tidy styles', reviewsUnknown: true })],
+              pullRequests: [
+                pr({ id: 9, title: 'Tidy styles', reviewsUnknown: true }),
+                pr({
+                  id: 10,
+                  title: 'Add search',
+                  reviewsUnknown: true,
+                  reviewers: [
+                    {
+                      person: { id: 'a', displayName: 'Alex Morgan', email: '' },
+                      state: 'requested',
+                    },
+                  ],
+                }),
+              ],
               failedProjects: [],
               truncatedProjects: [],
             }),
@@ -119,8 +133,9 @@ describe('Pull requests page', () => {
     );
     render(<PullRequestsPage />);
 
-    const note = await screen.findByText(/Reviews could not be read for 1 pull request,/);
+    const note = await screen.findByText(/Reviews could not be read for 2 pull requests,/);
     expect(note.textContent).toContain('Needs my attention may be missing some');
+    expect(screen.getByText('Unknown')).toBeTruthy();
   });
 
   it('shows one project from the link on the Projects page, opening in GitHub', async () => {

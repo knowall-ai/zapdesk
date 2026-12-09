@@ -51,8 +51,10 @@ export function attentionFor(pr: OpenPullRequest, me: Me): PullRequestAttention 
     }
     const approved = (state: string) =>
       state === 'approved' || state === 'approved-with-suggestions';
+    // An approval read from part of the history may have been overturned later.
     if (
       !pr.isDraft &&
+      !pr.reviewsUnknown &&
       pr.reviewers.some((r) => approved(r.state)) &&
       !pr.reviewers.some((r) => r.required && !approved(r.state))
     ) {

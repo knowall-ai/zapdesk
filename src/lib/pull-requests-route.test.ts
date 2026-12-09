@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
 
-const collected = vi.hoisted(() => ({ full: vi.fn(), counts: vi.fn() }));
+const collected = vi.hoisted(() => ({ full: vi.fn(), counts: vi.fn(), access: vi.fn() }));
 
 vi.mock('@/lib/server-session', () => ({
   getServerSessionWithToken: async () => ({
@@ -9,7 +9,7 @@ vi.mock('@/lib/server-session', () => ({
     user: { email: 'alex.morgan@example.com', name: 'Alex Morgan' },
   }),
 }));
-vi.mock('@/lib/devops-auth', () => ({ validateOrganizationAccess: async () => true }));
+vi.mock('@/lib/devops-auth', () => ({ validateOrganizationAccess: collected.access }));
 vi.mock('@/lib/devops', () => ({ AzureDevOpsService: class {} }));
 vi.mock('@/lib/open-pull-requests', () => ({
   collectOpenPullRequests: collected.full,
@@ -26,6 +26,8 @@ const get = (query: string) =>
   );
 
 beforeEach(() => {
+  collected.access.mockReset();
+  collected.access.mockResolvedValue(true);
   collected.full.mockReset();
   collected.full.mockResolvedValue({ pullRequests: [], failedProjects: [], truncatedProjects: [] });
   collected.counts.mockReset();
@@ -55,6 +57,8 @@ describe('GET /api/devops/pull-requests', () => {
     '?counts=1&counts=1',
   ])('rejects %s before reading anything', async (query) => {
     expect((await get(query)).status).toBe(400);
+    // Not even the access check, which reads from Azure DevOps.
+    expect(collected.access).not.toHaveBeenCalled();
     expect(collected.full).not.toHaveBeenCalled();
     expect(collected.counts).not.toHaveBeenCalled();
   });

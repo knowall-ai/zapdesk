@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   getGitHubOpenPullRequests,
   gitHubReviewers,
+  prPerson,
   type GitHubOpenPullRequest,
   type GitHubReview,
 } from './github-open-pull-requests';
@@ -19,6 +20,21 @@ const review = (login: string, state: string, at: string): GitHubReview => ({
   user: user(login),
   state,
   submitted_at: at,
+});
+
+describe('prPerson', () => {
+  it('keeps the linked profile’s address when a same-named DevOps user has another', () => {
+    const person = prPerson(user('alex-m'), {
+      ...people,
+      devOpsUsers: [{ id: 'd1', displayName: 'Alex Morgan', email: 'a.morgan@example.test' }],
+    });
+    expect(person.email).toBe('alex.morgan@example.com');
+    expect(person.displayName).toBe('Alex Morgan');
+  });
+
+  it('leaves an unlinked account with no address', () => {
+    expect(prPerson(user('jo-k'), people).email).toBe('');
+  });
 });
 
 describe('gitHubReviewers', () => {
@@ -250,6 +266,37 @@ describe('getGitHubOpenPullRequests', () => {
     expect(result.pullRequests).toHaveLength(1);
     expect(result.pullRequests[0].reviewers).toEqual([]);
     // Said, so the page does not read "nothing needs you" as certain.
+    expect(result.pullRequests[0].reviewsUnknown).toBe(true);
+  });
+
+  it('reads later pages of reviews, and calls a history past them unknown', async () => {
+    const full = Array.from({ length: 100 }, (_, i) =>
+      review('jo-k', 'COMMENTED', `2026-12-01T10:${String(i % 60).padStart(2, '0')}:00Z`)
+    );
+    fetchMock.mockImplementation(async (url: string) =>
+      url.includes('/reviews')
+        ? answer(full)
+        : answer([
+            {
+              number: 3,
+              title: 'Fix login',
+              html_url: 'https://github.com/contoso/portal/pull/3',
+              user: user('sam-t'),
+              created_at: '2026-12-01T10:00:00Z',
+            },
+          ])
+    );
+    const result = await getGitHubOpenPullRequests(
+      projects,
+      { token: 'token', projectRepos: { Contoso: ['contoso/portal'] } },
+      people
+    );
+    const reviewPages = fetchMock.mock.calls.filter(([url]) => String(url).includes('/reviews'));
+    expect(reviewPages.map(([url]) => String(url).match(/&page=(\d)/)?.[1])).toEqual([
+      '1',
+      '2',
+      '3',
+    ]);
     expect(result.pullRequests[0].reviewsUnknown).toBe(true);
   });
 

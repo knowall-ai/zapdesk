@@ -111,6 +111,15 @@ describe('attentionFor', () => {
     expect(attentionFor(outstanding, me)).toBeUndefined();
   });
 
+  it('does not call mine approved when only part of its review history was read', () => {
+    expect(
+      attentionFor(
+        pr({ author: alex, reviewsUnknown: true, reviewers: [reviewer(sam, 'approved')] }),
+        me
+      )
+    ).toBeUndefined();
+  });
+
   it('does not call mine ready with no approval yet', () => {
     expect(
       attentionFor(pr({ author: alex, reviewers: [reviewer(sam, 'requested')] }), me)

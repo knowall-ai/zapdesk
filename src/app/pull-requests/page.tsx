@@ -87,6 +87,15 @@ function Reviewers({
       </span>
     );
   }
+  const more = unknown ? (
+    <li
+      className="text-xs"
+      style={{ color: 'var(--text-muted)' }}
+      title="Its reviews could not all be read"
+    >
+      + unknown
+    </li>
+  ) : null;
   return (
     <ul className="flex flex-wrap gap-x-3 gap-y-1">
       {reviewers.map((reviewer) => {
@@ -106,6 +115,7 @@ function Reviewers({
           </li>
         );
       })}
+      {more}
     </ul>
   );
 }

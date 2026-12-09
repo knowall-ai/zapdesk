@@ -20,12 +20,14 @@ import {
   skipForWildcard,
   type GitHubPullRequestSource,
 } from '@/lib/github-pr-activity';
-import type { DevOpsProject, OpenPullRequest, PullRequestReviewer } from '@/types';
+import type { DevOpsProject, OpenPullRequest, PullRequestReviewer, User } from '@/types';
 
 const GITHUB_API_URL = 'https://api.github.com';
 const PAGE_SIZE = 100;
 /** Ceiling on pages of open pull requests read per repository or organisation. */
 const MAX_PAGES = 3;
+/** Ceiling on pages of one pull request's reviews; beyond it the history is unknown. */
+const MAX_REVIEW_PAGES = 3;
 /**
  * Ceiling on pull requests whose reviews are read, newest first: one request
  * each, so a repository with hundreds open cannot spend the rate limit.
@@ -64,6 +66,22 @@ export interface GitHubReview {
  * again is `requested`, whatever they said before: GitHub lists them as
  * requested only until they answer. The author's own reviews are left out.
  */
+/**
+ * A GitHub account as a person on a pull request. Like `gitHubUserToPerson`,
+ * but an account linked on someone's profile keeps that profile's address:
+ * the shared mapping may take a same-named DevOps user's, which would let a
+ * name decide who counts as "you" for review requests and "Mine".
+ */
+export function prPerson(user: GitHubUser, people: GitHubPeople): User {
+  const person = gitHubUserToPerson(user, people);
+  const login = user.login.toLowerCase();
+  const linked = people.linkedAccounts?.[login];
+  if (!linked || people.userMap[login]) return person;
+  return person.email.toLowerCase() === linked.email.toLowerCase()
+    ? person
+    : { ...person, email: linked.email };
+}
+
 export function gitHubReviewers(
   pr: Pick<GitHubOpenPullRequest, 'user' | 'requested_reviewers' | 'requested_teams'>,
   reviews: GitHubReview[],
@@ -88,13 +106,13 @@ export function gitHubReviewers(
   const reviewers = new Map<string, PullRequestReviewer>();
   for (const [key, { user, state }] of latest) {
     reviewers.set(key, {
-      person: gitHubUserToPerson(user, people),
+      person: prPerson(user, people),
       state: state === 'APPROVED' ? 'approved' : 'changes-requested',
     });
   }
   for (const user of pr.requested_reviewers ?? []) {
     reviewers.set(user.login.toLowerCase(), {
-      person: gitHubUserToPerson(user, people),
+      person: prPerson(user, people),
       state: 'requested',
     });
   }
@@ -218,7 +236,9 @@ export async function getGitHubOpenPullRequests(
   // Only those whose reviews were read get an entry, so a missing one means
   // unknown: past the newest read, or the read failed.
   const reviews = new Map<Found, GitHubReview[]>();
-  if (withReviews) await readReviews(found, reviews);
+  /** Read, but with more reviews than were read: the latest may be missing. */
+  const partial = new Set<Found>();
+  if (withReviews) await readReviews(found, reviews, partial);
 
   const pullRequests = found.map(
     (item): OpenPullRequest => ({
@@ -228,11 +248,11 @@ export async function getGitHubOpenPullRequests(
       repository: item.repo,
       url: item.pr.html_url,
       source: 'github',
-      author: gitHubUserToPerson(item.pr.user as GitHubUser, people),
+      author: prPerson(item.pr.user as GitHubUser, people),
       createdAt: item.pr.created_at,
       isDraft: item.pr.draft === true,
       reviewers: withReviews ? gitHubReviewers(item.pr, reviews.get(item) ?? [], people) : [],
-      ...(withReviews && !reviews.has(item) ? { reviewsUnknown: true } : {}),
+      ...(withReviews && (!reviews.has(item) || partial.has(item)) ? { reviewsUnknown: true } : {}),
       mine: false,
     })
   );
@@ -248,7 +268,11 @@ export async function getGitHubOpenPullRequests(
  * found through search is read whole first, since search leaves out who was
  * asked to review; its `pr` is replaced with the full one.
  */
-async function readReviews(found: Found[], reviews: Map<Found, GitHubReview[]>): Promise<void> {
+async function readReviews(
+  found: Found[],
+  reviews: Map<Found, GitHubReview[]>,
+  partial: Set<Found>
+): Promise<void> {
   const newest = [...found]
     .sort((a, b) => b.pr.created_at.localeCompare(a.pr.created_at))
     .slice(0, MAX_REVIEWED_PULL_REQUESTS);
@@ -264,14 +288,23 @@ async function readReviews(found: Found[], reviews: Map<Found, GitHubReview[]>):
               ...(await gitHubGet<GitHubOpenPullRequest>(path, item.token, scope)),
             };
           }
-          reviews.set(
-            item,
-            await gitHubGet<GitHubReview[]>(
-              `${path}/reviews?per_page=${PAGE_SIZE}`,
+          // Oldest first, so the deciding review can be on a later page.
+          const read: GitHubReview[] = [];
+          let complete = false;
+          for (let page = 1; page <= MAX_REVIEW_PAGES; page++) {
+            const batch = await gitHubGet<GitHubReview[]>(
+              `${path}/reviews?per_page=${PAGE_SIZE}&page=${page}`,
               item.token,
               scope
-            )
-          );
+            );
+            read.push(...batch);
+            if (batch.length < PAGE_SIZE) {
+              complete = true;
+              break;
+            }
+          }
+          reviews.set(item, read);
+          if (!complete) partial.add(item);
         } catch (error) {
           console.error(`[GitHub] Failed to read reviews of ${scope}:`, error);
         }
