@@ -1743,12 +1743,24 @@ export class AzureDevOpsService {
 
   // Add a comment to a work item
   async addComment(projectName: string, workItemId: number, comment: string): Promise<void> {
+    // The composer previews pasted images through ZapDesk. A saved discussion
+    // is also read on dev.azure.com, where those relative URLs don't exist.
+    const attachmentBase = `${this.baseUrl}/${encodeURIComponent(projectName)}/_apis/wit/attachments`;
+    const text = comment.replace(
+      /(<img\s+src=")\/api\/devops\/attachments\/([0-9a-f-]{36})(?:\?([^"<>]*))?"/gi,
+      (_match, prefix: string, id: string, query?: string) => {
+        const params = new URLSearchParams(query?.replace(/&amp;/g, '&'));
+        const name = params.get('fileName');
+        const suffix = name ? `?${new URLSearchParams({ fileName: name })}` : '';
+        return `${prefix}${attachmentBase}/${id}${suffix}"`;
+      }
+    );
     const response = await fetch(
       `${this.baseUrl}/${encodeURIComponent(projectName)}/_apis/wit/workitems/${workItemId}/comments?api-version=7.0-preview`,
       {
         method: 'POST',
         headers: this.headers,
-        body: JSON.stringify({ text: comment }),
+        body: JSON.stringify({ text }),
       }
     );
 
