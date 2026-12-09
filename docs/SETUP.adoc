@@ -655,8 +655,10 @@ narrowed by project, text or `#number`, and each pull request opens in GitHub
 or Azure DevOps. A GitHub reviewer or author counts as you when their account
 is linked to you, as for issues. The *Projects* page counts each project's
 open pull requests and links to them here; the count reads only the lists, not
-reviews. Reviews are read for the 100 newest open GitHub pull requests; older
-ones show only who was asked. A project with more open than one read returns
+reviews. Reviews are read for the 100 newest open GitHub pull requests; the
+others, and any whose reviews could not be read, show *Unknown* reviewers and
+the page says *Needs my attention* may be missing some. A GitHub account that
+is not linked never counts as you, even with your name. A project with more open than one read returns
 (500 in Azure DevOps, 300 per GitHub repository) is counted as `N+`.
 
 Not covered yet: the project page and the sidebar counts. The *Your active

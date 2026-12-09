@@ -69,11 +69,21 @@ function SourceMark({ source }: { source: OpenPullRequest['source'] }) {
   );
 }
 
-function Reviewers({ reviewers }: { reviewers: PullRequestReviewer[] }) {
+function Reviewers({
+  reviewers,
+  unknown,
+}: {
+  reviewers: PullRequestReviewer[];
+  unknown?: boolean;
+}) {
   if (reviewers.length === 0) {
     return (
-      <span className="text-sm" style={{ color: 'var(--text-muted)' }}>
-        None
+      <span
+        className="text-sm"
+        style={{ color: 'var(--text-muted)' }}
+        title={unknown ? 'Its reviews could not be read' : undefined}
+      >
+        {unknown ? 'Unknown' : 'None'}
       </span>
     );
   }
@@ -167,6 +177,7 @@ function PullRequestsPageContent() {
     if (project) names.add(project);
     return [...names].sort((a, b) => a.localeCompare(b));
   }, [pullRequests, project]);
+  const reviewsUnknown = pullRequests.filter((pr) => pr.reviewsUnknown).length;
   const shown = filterPullRequests(pullRequests, { view, project, query, showDrafts });
   const counts = countPullRequestViews(pullRequests, { project, query, showDrafts });
 
@@ -276,6 +287,12 @@ function PullRequestsPageContent() {
           what="pull requests"
           className="mb-4"
         />
+        {reviewsUnknown > 0 && (
+          <p className="mb-4 text-sm" style={{ color: 'var(--warning)' }} role="status">
+            Reviews could not be read for {reviewsUnknown} pull request
+            {reviewsUnknown === 1 ? '' : 's'}, so Needs my attention may be missing some.
+          </p>
+        )}
         {data && data.truncatedProjects.length > 0 && (
           <p className="mb-4 text-sm" style={{ color: 'var(--text-muted)' }}>
             Only the newest open pull requests were read for {data.truncatedProjects.join(', ')}.
@@ -388,7 +405,7 @@ function PullRequestsPageContent() {
                       </div>
                     </td>
                     <td className="px-4 py-3">
-                      <Reviewers reviewers={pr.reviewers} />
+                      <Reviewers reviewers={pr.reviewers} unknown={pr.reviewsUnknown} />
                     </td>
                     <td
                       className="px-4 py-3 text-sm whitespace-nowrap"

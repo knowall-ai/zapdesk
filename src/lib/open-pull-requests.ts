@@ -21,19 +21,17 @@ import type {
 /** Who is signed in, as far as matching them to a pull request goes. */
 export interface Me {
   email?: string | null;
-  name?: string | null;
 }
 
 /**
- * Whether `person` is the signed-in person: by email address, or by name when
- * the person has no address (a GitHub account nobody linked to DevOps).
+ * Whether `person` is the signed-in person, by email address only. A GitHub
+ * account nobody linked to a DevOps person has no address, so it is never
+ * you: a name alone could be someone else's.
  */
 export function isMe(person: User, me: Me): boolean {
   const email = me.email?.trim().toLowerCase();
   const personEmail = person.email?.trim().toLowerCase();
-  if (email && personEmail) return email === personEmail;
-  const name = me.name?.trim().toLowerCase();
-  return !!name && !personEmail && person.displayName.trim().toLowerCase() === name;
+  return !!email && !!personEmail && email === personEmail;
 }
 
 /**
@@ -132,9 +130,10 @@ export async function countOpenPullRequests(
     sources,
     false
   );
-  const counts: Record<string, number> = {};
-  for (const pr of pullRequests) counts[pr.project] = (counts[pr.project] ?? 0) + 1;
-  return { counts, failedProjects, truncatedProjects };
+  // A Map, not an object: a project called "constructor" must count from 0.
+  const counts = new Map<string, number>();
+  for (const pr of pullRequests) counts.set(pr.project, (counts.get(pr.project) ?? 0) + 1);
+  return { counts: Object.fromEntries(counts), failedProjects, truncatedProjects };
 }
 
 async function collect(

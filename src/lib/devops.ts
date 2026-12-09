@@ -3887,7 +3887,12 @@ export class AzureDevOpsService {
       url.searchParams.set(`searchCriteria.${key}`, value);
     }
 
-    const response = await fetch(url.toString(), { headers: this.headers });
+    // One deadline for the request and the body: a stalled project must not
+    // hold back every other project's pull requests.
+    const response = await fetch(url.toString(), {
+      headers: this.headers,
+      signal: AbortSignal.timeout(PULL_REQUEST_LIST_TIMEOUT_MS),
+    });
     if (!response.ok) {
       throw new Error(`Failed to list pull requests: ${response.status} ${response.statusText}`);
     }
@@ -4000,6 +4005,8 @@ const PULL_REQUEST_BATCH_SIZE = 10;
 
 /** How many pull requests one list request returns at most. */
 const PULL_REQUEST_PAGE_SIZE = 500;
+/** How long one project's pull request list may take, body included. */
+const PULL_REQUEST_LIST_TIMEOUT_MS = 30_000;
 
 interface RawPullRequest {
   pullRequestId: number;

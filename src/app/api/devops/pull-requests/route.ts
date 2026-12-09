@@ -31,8 +31,11 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Access denied' }, { status: 403 });
     }
 
-    const devopsService = new AzureDevOpsService(session.accessToken, organization);
     const params = new URL(request.url).searchParams;
+    const invalid = invalidQuery(params);
+    if (invalid) return NextResponse.json({ error: invalid }, { status: 400 });
+
+    const devopsService = new AzureDevOpsService(session.accessToken, organization);
     const sources = params.get('sources');
     if (params.get('counts') === '1') {
       return NextResponse.json(
@@ -43,7 +46,7 @@ export async function GET(request: NextRequest) {
       devopsService,
       organization,
       session,
-      { email: session.user?.email, name: session.user?.name },
+      { email: session.user?.email },
       sources
     );
     return NextResponse.json(response);
@@ -51,4 +54,21 @@ export async function GET(request: NextRequest) {
     console.error('Error fetching open pull requests:', error);
     return NextResponse.json({ error: 'Failed to fetch pull requests' }, { status: 500 });
   }
+}
+
+const SOURCES = ['both', 'devops', 'github'];
+
+/** What is wrong with the query, or null. Only `sources` and `counts=1` are understood. */
+function invalidQuery(params: URLSearchParams): string | null {
+  for (const key of new Set(params.keys())) {
+    if (key !== 'sources' && key !== 'counts') return `Unknown parameter: ${key}`;
+    if (params.getAll(key).length > 1) return `${key} given more than once`;
+  }
+  const sources = params.get('sources');
+  if (sources !== null && !SOURCES.includes(sources)) {
+    return `sources must be one of: ${SOURCES.join(', ')}`;
+  }
+  const counts = params.get('counts');
+  if (counts !== null && counts !== '1') return 'counts must be 1';
+  return null;
 }

@@ -102,6 +102,27 @@ describe('Pull requests page', () => {
     expect(within(tabs[0]).getByText('1')).toBeTruthy();
   });
 
+  it('says when reviews could not be read, so an empty list is not taken as certain', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              pullRequests: [pr({ id: 9, title: 'Tidy styles', reviewsUnknown: true })],
+              failedProjects: [],
+              truncatedProjects: [],
+            }),
+            { status: 200 }
+          )
+      )
+    );
+    render(<PullRequestsPage />);
+
+    const note = await screen.findByText(/Reviews could not be read for 1 pull request,/);
+    expect(note.textContent).toContain('Needs my attention may be missing some');
+  });
+
   it('shows one project from the link on the Projects page, opening in GitHub', async () => {
     params.value = new URLSearchParams('view=all&project=Fabrikam');
     render(<PullRequestsPage />);

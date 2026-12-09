@@ -15,6 +15,9 @@ import { useSourceFilter } from '@/components/providers/SourceProvider';
 import FailedProjectsNotice from '@/components/common/FailedProjectsNotice';
 import type { OpenPullRequestCountsResponse } from '@/types';
 
+/** How long the pull request counts may take before they show as unreadable. */
+const PR_COUNTS_TIMEOUT_MS = 60_000;
+
 interface ProjectWithSLA extends Organization {
   sla?: SLALevel;
   processTemplate?: string;
@@ -88,6 +91,12 @@ export default function ProjectsPage() {
     if (!session?.hasDevOpsToken || !selectedOrganization || !sourceReady) return;
     const controller = new AbortController();
     const key = `${selectedOrganization.accountName}|${sourceFilter}`;
+    // A backstop, so the cells cannot say "…" for ever: a timeout shows "?".
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, PR_COUNTS_TIMEOUT_MS);
     const sources = sourceFilter === 'both' ? '' : `&sources=${sourceFilter}`;
     fetch(`/api/devops/pull-requests?counts=1${sources}`, {
       headers: { 'x-devops-org': selectedOrganization.accountName },
@@ -98,11 +107,16 @@ export default function ProjectsPage() {
         setPrResult({ key, data: (await response.json()) as OpenPullRequestCountsResponse });
       })
       .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
+        // Aborted because the selection changed: a newer request answers.
+        if (controller.signal.aborted && !timedOut) return;
         console.error('Failed to fetch pull request counts:', error);
         setPrResult({ key });
-      });
-    return () => controller.abort();
+      })
+      .finally(() => clearTimeout(timer));
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [session?.hasDevOpsToken, selectedOrganization, sourceFilter, sourceReady]);
 
   if (status === 'loading') {
@@ -385,7 +399,9 @@ function PullRequestCount({ name, counts }: { name: string; counts: PullRequestC
   }
   const count = counts.byProject.get(key) ?? 0;
   const more = counts.truncatedSet.has(key);
-  if (count === 0) {
+  // A cut-off list can hide this project's pull requests even at 0, so that
+  // shows as "0+" rather than a confirmed 0.
+  if (count === 0 && !more) {
     return (
       <span className="text-sm" style={{ color: 'var(--text-muted)' }}>
         0

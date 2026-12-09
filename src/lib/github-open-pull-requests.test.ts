@@ -249,5 +249,29 @@ describe('getGitHubOpenPullRequests', () => {
     );
     expect(result.pullRequests).toHaveLength(1);
     expect(result.pullRequests[0].reviewers).toEqual([]);
+    // Said, so the page does not read "nothing needs you" as certain.
+    expect(result.pullRequests[0].reviewsUnknown).toBe(true);
+  });
+
+  it('says nothing is unknown when the reviews were read', async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      url.includes('/reviews')
+        ? answer([])
+        : answer([
+            {
+              number: 3,
+              title: 'Fix login',
+              html_url: 'https://github.com/contoso/portal/pull/3',
+              user: user('sam-t'),
+              created_at: '2026-12-01T10:00:00Z',
+            },
+          ])
+    );
+    const result = await getGitHubOpenPullRequests(
+      projects,
+      { token: 'token', projectRepos: { Contoso: ['contoso/portal'] } },
+      people
+    );
+    expect(result.pullRequests[0].reviewsUnknown).toBeUndefined();
   });
 });

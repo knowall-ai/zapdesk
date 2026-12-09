@@ -24,7 +24,7 @@ import type { AzureDevOpsService } from './devops';
 
 const alex: User = { id: 'a', displayName: 'Alex Morgan', email: 'alex.morgan@example.com' };
 const sam: User = { id: 's', displayName: 'Sam Taylor', email: 'sam.taylor@example.com' };
-const me = { email: 'Alex.Morgan@example.com', name: 'Alex Morgan' };
+const me = { email: 'Alex.Morgan@example.com' };
 
 function pr(overrides: Partial<OpenPullRequest> = {}): OpenPullRequest {
   return {
@@ -55,9 +55,8 @@ describe('isMe', () => {
     expect(isMe(sam, me)).toBe(false);
   });
 
-  it('matches by name only when the person has no address', () => {
-    expect(isMe({ id: 'g', displayName: 'alex morgan', email: '' }, me)).toBe(true);
-    // Same name, different address: someone else.
+  it('never matches by name alone: an unlinked GitHub account could be anyone', () => {
+    expect(isMe({ id: 'g', displayName: 'Alex Morgan', email: '' }, me)).toBe(false);
     expect(isMe({ ...alex, email: 'other@example.com' }, me)).toBe(false);
   });
 
@@ -172,6 +171,16 @@ describe('collecting', () => {
     expect(result.failedProjects).toEqual(['fabrikam/*']);
     expect(result.truncatedProjects).toEqual(['Contoso']);
     expect(github.open.mock.calls[0][3]).toEqual({ withReviews: true });
+  });
+
+  it('counts a project called "constructor" from zero', async () => {
+    github.open.mockResolvedValue({
+      pullRequests: [pr({ id: 2, project: 'constructor' })],
+      failedProjects: [],
+      truncatedProjects: [],
+    });
+    const result = await countOpenPullRequests(devops, 'contoso', {}, null);
+    expect(result.counts.constructor).toBe(1);
   });
 
   it('counts per project without reading reviews or people', async () => {

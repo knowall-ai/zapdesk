@@ -59,6 +59,14 @@ afterEach(() => {
 const row = (name: string) => screen.getByRole('link', { name }).closest('tr') as HTMLElement;
 
 describe('Projects page pull request counts', () => {
+  it('shows 0+ rather than 0 for a project whose list was cut off', async () => {
+    answerWith({ counts: {}, failedProjects: [], truncatedProjects: ['Northwind'] });
+    render(<ProjectsPage />);
+
+    const count = await screen.findByRole('link', { name: '0+' });
+    expect(row('Northwind').contains(count)).toBe(true);
+  });
+
   it('asks only for counts, and links each to its pull requests', async () => {
     render(<ProjectsPage />);
 

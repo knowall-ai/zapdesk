@@ -215,6 +215,8 @@ export async function getGitHubOpenPullRequests(
     }
   });
 
+  // Only those whose reviews were read get an entry, so a missing one means
+  // unknown: past the newest read, or the read failed.
   const reviews = new Map<Found, GitHubReview[]>();
   if (withReviews) await readReviews(found, reviews);
 
@@ -230,6 +232,7 @@ export async function getGitHubOpenPullRequests(
       createdAt: item.pr.created_at,
       isDraft: item.pr.draft === true,
       reviewers: withReviews ? gitHubReviewers(item.pr, reviews.get(item) ?? [], people) : [],
+      ...(withReviews && !reviews.has(item) ? { reviewsUnknown: true } : {}),
       mine: false,
     })
   );

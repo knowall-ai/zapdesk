@@ -806,6 +806,11 @@ export interface OpenPullRequest {
   createdAt: string;
   isDraft: boolean;
   reviewers: PullRequestReviewer[];
+  /**
+   * Its reviews could not be read (or it is past the newest ones read), so
+   * `reviewers` may be missing people and `attention` may be missing.
+   */
+  reviewsUnknown?: boolean;
   /** The signed-in person opened it. */
   mine: boolean;
   /** Set when it needs the signed-in person. */
