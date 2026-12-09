@@ -11,6 +11,9 @@ import Link from 'next/link';
 import { format } from 'date-fns';
 import type { Organization, SLALevel } from '@/types';
 import { useOrganization } from '@/components/providers/OrganizationProvider';
+import { useSourceFilter } from '@/components/providers/SourceProvider';
+import { openPullRequestCounts } from '@/lib/pull-request-filters';
+import type { OpenPullRequestsResponse } from '@/types';
 
 interface ProjectWithSLA extends Organization {
   sla?: SLALevel;
@@ -26,6 +29,19 @@ export default function ProjectsPage() {
   const { selectedOrganization } = useOrganization();
   const [projects, setProjects] = useState<ProjectWithSLA[]>([]);
   const [loading, setLoading] = useState(true);
+  const { sourceFilter, sourceReady } = useSourceFilter();
+  /**
+   * Open pull requests per project (lower-cased name), and the projects whose
+   * pull requests could not be read, for the organisation and sources in `key`.
+   */
+  const [prResult, setPrResult] = useState<{
+    key: string;
+    counts: Map<string, number>;
+    failed: Set<string>;
+  } | null>(null);
+  const prKey = `${selectedOrganization?.accountName ?? ''}|${sourceFilter}`;
+  const prCounts = prResult?.key === prKey ? prResult.counts : null;
+  const prFailed = prResult?.key === prKey ? prResult.failed : new Set<string>();
 
   useEffect(() => {
     if (status === 'unauthenticated') {
@@ -65,6 +81,34 @@ export default function ProjectsPage() {
     fetchProjects();
     // Use session?.hasDevOpsToken instead of session to avoid refetch on tab focus
   }, [session?.hasDevOpsToken, session?.user?.id, selectedOrganization]);
+
+  // Pull requests load on their own: they are slower than the project list,
+  // which should not wait for them.
+  useEffect(() => {
+    if (!session?.hasDevOpsToken || !selectedOrganization || !sourceReady) return;
+    const controller = new AbortController();
+    const key = `${selectedOrganization.accountName}|${sourceFilter}`;
+    const sources = sourceFilter === 'both' ? '' : `?sources=${sourceFilter}`;
+    fetch(`/api/devops/pull-requests${sources}`, {
+      headers: { 'x-devops-org': selectedOrganization.accountName },
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`Pull requests: ${response.status}`);
+        const data = (await response.json()) as OpenPullRequestsResponse;
+        setPrResult({
+          key,
+          counts: openPullRequestCounts(data.pullRequests),
+          failed: new Set(data.failedProjects.map((name) => name.toLowerCase())),
+        });
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        console.error('Failed to fetch pull request counts:', error);
+        setPrResult({ key, counts: new Map(), failed: new Set(['*']) });
+      });
+    return () => controller.abort();
+  }, [session?.hasDevOpsToken, selectedOrganization, sourceFilter, sourceReady]);
 
   if (status === 'loading') {
     return (
@@ -139,6 +183,13 @@ export default function ProjectsPage() {
                 <th
                   className="px-4 py-3 text-center text-xs font-medium uppercase"
                   style={{ color: 'var(--text-muted)' }}
+                  title="Open pull requests in Azure DevOps and GitHub"
+                >
+                  PRs
+                </th>
+                <th
+                  className="px-4 py-3 text-center text-xs font-medium uppercase"
+                  style={{ color: 'var(--text-muted)' }}
                 >
                   Epics
                 </th>
@@ -159,14 +210,14 @@ export default function ProjectsPage() {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-12">
+                  <td colSpan={8} className="px-4 py-12">
                     <LoadingSpinner size="lg" message="Loading projects..." />
                   </td>
                 </tr>
               ) : projects.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={7}
+                    colSpan={8}
                     className="px-4 py-8 text-center"
                     style={{ color: 'var(--text-muted)' }}
                   >
@@ -240,6 +291,9 @@ export default function ProjectsPage() {
                       )}
                     </td>
                     <td className="px-4 py-3 text-center">
+                      <PullRequestCount name={project.name} counts={prCounts} failed={prFailed} />
+                    </td>
+                    <td className="px-4 py-3 text-center">
                       {project.epicCount !== undefined && project.epicCount > 0 ? (
                         <Link
                           href={`/projects/${project.id}/epics`}
@@ -278,5 +332,53 @@ export default function ProjectsPage() {
         </div>
       </div>
     </MainLayout>
+  );
+}
+
+/** A project's open pull requests, linking to them on the Pull requests page. */
+function PullRequestCount({
+  name,
+  counts,
+  failed,
+}: {
+  name: string;
+  counts: Map<string, number> | null;
+  failed: Set<string>;
+}) {
+  if (!counts) {
+    return (
+      <span className="text-sm" style={{ color: 'var(--text-muted)' }} aria-label="Loading">
+        …
+      </span>
+    );
+  }
+  const key = name.toLowerCase();
+  if (failed.has(key) || failed.has('*')) {
+    return (
+      <span
+        className="text-sm"
+        style={{ color: 'var(--warning)' }}
+        title="Could not read this project's pull requests"
+      >
+        ?
+      </span>
+    );
+  }
+  const count = counts.get(key) ?? 0;
+  if (count === 0) {
+    return (
+      <span className="text-sm" style={{ color: 'var(--text-muted)' }}>
+        0
+      </span>
+    );
+  }
+  return (
+    <Link
+      href={`/pull-requests?view=all&project=${encodeURIComponent(name)}`}
+      className="badge-brand inline-flex h-6 min-w-6 items-center justify-center rounded-full px-2 text-sm font-medium transition-colors hover:opacity-80"
+      title={`${count} open pull request${count === 1 ? '' : 's'}`}
+    >
+      {count}
+    </Link>
   );
 }

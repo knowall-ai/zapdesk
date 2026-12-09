@@ -760,6 +760,63 @@ export interface PullRequestActivityResponse {
   failedProjects?: string[];
 }
 
+/**
+ * Where a reviewer stands on a pull request.
+ *
+ * `requested`: asked, nothing said yet. `waiting`: Azure DevOps "waiting for
+ * author". `changes-requested`: GitHub "changes requested" or DevOps
+ * "rejected".
+ */
+export type PullRequestReviewState =
+  | 'requested'
+  | 'approved'
+  | 'approved-with-suggestions'
+  | 'waiting'
+  | 'changes-requested';
+
+export interface PullRequestReviewer {
+  person: User;
+  state: PullRequestReviewState;
+  /** Azure DevOps: the reviewer is required by a branch policy. */
+  required?: boolean;
+  /** A team or group rather than one person. */
+  isGroup?: boolean;
+}
+
+/**
+ * Why an open pull request needs the signed-in person.
+ *
+ * `review`: they were asked to review it and have not answered.
+ * `changes-requested`: theirs, and a reviewer asked for changes.
+ * `approved`: theirs, approved and with no one asking for changes, so it
+ * can be merged.
+ */
+export type PullRequestAttention = 'review' | 'changes-requested' | 'approved';
+
+/** An open pull request, for the Pull requests page and the Projects counts. */
+export interface OpenPullRequest {
+  id: number;
+  title: string;
+  project: string;
+  repository: string;
+  url: string;
+  source: WorkSource;
+  author: User;
+  createdAt: string;
+  isDraft: boolean;
+  reviewers: PullRequestReviewer[];
+  /** The signed-in person opened it. */
+  mine: boolean;
+  /** Set when it needs the signed-in person. */
+  attention?: PullRequestAttention;
+}
+
+export interface OpenPullRequestsResponse {
+  pullRequests: OpenPullRequest[];
+  /** Projects whose pull requests could not be read. */
+  failedProjects: string[];
+}
+
 /** A column definition pulled from DevOps state configuration */
 export interface StandupColumn {
   /** The DevOps state name (e.g. "New", "Active", "Resolved") */

@@ -1,0 +1,46 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { getServerSessionWithToken } from '@/lib/server-session';
+import { validateOrganizationAccess } from '@/lib/devops-auth';
+import { AzureDevOpsService } from '@/lib/devops';
+import { collectOpenPullRequests } from '@/lib/open-pull-requests';
+
+/**
+ * Every open pull request the user can see, from Azure DevOps and from the
+ * GitHub repositories mapped to their projects, with each one's reviewers and
+ * what it needs from the signed-in person. For the Pull requests page and the
+ * Projects page's counts.
+ *
+ * `?sources=devops` or `?sources=github` follows the header toggle; anything
+ * else is both.
+ */
+export async function GET(request: NextRequest) {
+  try {
+    const session = await getServerSessionWithToken();
+    if (!session?.accessToken) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const organization = request.headers.get('x-devops-org');
+    if (!organization) {
+      return NextResponse.json({ error: 'No organization specified' }, { status: 400 });
+    }
+
+    const hasAccess = await validateOrganizationAccess(session.accessToken, organization);
+    if (!hasAccess) {
+      return NextResponse.json({ error: 'Access denied' }, { status: 403 });
+    }
+
+    const devopsService = new AzureDevOpsService(session.accessToken, organization);
+    const response = await collectOpenPullRequests(
+      devopsService,
+      organization,
+      session,
+      { email: session.user?.email, name: session.user?.name },
+      new URL(request.url).searchParams.get('sources')
+    );
+    return NextResponse.json(response);
+  } catch (error) {
+    console.error('Error fetching open pull requests:', error);
+    return NextResponse.json({ error: 'Failed to fetch pull requests' }, { status: 500 });
+  }
+}
