@@ -397,11 +397,17 @@ without reinstalling it:
   then the App, and accepts the request. Until then, that organisation's
   installation keeps the old permission.
 
-ZapDesk keeps each installation's token for up to an hour. With the webhook
-set up, accepting the request usually clears it, so the new permission applies
-at once. A token fetched just before the change can still be kept, though, so
-with or without the webhook the new permission is certain to apply within the
-hour, or straight after a restart.
+ZapDesk keeps each installation's token for up to an hour, in each running copy
+of ZapDesk. With the webhook set up, accepting the request usually clears the
+token in the copy that receives the webhook, so the new permission often
+applies at once. To be sure it applies:
+
+. Check that an owner of each organisation accepted the request on GitHub.
+  Until then GitHub keeps issuing tokens with the old permission, whatever
+  ZapDesk does.
+. Wait an hour for the old tokens to expire, or restart every running copy
+  of ZapDesk.
+. Test a change from the ticket pop-up, such as a comment on a GitHub issue.
 
 ==== One App per organisation
 
