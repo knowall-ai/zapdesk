@@ -183,45 +183,74 @@ describe('updateIssue', () => {
 });
 
 describe('setIssueStatus', () => {
-  it('writes the labels first, then the state', async () => {
-    // A failed state write leaves the issue mislabelled but open, which is
-    // recoverable; a closed issue still labelled "in progress" is not.
-    fetchMock.mockImplementation(async () => answer({ id: 1, number: 12, state: 'open' }));
-
-    await setIssueStatus('acme/portal', 12, 'token', 'In Progress', ['ticket', 'status: open']);
-
-    const [labels, state] = calls();
-    expect(labels.url).toBe('https://api.github.com/repos/acme/portal/issues/12/labels');
-    expect(labels.init.method).toBe('PUT');
-    // The repository's own labels survive; the stale status label does not.
-    expect(JSON.parse(labels.init.body)).toEqual({
-      labels: ['ticket', 'status: in progress'],
+  /** GitHub with these labels on the issue now; every write succeeds. */
+  function gitHubWithLabels(names: string[]) {
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (method === 'GET') return answer(names.map((name) => ({ name })));
+      if (method === 'PATCH') return answer({ id: 1, number: 12, state: 'open' });
+      return answer([]);
     });
+  }
+  const writes = () => calls().filter((call) => (call.init?.method ?? 'GET') !== 'GET');
 
+  it('reads the labels fresh, swaps only the status label, then writes the state', async () => {
+    // GitHub's labels now, not ZapDesk's earlier copy: `needs-design` was
+    // added on GitHub since the ticket was listed.
+    gitHubWithLabels(['ticket', 'needs-design', 'status: open']);
+
+    await setIssueStatus('acme/portal', 12, 'token', 'In Progress');
+
+    expect(calls()[0].url).toBe(
+      'https://api.github.com/repos/acme/portal/issues/12/labels?per_page=100'
+    );
+    const [removed, added, state] = writes();
+    expect(removed.init.method).toBe('DELETE');
+    expect(removed.url).toBe(
+      'https://api.github.com/repos/acme/portal/issues/12/labels/status%3A%20open'
+    );
+    expect(added.init.method).toBe('POST');
+    expect(JSON.parse(added.init.body)).toEqual({ labels: ['status: in progress'] });
+    // The label set is never replaced, so `ticket` and `needs-design` are
+    // never written at all.
+    expect(writes().some((call) => call.init.method === 'PUT')).toBe(false);
     expect(state.init.method).toBe('PATCH');
     expect(JSON.parse(state.init.body)).toEqual({ state: 'open' });
   });
 
   it('closes with a reason, and reopens without one', async () => {
-    fetchMock.mockImplementation(async () => answer({ id: 1, number: 12, state: 'closed' }));
-
-    await setIssueStatus('acme/portal', 12, 'token', 'Closed', ['ticket']);
-    expect(JSON.parse(calls()[1].init.body)).toEqual({
+    gitHubWithLabels(['ticket']);
+    await setIssueStatus('acme/portal', 12, 'token', 'Closed');
+    expect(JSON.parse(writes().at(-1)!.init.body)).toEqual({
       state: 'closed',
       state_reason: 'completed',
     });
 
     fetchMock.mockClear();
-    await setIssueStatus('acme/portal', 12, 'token', 'Open', ['ticket']);
+    await setIssueStatus('acme/portal', 12, 'token', 'Open');
     // GitHub rejects state_reason on an issue being opened.
-    expect(JSON.parse(calls()[1].init.body)).toEqual({ state: 'open' });
+    expect(JSON.parse(writes().at(-1)!.init.body)).toEqual({ state: 'open' });
   });
 
-  it('does not write the state when the labels were refused', async () => {
-    fetchMock.mockResolvedValueOnce(answer({}, 403));
+  it('carries on when a label to remove is already gone', async () => {
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (method === 'GET') return answer([{ name: 'blocked' }]);
+      if (method === 'DELETE') return answer({ message: 'Label does not exist' }, 404);
+      return answer({ id: 1, number: 12, state: 'open' });
+    });
 
-    await expect(setIssueStatus('acme/portal', 12, 'token', 'Pending', [])).rejects.toThrow();
-    expect(calls()).toHaveLength(1);
+    await expect(setIssueStatus('acme/portal', 12, 'token', 'New')).resolves.toBeTruthy();
+    expect(writes().map((call) => call.init.method)).toEqual(['DELETE', 'PATCH']);
+  });
+
+  it('does not write the state when a label change was refused', async () => {
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      (init?.method ?? 'GET') === 'GET' ? answer([]) : answer({}, 403)
+    );
+
+    await expect(setIssueStatus('acme/portal', 12, 'token', 'Pending')).rejects.toThrow();
+    expect(writes().map((call) => call.init.method)).toEqual(['POST']);
   });
 });
 
@@ -312,8 +341,13 @@ describe('failure messages', () => {
     expect(
       (await failureOf(() => updateIssue('acme/portal', 12, 'token', { title: 'x' }))).message
     ).toMatch(/cannot write/);
+
+    // The status change reads the labels first; it is the write that is refused.
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      (init?.method ?? 'GET') === 'GET' ? answer([]) : refused(403)
+    );
     expect(
-      (await failureOf(() => setIssueStatus('acme/portal', 12, 'token', 'Pending', []))).message
+      (await failureOf(() => setIssueStatus('acme/portal', 12, 'token', 'Pending'))).message
     ).toMatch(/cannot write/);
   });
 });
