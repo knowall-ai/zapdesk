@@ -14,7 +14,7 @@ vi.mock('@/lib/server-session', () => ({
 vi.mock('@/lib/devops-auth', () => ({ validateOrganizationAccess: async () => true }));
 
 let itemFields: Record<string, unknown> = {};
-let rulesReadable = true;
+let rulesReadable: boolean | 'throws' | 'html' = true;
 let dryRun: { status: number; body: unknown } = { status: 200, body: {} };
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -48,6 +48,8 @@ const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => 
     return json({ value: [{ name: 'Bug', referenceName: 'Contoso.Bug' }] });
   }
   if (url.includes('/rules?')) {
+    if (rulesReadable === 'throws') throw new DOMException('timed out', 'TimeoutError');
+    if (rulesReadable === 'html') return new Response('<html>Sign in</html>', { status: 200 });
     return rulesReadable ? json({ value: [] }) : new Response('Forbidden', { status: 403 });
   }
   if (url.includes('/_apis/wit/fields/Microsoft.VSTS.Common.Severity')) {
@@ -100,6 +102,20 @@ describe('state requirements from a dry run (#776)', () => {
       ['Custom.FoundBy', 'Found By', undefined, true],
     ]);
   });
+
+  it.each(['throws', 'html'] as const)(
+    'keeps the dry run answer when the rules lookup %s',
+    async (failure) => {
+      rulesReadable = failure;
+      dryRun = { status: 400, body: severityAndFoundBy };
+      const { fields, unavailable } = await lookup();
+      expect(unavailable).toBeUndefined();
+      expect(fields.map((f) => f.referenceName)).toEqual([
+        'Microsoft.VSTS.Common.Severity',
+        'Custom.FoundBy',
+      ]);
+    }
+  );
 
   it('dry-runs only: validateOnly, with just the target state', async () => {
     dryRun = { status: 400, body: severityAndFoundBy };

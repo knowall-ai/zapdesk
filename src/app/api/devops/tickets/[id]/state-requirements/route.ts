@@ -106,7 +106,9 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     // they do not cover a field required on the type itself. DevOps itself
     // answers both by dry-running the move (#776).
     const [rules, dryRun] = await Promise.all([
-      readTransitionRules(org, proj, typeName, authHeaders),
+      // A rules lookup that throws (a timeout, an HTML sign-in page) must not
+      // take the dry run's answer down with it
+      readTransitionRules(org, proj, typeName, authHeaders).catch(() => null),
       dryRunMove(org, proj, ticketId, to, authHeaders),
     ]);
 
