@@ -20,6 +20,9 @@
 |**"Failed to fetch tickets" error**
 |Azure DevOps API may be down. Check https://status.dev.azure.com/. Verify AZURE_DEVOPS_ORG is set correctly. Check user has valid Azure DevOps license.
 
+|**A status change asks for fields first, e.g. Severity or Found By when closing a Bug**
+|The project requires those fields for that state, and the work item has none: often a Bug created outside ZapDesk, or before the field became required. Before moving it, ZapDesk asks Azure DevOps to check the move without saving it, and asks you for every field it would refuse as empty. Fill them in and confirm: they are saved with the new status. If you see "TF401320: Rule Error" instead, DevOps could not be asked in time; try again.
+
 |**Comments not saving**
 |User may not have write permission in Azure DevOps. Check the work item is not locked. Verify session hasn't expired.
 
