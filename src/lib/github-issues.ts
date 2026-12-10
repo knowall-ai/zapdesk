@@ -243,7 +243,8 @@ export function projectReposForOrg(
     const keyOrg = slash === -1 ? null : key.slice(0, slash).trim().toLowerCase();
     const project = slash === -1 ? key : key.slice(slash + 1).trim();
     if (keyOrg === null ? !isDefault : keyOrg !== wanted) continue;
-    const merged = scoped[project] ?? [];
+    // Own keys only: a project named "constructor" must not read Object's
+    const merged = Object.hasOwn(scoped, project) ? scoped[project] : [];
     for (const repo of repos) if (!merged.includes(repo)) merged.push(repo);
     scoped[project] = merged;
   }

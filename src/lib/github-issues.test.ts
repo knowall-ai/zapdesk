@@ -127,7 +127,18 @@ describe('projectReposForOrg', () => {
   });
 
   it('applies plain names nowhere when there is no default organisation', () => {
-    expect(projectReposForOrg(mapping, 'contoso', undefined)).toEqual({ Support: ['acme/*'] });
+    // '' rather than undefined, which would fall back to AZURE_DEVOPS_ORG
+    expect(projectReposForOrg(mapping, 'contoso', '')).toEqual({ Support: ['acme/*'] });
+  });
+
+  it('keeps a project named like an Object member', () => {
+    expect(
+      projectReposForOrg(
+        { constructor: ['acme/portal'], toString: ['acme/api'] },
+        'contoso',
+        'contoso'
+      )
+    ).toEqual({ constructor: ['acme/portal'], toString: ['acme/api'] });
   });
 
   it('merges a plain and a named entry for the same project', () => {
