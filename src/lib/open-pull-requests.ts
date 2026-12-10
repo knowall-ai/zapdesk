@@ -134,8 +134,24 @@ export async function countOpenPullRequests(
   );
   // A Map, not an object: a project called "constructor" must count from 0.
   const counts = new Map<string, number>();
-  for (const pr of pullRequests) counts.set(pr.project, (counts.get(pr.project) ?? 0) + 1);
-  return { counts: Object.fromEntries(counts), failedProjects, truncatedProjects };
+  const repoCounts = new Map<string, number>();
+  for (const pr of pullRequests) {
+    counts.set(pr.project, (counts.get(pr.project) ?? 0) + 1);
+    if (pr.source !== 'github') continue;
+    const key = repoCountKey(pr.project, pr.repository);
+    repoCounts.set(key, (repoCounts.get(key) ?? 0) + 1);
+  }
+  return {
+    counts: Object.fromEntries(counts),
+    repoCounts: Object.fromEntries(repoCounts),
+    failedProjects,
+    truncatedProjects,
+  };
+}
+
+/** How a GitHub repository's count is keyed: `project/owner/repo`, lower-cased. */
+export function repoCountKey(project: string, repo: string): string {
+  return `${project}/${repo}`.toLowerCase();
 }
 
 async function collect(

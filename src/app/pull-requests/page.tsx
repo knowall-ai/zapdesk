@@ -4,9 +4,9 @@ import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useSession } from 'next-auth/react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { formatDistanceToNow } from 'date-fns';
-import { CheckCircle2, Circle, Clock, ExternalLink, Github, Search, XCircle } from 'lucide-react';
+import { CheckCircle2, Circle, Clock, ExternalLink, Search, XCircle } from 'lucide-react';
 import { MainLayout } from '@/components/layout';
-import { Avatar, AzureDevOpsIcon, LoadingSpinner } from '@/components/common';
+import { Avatar, LoadingSpinner, SourceMark } from '@/components/common';
 import FailedProjectsNotice from '@/components/common/FailedProjectsNotice';
 import { useOrganization } from '@/components/providers/OrganizationProvider';
 import { useSourceFilter } from '@/components/providers/SourceProvider';
@@ -18,7 +18,6 @@ import {
   type PullRequestView,
 } from '@/lib/pull-request-filters';
 import type {
-  OpenPullRequest,
   OpenPullRequestsResponse,
   PullRequestAttention,
   PullRequestReviewer,
@@ -56,18 +55,6 @@ const REVIEW_STATE: Record<
     color: 'var(--priority-urgent)',
   },
 };
-
-function SourceMark({ source }: { source: OpenPullRequest['source'] }) {
-  return source === 'github' ? (
-    <span title="GitHub" aria-label="GitHub" className="inline-flex">
-      <Github size={16} style={{ color: 'var(--text-secondary)' }} />
-    </span>
-  ) : (
-    <span title="Azure DevOps" aria-label="Azure DevOps" className="inline-flex">
-      <AzureDevOpsIcon size={16} />
-    </span>
-  );
-}
 
 function Reviewers({
   reviewers,

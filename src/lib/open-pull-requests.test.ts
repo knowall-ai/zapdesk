@@ -195,6 +195,8 @@ describe('collecting', () => {
   it('counts per project without reading reviews or people', async () => {
     const result = await countOpenPullRequests(devops, 'contoso', {}, null);
     expect(result.counts).toEqual({ Contoso: 2 });
+    // Only GitHub's are counted per repository: they have rows of their own.
+    expect(result.repoCounts).toEqual({ 'contoso/contoso/portal': 1 });
     expect(github.open.mock.calls[0][3]).toEqual({ withReviews: false });
     expect(github.people).not.toHaveBeenCalled();
   });

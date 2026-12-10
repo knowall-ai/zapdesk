@@ -659,6 +659,15 @@ the page says *Needs my attention* may be missing some. A GitHub account that
 is not linked never counts as you, even with your name. A project with more open than one read returns
 (500 in Azure DevOps, 300 per GitHub repository) is counted as `N+`.
 
+The *Projects* page marks each Azure DevOps project with the Azure DevOps logo
+and lists the GitHub repositories mapped to it underneath, each with the GitHub
+logo, its own count of open pull requests and a link to it on GitHub. An
+`owner/*` mapping shows as one *All owner repositories* row, counting the
+pull requests in that organisation's repositories that have no row of their
+own. A repository mapped to more than one project shows under the first, as
+its pull requests do. With the header toggle on Azure DevOps only, the
+GitHub rows are hidden.
+
 Not covered yet: the project page and the sidebar counts. The *Your active
 tickets* view matches on email address, which GitHub does not expose, so it
 lists a person's GitHub issues only when their account is linked: saved on
