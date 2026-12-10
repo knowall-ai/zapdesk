@@ -47,8 +47,54 @@ const checkbox = (name: string) =>
 
 async function openRepositories() {
   render(<GitHubSettings org="acme" />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Choose repositories' }));
+  // Two repositories are already shown on projects, so the button changes them
+  fireEvent.click(await screen.findByRole('button', { name: 'Change repositories' }));
 }
+
+describe('GitHubSettings organisation row (#760)', () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    sessionStorage.clear();
+  });
+
+  const withRepos = (repos: ReturnType<typeof repo>[]) => ({
+    ...settings,
+    installations: [{ ...settings.installations[0], repos }],
+  });
+
+  it('offers to choose repositories when none are shown yet', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json(withRepos([repo('contoso/api'), repo('contoso/web')])))
+    );
+    render(<GitHubSettings org="acme" />);
+    expect(await screen.findByRole('button', { name: 'Choose repositories' })).toBeTruthy();
+    expect(screen.getByText('Connected, no repositories chosen')).toBeTruthy();
+  });
+
+  it('offers to change repositories once some are shown, with how many', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json(settings))
+    );
+    render(<GitHubSettings org="acme" />);
+    expect(await screen.findByRole('button', { name: 'Change repositories' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Choose repositories' })).toBeNull();
+    expect(screen.getByText('Connected, 2 repositories shown')).toBeTruthy();
+  });
+
+  it('hides the button while that organisation’s list is open, and shows it again on close', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json(settings))
+    );
+    await openRepositories();
+    expect(screen.queryByRole('button', { name: 'Change repositories' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.getByRole('button', { name: 'Change repositories' })).toBeTruthy();
+  });
+});
 
 describe('GitHubSettings repository list', () => {
   beforeEach(() => {
