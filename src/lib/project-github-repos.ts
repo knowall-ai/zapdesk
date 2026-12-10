@@ -56,12 +56,20 @@ export async function getProjectGitHubRepos(
   accessToken: string,
   timeoutMs = PROJECT_REPOS_TIMEOUT_MS
 ): Promise<ProjectGitHubReposResponse> {
+  return withDeadline(find(devopsService, organization, accessToken), timeoutMs);
+}
+
+/**
+ * `work`, or `ProjectReposTimeoutError` once `timeoutMs` has passed. A read
+ * that takes no signal cannot be cancelled, so it is abandoned instead.
+ */
+export async function withDeadline<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new ProjectReposTimeoutError()), timeoutMs);
   });
   try {
-    return await Promise.race([find(devopsService, organization, accessToken), deadline]);
+    return await Promise.race([work, deadline]);
   } finally {
     clearTimeout(timer);
   }

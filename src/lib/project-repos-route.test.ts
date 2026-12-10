@@ -8,9 +8,9 @@ vi.mock('@/lib/server-session', () => ({
 }));
 vi.mock('@/lib/devops-auth', () => ({ validateOrganizationAccess: mocks.access }));
 vi.mock('@/lib/devops', () => ({ AzureDevOpsService: class {} }));
-vi.mock('@/lib/project-github-repos', () => ({
+vi.mock('@/lib/project-github-repos', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/project-github-repos')>()),
   getProjectGitHubRepos: mocks.repos,
-  ProjectReposTimeoutError: class extends Error {},
 }));
 
 import { GET } from '@/app/api/github/project-repos/route';
@@ -50,6 +50,18 @@ describe('GET /api/github/project-repos', () => {
     mocks.repos.mockRejectedValue(new ProjectReposTimeoutError());
 
     expect((await get()).status).toBe(504);
+  });
+
+  it('answers 504 when the access check stalls', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    mocks.access.mockReturnValue(new Promise(() => {}));
+
+    const response = get();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect((await response).status).toBe(504);
+    expect(mocks.repos).not.toHaveBeenCalled();
+    vi.useRealTimers();
   });
 
   it('needs an organisation', async () => {

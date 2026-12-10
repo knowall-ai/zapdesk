@@ -2,7 +2,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerSessionWithToken } from '@/lib/server-session';
 import { validateOrganizationAccess } from '@/lib/devops-auth';
 import { AzureDevOpsService } from '@/lib/devops';
-import { getProjectGitHubRepos, ProjectReposTimeoutError } from '@/lib/project-github-repos';
+import {
+  getProjectGitHubRepos,
+  PROJECT_REPOS_TIMEOUT_MS,
+  ProjectReposTimeoutError,
+  withDeadline,
+} from '@/lib/project-github-repos';
 
 /** The answer depends on who is signed in: no browser or proxy may keep a copy. */
 const NO_STORE = { 'Cache-Control': 'no-store' };
@@ -27,12 +32,19 @@ export async function GET(request: NextRequest) {
     const unknown = [...new URL(request.url).searchParams.keys()][0];
     if (unknown !== undefined) return reply({ error: `Unknown parameter: ${unknown}` }, 400);
 
-    if (!(await validateOrganizationAccess(session.accessToken, organization))) {
-      return reply({ error: 'Access denied' }, 403);
-    }
-
-    const devopsService = new AzureDevOpsService(session.accessToken, organization);
-    return reply(await getProjectGitHubRepos(devopsService, organization, session.accessToken));
+    const accessToken = session.accessToken;
+    // One deadline for the access check and the lookup together, so neither
+    // can hold the request open.
+    const found = await withDeadline(
+      (async () => {
+        if (!(await validateOrganizationAccess(accessToken, organization))) return null;
+        const devopsService = new AzureDevOpsService(accessToken, organization);
+        return getProjectGitHubRepos(devopsService, organization, accessToken);
+      })(),
+      PROJECT_REPOS_TIMEOUT_MS
+    );
+    if (!found) return reply({ error: 'Access denied' }, 403);
+    return reply(found);
   } catch (error) {
     if (error instanceof ProjectReposTimeoutError) {
       console.error('Timed out fetching project GitHub repositories');
