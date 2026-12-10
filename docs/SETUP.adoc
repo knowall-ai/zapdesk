@@ -465,12 +465,12 @@ Create a GitHub token the server uses for issues, and set it as
   also comment on, edit and change the status of them from ZapDesk (see
   above: anyone who can see a mapped project can then do so). *Pull
   requests*: read-only; they feed the Kanban board's 24h summary.
-* Use the token only when ZapDesk serves one Azure DevOps organisation. The
-  mapping below matches projects by name in every organisation, so with
-  several organisations someone who sees a project of the same name in
-  another one could read the issues, even with a read-only token, and change
-  them with write access. Use the GitHub App there instead: it is connected
-  per project.
+* The token suits a ZapDesk that serves one Azure DevOps organisation. The
+  mapping below applies a plain project name only to the default organisation
+  (`AZURE_DEVOPS_ORG`), and an `organisation/Project` name only to that
+  organisation, so a project of the same name elsewhere never gets the
+  repositories. With several organisations the GitHub App is still simpler:
+  it is connected per project.
 
 The token stays on the server. It is shared by every ZapDesk user, so it has
 one rate limit (5,000 requests an hour); ZapDesk reuses each repository's
@@ -490,6 +490,10 @@ the GitHub repositories that belong to it:
 ----
 
 * Project names match without regard to case.
+* A plain project name applies only to the default organisation,
+  `AZURE_DEVOPS_ORG`. For a project in another organisation, write it as
+  `organisation/Project`, for example `"contoso/Project Three"`. A project of
+  the same name in any other organisation gets nothing from the mapping.
 * A repository is written as `owner/repo`. Anything else is ignored, with a
   warning in the server log.
 * `owner/*` stands for every repository of that GitHub organization that the

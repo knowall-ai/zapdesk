@@ -167,6 +167,9 @@ export class GitHubApiError extends Error {
  *
  * The value is JSON: `{"Project name": ["owner/repo", "owner/other"]}`. An
  * entry of `owner/*` stands for every repository of that GitHub organization.
+ * A key of `org/Project` binds the entry to that Azure DevOps organisation; a
+ * plain project name means the default organisation (see
+ * {@link projectReposForOrg}).
  * A single entry may be given as a plain string. Anything unusable is
  * dropped with a warning rather than failing every request: one mistyped
  * repository should not take the valid ones down with it.
@@ -201,9 +204,50 @@ export function parseProjectRepos(raw: string | undefined): Record<string, strin
         );
       }
     }
-    if (project.trim() && valid.length > 0) mapping[project.trim()] = valid;
+    const key = project.trim();
+    const parts = key.split('/');
+    // Azure DevOps project names cannot contain "/", so a key has at most one:
+    // the one between the organisation and the project
+    if (parts.length > 2 || parts.some((part) => !part.trim())) {
+      console.warn(
+        `[GitHub] GITHUB_PROJECT_REPOS: ignoring project ${JSON.stringify(project)}; expected "Project" or "organisation/Project".`
+      );
+      continue;
+    }
+    if (key && valid.length > 0) mapping[key] = valid;
   }
   return mapping;
+}
+
+/**
+ * The part of the `GITHUB_PROJECT_REPOS` mapping that applies to one Azure
+ * DevOps organisation, keyed by project name (#771).
+ *
+ * The mapping is read with the server token, so it must not follow a project
+ * name into another organisation: someone who can see a project of the same
+ * name there would get the mapped repositories. A key of `org/Project` applies
+ * only to that organisation; a plain `Project` only to the default one
+ * (`AZURE_DEVOPS_ORG`). Organisation names match without regard to case, as
+ * Azure DevOps treats them.
+ */
+export function projectReposForOrg(
+  mapping: Record<string, string[]>,
+  org: string,
+  defaultOrg: string | undefined = process.env.AZURE_DEVOPS_ORG
+): Record<string, string[]> {
+  const wanted = org.trim().toLowerCase();
+  const isDefault = !!wanted && wanted === (defaultOrg || '').trim().toLowerCase();
+  const scoped: Record<string, string[]> = {};
+  for (const [key, repos] of Object.entries(mapping)) {
+    const slash = key.indexOf('/');
+    const keyOrg = slash === -1 ? null : key.slice(0, slash).trim().toLowerCase();
+    const project = slash === -1 ? key : key.slice(slash + 1).trim();
+    if (keyOrg === null ? !isDefault : keyOrg !== wanted) continue;
+    const merged = scoped[project] ?? [];
+    for (const repo of repos) if (!merged.includes(repo)) merged.push(repo);
+    scoped[project] = merged;
+  }
+  return scoped;
 }
 
 /**
