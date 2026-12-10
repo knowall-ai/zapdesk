@@ -17,11 +17,7 @@ import {
   parsePullRequestView,
   type PullRequestView,
 } from '@/lib/pull-request-filters';
-import type {
-  OpenPullRequestsResponse,
-  PullRequestAttention,
-  PullRequestReviewer,
-} from '@/types';
+import type { OpenPullRequestsResponse, PullRequestAttention, PullRequestReviewer } from '@/types';
 
 const VIEW_LABELS: Record<PullRequestView, string> = {
   attention: 'Needs my attention',
