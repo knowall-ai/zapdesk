@@ -28,6 +28,8 @@ import type {
   ClassificationNode,
   PullRequestActivity,
   PullRequestActivityKind,
+  OpenPullRequest,
+  PullRequestReviewer,
 } from '@/types';
 import { parseSLAFromDescription, calculateTicketSLA, DEFAULT_SLA_LEVEL } from './sla';
 import { debugLog } from './debug';
@@ -3719,6 +3721,78 @@ export class AzureDevOpsService {
     return { pullRequests, failedProjects };
   }
 
+  /**
+   * Every open (active) pull request in every project, with its reviewers,
+   * for the Pull requests page. A project that can't be read is reported
+   * rather than failing the lot. `mine` and `attention` are left for the
+   * caller, which knows who is signed in. `truncatedProjects` names projects
+   * with more open than one request returns (500), so only some are listed.
+   */
+  async getOpenPullRequests(projects?: { name: string }[]): Promise<{
+    pullRequests: OpenPullRequest[];
+    failedProjects: string[];
+    truncatedProjects: string[];
+  }> {
+    const list = projects ?? (await this.getProjects());
+    const results = await Promise.allSettled(
+      list.map((project) => this.listPullRequests(project.name, { status: 'active' }))
+    );
+
+    const pullRequests: OpenPullRequest[] = [];
+    const failedProjects: string[] = [];
+    const truncatedProjects: string[] = [];
+    results.forEach((result, i) => {
+      const projectName = list[i].name;
+      if (result.status === 'rejected') {
+        console.error(`Failed to fetch open pull requests for ${projectName}:`, result.reason);
+        failedProjects.push(projectName);
+        return;
+      }
+      if (result.value.length >= PULL_REQUEST_PAGE_SIZE) truncatedProjects.push(projectName);
+      for (const pr of result.value) {
+        pullRequests.push(this.toOpenPullRequest(pr, projectName));
+      }
+    });
+    return { pullRequests, failedProjects, truncatedProjects };
+  }
+
+  private toOpenPullRequest(pr: RawPullRequest, projectName: string): OpenPullRequest {
+    const project = pr.repository.project?.name ?? projectName;
+    return {
+      id: pr.pullRequestId,
+      title: pr.title,
+      project,
+      repository: pr.repository.name,
+      url: `${this.baseUrl}/${encodeURIComponent(project)}/_git/${encodeURIComponent(pr.repository.name)}/pullrequest/${pr.pullRequestId}`,
+      source: 'devops',
+      author: {
+        id: pr.createdBy.id,
+        displayName: pr.createdBy.displayName,
+        email: pr.createdBy.uniqueName ?? '',
+        avatarUrl: pr.createdBy.imageUrl,
+      },
+      createdAt: pr.creationDate,
+      isDraft: pr.isDraft === true,
+      reviewers: (pr.reviewers ?? [])
+        // Someone who declined to review is no longer a reviewer.
+        .filter((reviewer) => !reviewer.hasDeclined)
+        .map(
+          (reviewer): PullRequestReviewer => ({
+            person: {
+              id: reviewer.id,
+              displayName: reviewer.displayName,
+              email: reviewer.isContainer ? '' : (reviewer.uniqueName ?? ''),
+              avatarUrl: reviewer.imageUrl,
+            },
+            state: devOpsReviewState(reviewer.vote),
+            ...(reviewer.isRequired ? { required: true } : {}),
+            ...(reviewer.isContainer ? { isGroup: true } : {}),
+          })
+        ),
+      mine: false,
+    };
+  }
+
   private async getProjectPullRequestActivity(
     projectName: string,
     since: Date
@@ -3808,12 +3882,17 @@ export class AzureDevOpsService {
       `${this.baseUrl}/${encodeURIComponent(projectName)}/_apis/git/pullrequests`
     );
     url.searchParams.set('api-version', '7.1');
-    url.searchParams.set('$top', '500');
+    url.searchParams.set('$top', String(PULL_REQUEST_PAGE_SIZE));
     for (const [key, value] of Object.entries(criteria)) {
       url.searchParams.set(`searchCriteria.${key}`, value);
     }
 
-    const response = await fetch(url.toString(), { headers: this.headers });
+    // One deadline for the request and the body: a stalled project must not
+    // hold back every other project's pull requests.
+    const response = await fetch(url.toString(), {
+      headers: this.headers,
+      signal: AbortSignal.timeout(PULL_REQUEST_LIST_TIMEOUT_MS),
+    });
     if (!response.ok) {
       throw new Error(`Failed to list pull requests: ${response.status} ${response.statusText}`);
     }
@@ -3924,14 +4003,43 @@ export class AzureDevOpsService {
 const MAX_PULL_REQUESTS_TO_CHECK = 100;
 const PULL_REQUEST_BATCH_SIZE = 10;
 
+/** How many pull requests one list request returns at most. */
+const PULL_REQUEST_PAGE_SIZE = 500;
+/** How long one project's pull request list may take, body included. */
+const PULL_REQUEST_LIST_TIMEOUT_MS = 30_000;
+
 interface RawPullRequest {
   pullRequestId: number;
   title: string;
   status: string;
   creationDate: string;
   closedDate?: string;
+  isDraft?: boolean;
   createdBy: { id: string; displayName: string; uniqueName?: string; imageUrl?: string };
   repository: { id: string; name: string; project?: { name: string } };
+  reviewers?: RawReviewer[];
+}
+
+interface RawReviewer {
+  id: string;
+  displayName: string;
+  uniqueName?: string;
+  imageUrl?: string;
+  /** 10 approved, 5 approved with suggestions, 0 none, -5 waiting for author, -10 rejected. */
+  vote: number;
+  isRequired?: boolean;
+  /** A team or group. */
+  isContainer?: boolean;
+  hasDeclined?: boolean;
+}
+
+/** An Azure DevOps reviewer vote as a review state. */
+export function devOpsReviewState(vote: number): PullRequestReviewer['state'] {
+  if (vote >= 10) return 'approved';
+  if (vote >= 5) return 'approved-with-suggestions';
+  if (vote <= -10) return 'changes-requested';
+  if (vote <= -5) return 'waiting';
+  return 'requested';
 }
 
 /** Run `fn` over `items`, at most `size` at a time. */

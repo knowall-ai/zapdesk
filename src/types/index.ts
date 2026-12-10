@@ -760,6 +760,82 @@ export interface PullRequestActivityResponse {
   failedProjects?: string[];
 }
 
+/**
+ * Where a reviewer stands on a pull request.
+ *
+ * `requested`: asked, nothing said yet. `waiting`: Azure DevOps "waiting for
+ * author". `changes-requested`: GitHub "changes requested" or DevOps
+ * "rejected".
+ */
+export type PullRequestReviewState =
+  | 'requested'
+  | 'approved'
+  | 'approved-with-suggestions'
+  | 'waiting'
+  | 'changes-requested';
+
+export interface PullRequestReviewer {
+  person: User;
+  state: PullRequestReviewState;
+  /** Azure DevOps: the reviewer is required by a branch policy. */
+  required?: boolean;
+  /** A team or group rather than one person. */
+  isGroup?: boolean;
+}
+
+/**
+ * Why an open pull request needs the signed-in person.
+ *
+ * `review`: they were asked to review it and have not answered.
+ * `changes-requested`: theirs, and a reviewer asked for changes.
+ * `approved`: theirs, approved, with no one asking for changes and no
+ * required reviewer outstanding. Branch rules and policies are not read, so
+ * GitHub or Azure DevOps may still block the merge.
+ */
+export type PullRequestAttention = 'review' | 'changes-requested' | 'approved';
+
+/** An open pull request, for the Pull requests page and the Projects counts. */
+export interface OpenPullRequest {
+  id: number;
+  title: string;
+  project: string;
+  repository: string;
+  url: string;
+  source: WorkSource;
+  author: User;
+  createdAt: string;
+  isDraft: boolean;
+  reviewers: PullRequestReviewer[];
+  /**
+   * Its reviews could not be read (or it is past the newest ones read), so
+   * `reviewers` may be missing people and `attention` may be missing.
+   */
+  reviewsUnknown?: boolean;
+  /** The signed-in person opened it. */
+  mine: boolean;
+  /** Set when it needs the signed-in person. */
+  attention?: PullRequestAttention;
+}
+
+export interface OpenPullRequestsResponse {
+  pullRequests: OpenPullRequest[];
+  /**
+   * What could not be read: project names, or a GitHub connection
+   * (`owner/*`) whose repositories are unknown.
+   */
+  failedProjects: string[];
+  /** Projects with more open pull requests than were read. */
+  truncatedProjects: string[];
+}
+
+/** Open pull requests per project, for the Projects page. */
+export interface OpenPullRequestCountsResponse {
+  /** Project name to its count of open pull requests. */
+  counts: Record<string, number>;
+  failedProjects: string[];
+  truncatedProjects: string[];
+}
+
 /** A column definition pulled from DevOps state configuration */
 export interface StandupColumn {
   /** The DevOps state name (e.g. "New", "Active", "Resolved") */
