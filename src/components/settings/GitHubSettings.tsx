@@ -77,7 +77,7 @@ interface Settings {
 /** Outcomes of the GitHub install round trip, passed back as ?github=. */
 const RESULT_MESSAGES: Record<string, { text: string; ok: boolean }> = {
   connected: {
-    text: 'The app is installed. Click Choose repositories next to the organisation, tick the ones to show, then save.',
+    text: 'The app is installed. Click Choose repositories (or Change repositories) next to the organisation, tick the ones to show, then save.',
     ok: true,
   },
   'signed-in': {
@@ -494,13 +494,19 @@ export default function GitHubSettings({ org }: { org: string }) {
                   <tbody>
                     {rows.map((row) => {
                       const installation = installations.find((i) => i.id === row.installationId);
+                      // Repositories already shown on a project: once there are
+                      // some, the button changes them rather than choosing them
+                      const shown = (installation?.repos ?? []).filter((r) => r.projectId).length;
+                      const isOpen = !!row.installationId && row.installationId === selectedId;
                       const status = !row.installationId
                         ? 'Not installed'
                         : installation?.pending
                           ? 'Installed, not saved yet'
                           : installation?.error
                             ? 'Needs attention'
-                            : 'Connected';
+                            : shown > 0
+                              ? `Connected, ${shown} ${shown === 1 ? 'repository' : 'repositories'} shown`
+                              : 'Connected, no repositories chosen';
                       return (
                         <tr
                           key={row.key}
@@ -525,13 +531,13 @@ export default function GitHubSettings({ org }: { org: string }) {
                           <td className="py-2 text-right">
                             {row.installationId ? (
                               <div className="flex flex-wrap justify-end gap-2">
-                                {!installation?.error && (
+                                {!installation?.error && !isOpen && (
                                   <button
                                     onClick={() => setSelectedId(row.installationId)}
                                     disabled={unsure}
                                     className="btn-secondary text-sm disabled:opacity-50"
                                   >
-                                    Choose repositories
+                                    {shown > 0 ? 'Change repositories' : 'Choose repositories'}
                                   </button>
                                 )}
                                 {installation && !installation.pending && (
@@ -620,7 +626,8 @@ export default function GitHubSettings({ org }: { org: string }) {
               />
             ) : (
               <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                Click <strong>Choose repositories</strong> next to an organisation above.
+                Click <strong>Choose repositories</strong> (or <strong>Change repositories</strong>)
+                next to an organisation above.
               </p>
             )}
           </Step>
