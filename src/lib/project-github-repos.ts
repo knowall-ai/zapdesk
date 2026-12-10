@@ -35,8 +35,39 @@ export function projectRepos(
   });
 }
 
-/** The repositories of every project the user can see, or none when GitHub is not set up. */
+/** How long finding the repositories may take before the request gives up. */
+export const PROJECT_REPOS_TIMEOUT_MS = 30_000;
+
+/** Thrown when the repositories could not be found in time. */
+export class ProjectReposTimeoutError extends Error {
+  constructor() {
+    super('Timed out finding the GitHub repositories');
+  }
+}
+
+/**
+ * The repositories of every project the user can see, or none when GitHub is
+ * not set up. Gives up with `ProjectReposTimeoutError` after `timeoutMs`, so
+ * a stalled Azure DevOps or GitHub read cannot hold the request open.
+ */
 export async function getProjectGitHubRepos(
+  devopsService: AzureDevOpsService,
+  organization: string,
+  accessToken: string,
+  timeoutMs = PROJECT_REPOS_TIMEOUT_MS
+): Promise<ProjectGitHubReposResponse> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new ProjectReposTimeoutError()), timeoutMs);
+  });
+  try {
+    return await Promise.race([find(devopsService, organization, accessToken), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function find(
   devopsService: AzureDevOpsService,
   organization: string,
   accessToken: string

@@ -122,7 +122,7 @@ describe('Projects page GitHub repositories', () => {
     const portalRow = portal.closest('tr') as HTMLElement;
     expect(within(portalRow).getByTitle('GitHub')).toBeTruthy();
     expect(within(portalRow).getByRole('link', { name: '2' }).getAttribute('href')).toBe(
-      '/pull-requests?view=all&project=Contoso&q=contoso-labs%2Fportal'
+      '/pull-requests?view=all&project=Contoso&repo=contoso-labs%2Fportal'
     );
     // The repository rows follow their project's row.
     expect(row('Contoso').nextElementSibling).toBe(portalRow);
@@ -130,7 +130,14 @@ describe('Projects page GitHub repositories', () => {
 
     // owner/* counts the repositories not named on their own row.
     const all = screen.getByRole('link', { name: 'All contoso-labs repositories' }).closest('tr');
-    expect(within(all as HTMLElement).getByRole('link', { name: '1' })).toBeTruthy();
+    // ...and links to just those, leaving out the repositories with rows.
+    expect(
+      within(all as HTMLElement)
+        .getByRole('link', { name: '1' })
+        .getAttribute('href')
+    ).toBe(
+      '/pull-requests?view=all&project=Contoso&repo=contoso-labs%2F*&except=contoso-labs%2Fportal'
+    );
     expect(screen.getByText(/with 2 GitHub repositories/)).toBeTruthy();
   });
 
@@ -143,5 +150,25 @@ describe('Projects page GitHub repositories', () => {
 
     const notice = await screen.findByRole('status');
     expect(notice.textContent).toContain('could not load repositories from contoso-labs');
+  });
+});
+
+describe('Projects page when the GitHub repositories cannot load', () => {
+  it('says so instead of quietly showing no repository rows', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.startsWith('/api/github/project-repos')) return new Response('{}', { status: 500 });
+        const body = url.startsWith('/api/devops/projects')
+          ? { projects: [project('Contoso')] }
+          : { counts: {}, repoCounts: {}, failedProjects: [], truncatedProjects: [] };
+        return new Response(JSON.stringify(body), { status: 200 });
+      })
+    );
+    render(<ProjectsPage />);
+
+    const notice = await screen.findByRole('status');
+    expect(notice.textContent).toContain('Could not load the GitHub repositories');
   });
 });

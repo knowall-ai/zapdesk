@@ -22,6 +22,9 @@ import type {
 /** How long the pull request counts may take before they show as unreadable. */
 const PR_COUNTS_TIMEOUT_MS = 60_000;
 
+/** How long the GitHub repositories may take before the page says they could not load. */
+const REPOS_TIMEOUT_MS = 60_000;
+
 interface ProjectWithSLA extends Organization {
   sla?: SLALevel;
   processTemplate?: string;
@@ -49,17 +52,17 @@ export default function ProjectsPage() {
   const prUnplaced = (prCounts?.failed ?? []).filter(
     (name) => !projects.some((project) => project.name.toLowerCase() === name.toLowerCase())
   );
-  /** The GitHub repositories under each project, for the organisation in `key`. */
+  /** The GitHub repositories under each project, for the organisation in `key`; no `data` when unreadable. */
   const [repoResult, setRepoResult] = useState<{
     key: string;
-    data: ProjectGitHubReposResponse;
+    data?: ProjectGitHubReposResponse;
   } | null>(null);
   // With the header toggle on DevOps only, GitHub repositories are not shown.
   const showRepos = sourceFilter !== 'devops';
-  const repoData =
-    showRepos && repoResult?.key === (selectedOrganization?.accountName ?? '')
-      ? repoResult.data
-      : null;
+  const repoCurrent =
+    showRepos && repoResult?.key === (selectedOrganization?.accountName ?? '') ? repoResult : null;
+  const repoData = repoCurrent?.data ?? null;
+  const reposFailed = repoCurrent !== null && !repoCurrent.data;
   const reposByProject = groupRepos(repoData?.repos ?? []);
   const repoCount = repoData?.repos.length ?? 0;
 
@@ -107,6 +110,12 @@ export default function ProjectsPage() {
     if (!session?.hasDevOpsToken || !selectedOrganization || !sourceReady || !showRepos) return;
     const controller = new AbortController();
     const key = selectedOrganization.accountName;
+    // A backstop, so a stalled request ends in a notice rather than no rows.
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, REPOS_TIMEOUT_MS);
     fetch('/api/github/project-repos', {
       headers: { 'x-devops-org': key },
       signal: controller.signal,
@@ -116,11 +125,17 @@ export default function ProjectsPage() {
         setRepoResult({ key, data: (await response.json()) as ProjectGitHubReposResponse });
       })
       .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
-        // The projects still show: only their GitHub rows are missing.
+        // Aborted because the selection changed: a newer request answers.
+        if (controller.signal.aborted && !timedOut) return;
+        // The projects still show: only their GitHub rows are missing, and the page says so.
         console.error('Failed to fetch GitHub repositories:', error);
-      });
-    return () => controller.abort();
+        setRepoResult({ key });
+      })
+      .finally(() => clearTimeout(timer));
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [session?.hasDevOpsToken, selectedOrganization, sourceReady, showRepos]);
 
   // Pull requests load on their own: they are slower than the project list,
@@ -205,6 +220,18 @@ export default function ProjectsPage() {
           what="repositories"
           className="mb-4"
         />
+        {reposFailed && (
+          <p
+            role="status"
+            className="mb-4 flex items-start gap-2 rounded-md px-3 py-2 text-sm"
+            style={{ color: 'var(--warning)', backgroundColor: 'rgba(234, 179, 8, 0.1)' }}
+          >
+            <AlertTriangle size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
+            <span>
+              Could not load the GitHub repositories, so they are not listed. Try again in a moment.
+            </span>
+          </p>
+        )}
 
         {/* Count */}
         <p className="mb-4 text-sm" style={{ color: 'var(--text-muted)' }}>
@@ -565,10 +592,16 @@ function RepoPullRequestCount({
       </span>
     );
   }
-  const query = repo.wholeOrg ? `${repo.repo.split('/')[0]}/` : repo.repo;
+  // The same pull requests the count is of: an `owner/*` row leaves out the
+  // repositories with rows of their own.
+  const params = new URLSearchParams({ view: 'all', project: repo.project, repo: repo.repo });
+  if (repo.wholeOrg) {
+    const except = named.filter((r) => !r.wholeOrg).map((r) => r.repo);
+    if (except.length > 0) params.set('except', except.join(','));
+  }
   return (
     <Link
-      href={`/pull-requests?view=all&project=${encodeURIComponent(repo.project)}&q=${encodeURIComponent(query)}`}
+      href={`/pull-requests?${params.toString()}`}
       className="badge-brand inline-flex h-6 min-w-6 items-center justify-center rounded-full px-2 text-sm font-medium transition-colors hover:opacity-80"
       title={
         more

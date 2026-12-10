@@ -1,5 +1,10 @@
-import { describe, it, expect } from 'vitest';
-import { projectRepos } from '@/lib/project-github-repos';
+import { describe, it, expect, vi } from 'vitest';
+import {
+  getProjectGitHubRepos,
+  projectRepos,
+  ProjectReposTimeoutError,
+} from '@/lib/project-github-repos';
+import type { AzureDevOpsService } from '@/lib/devops';
 import type { DevOpsProject } from '@/types';
 
 const project = (name: string) => ({ id: name.toLowerCase(), name }) as DevOpsProject;
@@ -44,5 +49,17 @@ describe('projectRepos', () => {
     });
 
     expect(repos.map((r) => `${r.project}:${r.repo}`)).toEqual(['Contoso:shared/tools']);
+  });
+});
+
+describe('getProjectGitHubRepos', () => {
+  it('gives up when Azure DevOps does not answer in time', async () => {
+    vi.useFakeTimers();
+    const devops = { getProjects: () => new Promise(() => {}) } as unknown as AzureDevOpsService;
+    const found = getProjectGitHubRepos(devops, 'contoso', 'token', 1000);
+    const failed = expect(found).rejects.toBeInstanceOf(ProjectReposTimeoutError);
+    await vi.advanceTimersByTimeAsync(1000);
+    await failed;
+    vi.useRealTimers();
   });
 });

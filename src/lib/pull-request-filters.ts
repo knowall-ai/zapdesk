@@ -17,6 +17,43 @@ export interface PullRequestFilters {
   /** Free text: title, repository, author or `#number`. */
   query: string;
   showDrafts: boolean;
+  /** One GitHub repository, from its row on the Projects page. */
+  repository?: RepositoryFilter;
+}
+
+/**
+ * A GitHub repository row's pull requests: `owner/repo` exactly, or for
+ * `owner/*` every repository of that owner except the ones in `except`, which
+ * have rows of their own. Matches what the row counts.
+ */
+export interface RepositoryFilter {
+  repo: string;
+  except: string[];
+}
+
+/** The repository filter from the URL (`repo`, `except`), or undefined. */
+export function parseRepositoryFilter(
+  repo: string | null,
+  except: string | null
+): RepositoryFilter | undefined {
+  const name = repo?.trim();
+  if (!name) return undefined;
+  return {
+    repo: name,
+    except: (except ?? '')
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean),
+  };
+}
+
+function matchesRepository(pr: OpenPullRequest, filter: RepositoryFilter): boolean {
+  if (pr.source !== 'github') return false;
+  const repo = pr.repository.toLowerCase();
+  const wanted = filter.repo.toLowerCase();
+  if (!wanted.endsWith('/*')) return repo === wanted;
+  if (!repo.startsWith(wanted.slice(0, -1))) return false;
+  return !filter.except.some((entry) => entry.toLowerCase() === repo);
 }
 
 /** Most pressing first: someone is waiting on you to review before your own work. */
@@ -46,6 +83,7 @@ function matchesText(pr: OpenPullRequest, query: string): boolean {
 function matchesFilters(pr: OpenPullRequest, filters: Omit<PullRequestFilters, 'view'>): boolean {
   if (filters.project && pr.project.toLowerCase() !== filters.project.toLowerCase()) return false;
   if (!filters.showDrafts && pr.isDraft) return false;
+  if (filters.repository && !matchesRepository(pr, filters.repository)) return false;
   return matchesText(pr, filters.query);
 }
 

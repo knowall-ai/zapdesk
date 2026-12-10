@@ -8,12 +8,16 @@ vi.mock('@/lib/server-session', () => ({
 }));
 vi.mock('@/lib/devops-auth', () => ({ validateOrganizationAccess: mocks.access }));
 vi.mock('@/lib/devops', () => ({ AzureDevOpsService: class {} }));
-vi.mock('@/lib/project-github-repos', () => ({ getProjectGitHubRepos: mocks.repos }));
+vi.mock('@/lib/project-github-repos', () => ({
+  getProjectGitHubRepos: mocks.repos,
+  ProjectReposTimeoutError: class extends Error {},
+}));
 
 import { GET } from '@/app/api/github/project-repos/route';
+import { ProjectReposTimeoutError } from '@/lib/project-github-repos';
 
-const get = (headers: Record<string, string> = { 'x-devops-org': 'contoso' }) =>
-  GET(new NextRequest('http://localhost/api/github/project-repos', { headers }));
+const get = (headers: Record<string, string> = { 'x-devops-org': 'contoso' }, query = '') =>
+  GET(new NextRequest(`http://localhost/api/github/project-repos${query}`, { headers }));
 
 beforeEach(() => {
   mocks.access.mockReset();
@@ -27,8 +31,25 @@ describe('GET /api/github/project-repos', () => {
     const response = await get();
 
     expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(await response.json()).toEqual({ repos: [], failed: [] });
     expect(mocks.repos.mock.calls[0][1]).toBe('contoso');
+  });
+
+  it('rejects any query parameter before reading anything', async () => {
+    const response = await get(undefined, '?limit=-1');
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(mocks.access).not.toHaveBeenCalled();
+    expect(mocks.repos).not.toHaveBeenCalled();
+  });
+
+  it('answers 504 when finding the repositories takes too long', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    mocks.repos.mockRejectedValue(new ProjectReposTimeoutError());
+
+    expect((await get()).status).toBe(504);
   });
 
   it('needs an organisation', async () => {
