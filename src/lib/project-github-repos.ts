@@ -56,31 +56,50 @@ export async function getProjectGitHubRepos(
   accessToken: string,
   timeoutMs = PROJECT_REPOS_TIMEOUT_MS
 ): Promise<ProjectGitHubReposResponse> {
-  return withDeadline(find(devopsService, organization, accessToken), timeoutMs);
+  return withDeadline(
+    (signal) => find(devopsService, organization, accessToken, signal),
+    timeoutMs
+  );
 }
 
 /**
- * `work`, or `ProjectReposTimeoutError` once `timeoutMs` has passed. A read
- * that takes no signal cannot be cancelled, so it is abandoned instead.
+ * What `work` gives, or `ProjectReposTimeoutError` once `timeoutMs` has
+ * passed. At the deadline `signal` is aborted, so reads that take it are
+ * cancelled; `work` should also check it before starting each next step.
  */
-export async function withDeadline<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+export async function withDeadline<T>(
+  work: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number
+): Promise<T> {
+  const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new ProjectReposTimeoutError()), timeoutMs);
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new ProjectReposTimeoutError());
+    }, timeoutMs);
   });
   try {
-    return await Promise.race([work, deadline]);
+    return await Promise.race([work(controller.signal), deadline]);
   } finally {
     clearTimeout(timer);
   }
 }
 
+/** Stop before the next step once the deadline has passed. */
+export function stopIfPast(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new ProjectReposTimeoutError();
+}
+
 async function find(
   devopsService: AzureDevOpsService,
   organization: string,
-  accessToken: string
+  accessToken: string,
+  signal?: AbortSignal
 ): Promise<ProjectGitHubReposResponse> {
+  stopIfPast(signal);
   const projects = await devopsService.getProjects();
+  stopIfPast(signal);
   const source = await gitHubSourceFor(organization, projects, accessToken);
   if (!source) return { repos: [], failed: [] };
   return { repos: projectRepos(projects, source.projectRepos), failed: source.failed };

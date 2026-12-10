@@ -55,11 +55,20 @@ describe('GET /api/github/project-repos', () => {
   it('answers 504 when the access check stalls', async () => {
     vi.useFakeTimers();
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    mocks.access.mockReturnValue(new Promise(() => {}));
+
+    // The access check is still running at the deadline, then says yes.
+    let allow: (value: boolean) => void = () => {};
+    mocks.access.mockReturnValue(new Promise<boolean>((resolve) => (allow = resolve)));
 
     const response = get();
     await vi.advanceTimersByTimeAsync(30_000);
     expect((await response).status).toBe(504);
+    // Its reads were told to stop...
+    const signal = mocks.access.mock.calls[0][2] as AbortSignal;
+    expect(signal.aborted).toBe(true);
+    // ...and the lookup never starts after the answer was given.
+    allow(true);
+    await vi.advanceTimersByTimeAsync(0);
     expect(mocks.repos).not.toHaveBeenCalled();
     vi.useRealTimers();
   });
