@@ -17,10 +17,24 @@ import { useOrganization } from '@/components/providers/OrganizationProvider';
  * which would otherwise fetch the same rarely-changing roster. Each Azure
  * DevOps organization has its own roster, so the cache is per organization.
  */
-const cache = new Map<string, string[]>();
-const inFlight = new Map<string, Promise<string[]>>();
+/** Someone in the organisation: their display name, and their email when known. */
+export interface OrganizationPerson {
+  name: string;
+  emails: string[];
+}
 
-async function loadNames(org: string): Promise<string[]> {
+/** One organisation's roster, read once and shared by both hooks below. */
+interface Roster {
+  people: OrganizationPerson[];
+  /** The display names alone, built once so `useMentionableUsers` keeps one array. */
+  names: string[];
+}
+
+const EMPTY: Roster = { people: [], names: [] };
+const cache = new Map<string, Roster>();
+const inFlight = new Map<string, Promise<Roster>>();
+
+async function loadRoster(org: string): Promise<Roster> {
   const cached = cache.get(org);
   if (cached) return cached;
   const pending = inFlight.get(org);
@@ -31,16 +45,20 @@ async function loadNames(org: string): Promise<string[]> {
       const response = await fetch('/api/devops/users', { headers: { 'x-devops-org': org } });
       if (!response.ok) throw new Error(`Failed to fetch users: ${response.status}`);
       const data = await response.json();
-      const names = ((data.users ?? []) as User[])
-        .map((u) => u.displayName)
-        .filter((n): n is string => Boolean(n && n.trim()));
-      cache.set(org, names);
-      return names;
+      const people = ((data.users ?? []) as User[])
+        .filter((u) => Boolean(u.displayName && u.displayName.trim()))
+        .map((u) => ({
+          name: u.displayName,
+          emails: u.email?.trim() ? [u.email.trim()] : [],
+        }));
+      const roster = { people, names: people.map((p) => p.name) };
+      cache.set(org, roster);
+      return roster;
     } catch (error) {
       // Never break rendering over this. Without the list, mentions fall back
       // to a single token — less highlighting, nothing incorrect.
       console.error('Failed to fetch mentionable users:', error);
-      return [];
+      return EMPTY;
     } finally {
       inFlight.delete(org);
     }
@@ -49,21 +67,44 @@ async function loadNames(org: string): Promise<string[]> {
   return request;
 }
 
-export function useMentionableUsers(): string[] {
+/**
+ * The selected organisation's roster. Kept together with the organisation it
+ * belongs to, so after a switch the previous organisation's people are never
+ * returned while the new list loads (#751). `enabled: false` skips the request.
+ */
+function useRoster(enabled: boolean): Roster {
   const { selectedOrganization } = useOrganization();
   const org = selectedOrganization?.accountName;
-  const [names, setNames] = useState<string[]>(() => (org && cache.get(org)) || []);
+  const [state, setState] = useState<{ org: string; roster: Roster } | null>(() => {
+    const cached = org ? cache.get(org) : undefined;
+    return org && cached ? { org, roster: cached } : null;
+  });
 
   useEffect(() => {
-    if (!org) return;
+    if (!org || !enabled) return;
     let active = true;
-    loadNames(org).then((loaded) => {
-      if (active) setNames(loaded);
+    loadRoster(org).then((roster) => {
+      if (active) setState({ org, roster });
     });
     return () => {
       active = false;
     };
-  }, [org]);
+  }, [org, enabled]);
 
-  return names;
+  if (!enabled || !org) return EMPTY;
+  if (state?.org === org) return state.roster;
+  return cache.get(org) ?? EMPTY;
+}
+
+export function useMentionableUsers(): string[] {
+  return useRoster(true).names;
+}
+
+/**
+ * Everyone in the selected organisation, with their email: lets the Kanban
+ * board tell someone real with no cards from a name nobody has (#751). Pass
+ * `false` to skip the request when it is not needed.
+ */
+export function useOrganizationPeople(enabled = true): OrganizationPerson[] {
+  return useRoster(enabled).people;
 }

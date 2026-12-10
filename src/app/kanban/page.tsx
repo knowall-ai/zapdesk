@@ -28,14 +28,22 @@ import { APPROVAL_SAVE_TIMEOUT_MS, type ApprovalUpdate } from '@/components/tick
 import BoardStateChangeDialog from '@/components/tickets/BoardStateChangeDialog';
 import { useDevOpsApi } from '@/hooks';
 import { useBoardStateChange } from '@/hooks/useBoardStateChange';
+import { useOrganizationPeople } from '@/hooks/useMentionableUsers';
 import {
   CLOSED_WINDOW_DAYS,
   CLOSED_WINDOW_LABELS,
   CLOSED_WINDOW_TITLES,
   closedWindowParam,
-  parseClosedWindow,
   type ClosedWindow,
 } from '@/lib/closed-window';
+import { buildKanbanUrl, readBoardSettings, type BoardSettings } from '@/lib/kanban-url';
+import {
+  emptyStandup,
+  filterStandupByPerson,
+  findPersonOnBoard,
+  personNameOf,
+  UNASSIGNED_PERSON,
+} from '@/lib/kanban-person';
 import { useSourceFilter } from '@/components/providers/SourceProvider';
 import SourceLegend from '@/components/common/SourceLegend';
 import { sourceKindOf, type SourceKind } from '@/lib/source-colors';
@@ -67,8 +75,6 @@ import type {
   Ticket,
   EffortHoursUpdate,
 } from '@/types';
-
-type GroupBy = 'project' | 'person';
 
 // Module-level cache: navigating away and back to /kanban returns instantly
 // from the previous fetch (within TTL) instead of re-hitting the API. It also
@@ -105,40 +111,6 @@ function cacheKey(
   }::closed-${closedWindow}`;
 }
 
-/** Every board setting that lives in the URL. */
-interface BoardSettings {
-  groupBy: GroupBy;
-  sprint: boolean;
-  project: string | null;
-  column: string | null;
-  showUnassigned: boolean;
-  closedWindow: ClosedWindow;
-}
-
-/**
- * Build a /kanban URL from the board's settings.
- *
- * Named rather than positional: there are six settings now, three of them
- * boolean or string-union, and a positional call reads as
- * `(groupBy, false, null, null, true, 'all')` -- which says nothing about
- * which flag is which and swaps two of them without a type error.
- */
-function buildKanbanUrl(settings: BoardSettings): string {
-  const params = new URLSearchParams();
-  if (settings.groupBy !== 'project') params.set('groupBy', settings.groupBy);
-  if (settings.sprint) params.set('sprint', 'true');
-  // Only in the URL when on, so the ordinary board keeps a clean link.
-  if (settings.showUnassigned) params.set('unassigned', 'true');
-  // One project's board (#7377), e.g. a support board.
-  if (settings.project) params.set('project', settings.project);
-  if (settings.column) params.set('column', settings.column);
-  // Likewise only when it is not the default (#6713).
-  const closed = closedWindowParam(settings.closedWindow);
-  if (closed) params.set('closed', closed);
-  const qs = params.toString();
-  return `/kanban${qs ? `?${qs}` : ''}`;
-}
-
 interface GroupData {
   groupName: string;
   columns: StandupColumn[];
@@ -157,7 +129,7 @@ function regroupByPerson(data: StandupData): GroupData[] {
         // assignee -- a GitHub issue whose assignee ZapDesk cannot map to a
         // DevOps person reaches here with none, and dropping the group would
         // have dropped those items off the board silently.
-        const personName = item.assignee?.displayName || 'Unassigned';
+        const personName = personNameOf(item);
         if (!personMap.has(personName)) {
           const colMap = new Map<string, StandupWorkItem[]>();
           for (const def of columnDefs) {
@@ -172,8 +144,8 @@ function regroupByPerson(data: StandupData): GroupData[] {
 
   return Array.from(personMap.entries())
     .sort(([a], [b]) => {
-      if (a === 'Unassigned') return 1;
-      if (b === 'Unassigned') return -1;
+      if (a === UNASSIGNED_PERSON) return 1;
+      if (b === UNASSIGNED_PERSON) return -1;
       return a.localeCompare(b);
     })
     .map(([personName, colMap]) => ({
@@ -235,22 +207,27 @@ function StandupPageContent() {
   } = useDevOpsApi();
 
   // Derive from URL — single source of truth
-  const groupBy: GroupBy = (searchParams.get('groupBy') as GroupBy) || 'project';
-  const currentSprintOnly = searchParams.get('sprint') === 'true';
+  const urlSettings = readBoardSettings(searchParams);
+  // `person=` alone means the Person view (#751).
+  const groupBy = urlSettings.groupBy;
+  const currentSprintOnly = urlSettings.sprint;
   // Work nobody owns, off by default (#581, #530). In the URL with the other
   // board settings so it survives a reload and can be linked to -- the same
   // way the sprint toggle works.
-  const showUnassigned = searchParams.get('unassigned') === 'true';
+  const showUnassigned = urlSettings.showUnassigned;
   // The state the board is narrowed to by a pressed KPI tile (#320). In the URL
   // with the others, so the narrowed board can be linked to and survives a
   // reload. Checked against the board's real columns below, before use.
-  const columnParam = searchParams.get('column');
+  const columnParam = urlSettings.column;
   // Only this project's items, when chosen (#7377).
-  const requestedProject = searchParams.get('project');
+  const requestedProject = urlSettings.project;
+  // Only this person's group, when chosen (#751). Matched against the people
+  // on the board below, before use.
+  const requestedPerson = urlSettings.person;
   // How far back the closed columns reach (#6713). In the URL with the other
   // board settings, so a board showing the whole closed history can be linked
   // to and survives a reload.
-  const closedWindow = parseClosedWindow(searchParams.get('closed'));
+  const closedWindow = urlSettings.closedWindow;
   // Azure DevOps, GitHub or both, from the header toggle (#447)
   const { sourceFilter, sourceReady } = useSourceFilter();
 
@@ -990,6 +967,52 @@ function StandupPageContent() {
     () => canonicalProject(requestedProject, projectNames),
     [requestedProject, projectNames]
   );
+  const boardData = useMemo(
+    () => filterStandupByProject(standupData, projectFilter),
+    [standupData, projectFilter]
+  );
+  // Everyone with a group on the Person view: what `?person=` is matched
+  // against, and what the person picker offers (#751).
+  const personGroups: GroupData[] = useMemo(
+    () => (boardData && groupBy === 'person' ? regroupByPerson(boardData) : []),
+    [boardData, groupBy]
+  );
+  const people = useMemo(
+    () => personGroups.map((g) => ({ name: g.groupName, emails: assigneeEmails(g.columns) })),
+    [personGroups]
+  );
+  // The organisation's people, with emails, so someone real with no cards
+  // under the current filters is not reported as unknown (#751). Only fetched
+  // when a person is asked for: the ordinary board does not pay for it.
+  const roster = useOrganizationPeople(groupBy === 'person' && requestedPerson !== null);
+  // Only once the board is here: until then there is no one to match against.
+  const personMatch = useMemo(() => {
+    if (!standupData || !boardData || groupBy !== 'person') return null;
+    // Everyone the board knows of: people with cards in any project of the
+    // whole board, and everyone in the organisation (merged by name in
+    // findPersonOnBoard, so one person listed by both counts once).
+    const known = [
+      ...regroupByPerson(standupData).map((g) => ({
+        name: g.groupName,
+        emails: assigneeEmails(g.columns),
+      })),
+      ...roster,
+    ];
+    return findPersonOnBoard(requestedPerson, people, known);
+  }, [standupData, boardData, groupBy, requestedPerson, people, roster]);
+  // The person as the board names them, so ?person=alex and the picker agree.
+  const personFilter = personMatch?.kind === 'match' ? personMatch.name : null;
+  // Asked for someone the board shows no cards for: unknown, ambiguous, or
+  // with nothing under these filters.
+  const personUnresolved = personMatch !== null && personMatch.kind !== 'match';
+  // Their cards alone, so the tiles count what is on screen. With no one to
+  // show, the tiles count nothing, so a mistyped link never reads as the
+  // team's totals.
+  const personBoard = useMemo(
+    () =>
+      personUnresolved ? emptyStandup(boardData) : filterStandupByPerson(boardData, personFilter),
+    [boardData, personFilter, personUnresolved]
+  );
   // Every setting a /kanban link carries, in one object, so changing one of
   // them is `{ ...boardSettings, sprint: true }` and cannot silently drop
   // another.
@@ -1001,29 +1024,41 @@ function StandupPageContent() {
       column: columnParam,
       showUnassigned,
       closedWindow,
+      person: personFilter ?? requestedPerson,
     }),
-    [groupBy, currentSprintOnly, projectFilter, columnParam, showUnassigned, closedWindow]
-  );
-  const boardData = useMemo(
-    () => filterStandupByProject(standupData, projectFilter),
-    [standupData, projectFilter]
+    [
+      groupBy,
+      currentSprintOnly,
+      projectFilter,
+      columnParam,
+      showUnassigned,
+      closedWindow,
+      personFilter,
+      requestedPerson,
+    ]
   );
 
-  const sourcesOnBoard = useMemo<SourceKind[]>(() => sourceKindsOnBoard(boardData), [boardData]);
+  const sourcesOnBoard = useMemo<SourceKind[]>(
+    () => sourceKindsOnBoard(personBoard),
+    [personBoard]
+  );
 
   const groups: GroupData[] = useMemo(() => {
     const standupData = boardData;
     if (!standupData) return [];
 
     if (groupBy === 'person') {
-      return regroupByPerson(standupData);
+      // Asked for someone the board cannot single out: no groups, and the
+      // board says why instead (#751).
+      if (personUnresolved) return [];
+      return personFilter ? personGroups.filter((g) => g.groupName === personFilter) : personGroups;
     }
 
     return standupData.projects.map((p) => ({
       groupName: p.projectName,
       columns: p.columns,
     }));
-  }, [boardData, groupBy]);
+  }, [boardData, groupBy, personGroups, personUnresolved, personFilter]);
 
   // Each group's last-24-working-hours summary, keyed by group name.
   const groupActivity = useMemo(() => {
@@ -1102,7 +1137,7 @@ function StandupPageContent() {
   // own. Narrowing shortens the board, which clamps the scroll position;
   // sharing one record would lose where the user was on the whole board when
   // they went back.
-  const scrollScope = `${groupScope}:${currentSprintOnly ? 'sprint' : 'all'}:${showUnassigned ? 'unassigned' : 'assigned'}:${projectFilter ?? '*'}:${focusedColumn ?? ''}:closed-${closedWindow}`;
+  const scrollScope = `${groupScope}:${currentSprintOnly ? 'sprint' : 'all'}:${showUnassigned ? 'unassigned' : 'assigned'}:${projectFilter ?? '*'}:${focusedColumn ?? ''}:closed-${closedWindow}:${personFilter ?? ''}`;
   const boardRef = useRef<HTMLDivElement>(null);
   // The scope whose position has been put back. The saved position is applied
   // each time a board comes on screen (first load, or after the loading
@@ -1242,6 +1277,40 @@ function StandupPageContent() {
                   Person
                 </Link>
               </div>
+
+              {/* One person's work only (#751). In the URL with the other
+                  settings, so a person's board can be linked to -- on a call,
+                  or by an agent driving the browser. */}
+              {groupBy === 'person' && (
+                <>
+                  <label htmlFor="kanban-person" className="sr-only">
+                    Person
+                  </label>
+                  <select
+                    id="kanban-person"
+                    value={personFilter ?? requestedPerson ?? ''}
+                    onChange={(e) =>
+                      router.replace(
+                        buildKanbanUrl({ ...boardSettings, person: e.target.value || null }),
+                        { scroll: false }
+                      )
+                    }
+                    className="rounded-md border bg-transparent px-2 py-1.5 text-xs"
+                    style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                    title="Show one person's work only"
+                  >
+                    <option value="">Everyone</option>
+                    {requestedPerson && !personFilter && (
+                      <option value={requestedPerson}>{requestedPerson}</option>
+                    )}
+                    {people.map((person) => (
+                      <option key={person.name} value={person.name}>
+                        {person.name}
+                      </option>
+                    ))}
+                  </select>
+                </>
+              )}
 
               {/* Current Sprint Only toggle */}
               <label
@@ -1416,12 +1485,12 @@ function StandupPageContent() {
               <div className="space-y-6">
                 <StandupSummaryCards
                   columns={standupData.columns}
-                  summary={(boardData ?? standupData).summary}
+                  summary={(personBoard ?? standupData).summary}
                   activeColumn={focusedColumn}
                   onColumnClick={handleColumnClick}
                 />
 
-                {focusedColumn && (
+                {focusedColumn && !personUnresolved && (
                   <div
                     className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm"
                     style={{ color: 'var(--text-secondary)' }}
@@ -1443,16 +1512,59 @@ function StandupPageContent() {
                   </div>
                 )}
 
-                {visibleGroups.length > 0 ? (
+                {personMatch && personMatch.kind !== 'match' ? (
+                  // Someone the board cannot single out (#751): say so, and
+                  // offer the way back rather than an empty board.
+                  <div
+                    className="card flex flex-col items-center gap-3 p-8 text-center text-sm"
+                    style={{ color: 'var(--text-muted)' }}
+                    role="status"
+                  >
+                    <p>
+                      {personMatch.kind === 'none'
+                        ? `No one called “${personMatch.requested}” on this board.`
+                        : personMatch.kind === 'no-cards'
+                          ? `No cards for ${personMatch.name} on this board with these filters.`
+                          : `“${personMatch.requested}” matches more than one person. Choose one:`}
+                    </p>
+                    {personMatch.kind === 'ambiguous' && (
+                      <div className="flex flex-wrap justify-center gap-2">
+                        {personMatch.names.map((name) => (
+                          <Link
+                            key={name}
+                            href={buildKanbanUrl({ ...boardSettings, person: name })}
+                            replace
+                            scroll={false}
+                            className="rounded-md border px-3 py-1.5 text-xs font-medium transition-colors hover:bg-[var(--surface-hover)]"
+                            style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                          >
+                            {name}
+                          </Link>
+                        ))}
+                      </div>
+                    )}
+                    <Link
+                      href={buildKanbanUrl({ ...boardSettings, person: null })}
+                      replace
+                      scroll={false}
+                      className="underline"
+                      style={{ color: 'var(--color-brand)' }}
+                    >
+                      Show everyone
+                    </Link>
+                  </div>
+                ) : visibleGroups.length > 0 ? (
                   visibleGroups.map((group) => (
                     <KanbanGroupSection
                       // The narrowed state is part of the key: a group opens
                       // itself when the board is narrowed, and goes back to how
-                      // the user left it when the board is whole again.
-                      key={`${groupScope}:${focusedColumn ?? ''}:${group.groupName}`}
+                      // the user left it when the board is whole again. The
+                      // chosen person likewise: their group opens on its own.
+                      key={`${groupScope}:${focusedColumn ?? ''}:${personFilter ?? ''}:${group.groupName}`}
                       groupName={group.groupName}
                       positionScope={groupScope}
                       focusedColumn={focusedColumn}
+                      startExpanded={personFilter !== null}
                       columns={group.columns}
                       allowedStatesByProjectType={standupData.allowedStatesByProjectType}
                       onStateChange={handleStateChange}

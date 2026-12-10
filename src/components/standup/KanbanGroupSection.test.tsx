@@ -25,6 +25,11 @@ vi.mock('@/components/providers/OrganizationProvider', () => ({
 }));
 
 import KanbanGroupSection from './KanbanGroupSection';
+import {
+  readExpandedGroups,
+  sessionPositionStorage,
+  writeGroupExpanded,
+} from '@/lib/kanban-position';
 
 const columns: StandupColumn[] = [
   { name: 'Active', category: 'InProgress', items: [] },
@@ -279,4 +284,42 @@ describe('Highlight mode in To Do and Active', () => {
       .querySelectorAll('.kanban-card h4');
     return [...titles].map((h) => h.textContent);
   }
+});
+
+/**
+ * One person's board (#751) opens their group on its own. That is a view of
+ * the moment, like the column-narrowed board: collapsing it there must not
+ * rewrite which groups the user had open on the whole board.
+ */
+describe('a group opened for one person', () => {
+  afterEach(() => window.sessionStorage.clear());
+
+  it('starts open', () => {
+    render(
+      <KanbanGroupSection
+        groupName="Alex Morgan"
+        columns={columns}
+        positionScope="org:person"
+        startExpanded
+      />
+    );
+
+    expect(screen.getByRole('button', { expanded: true })).toBeDefined();
+  });
+
+  it('leaves the whole board remembered groups alone when collapsed', () => {
+    writeGroupExpanded(sessionPositionStorage(), 'org:person', 'Alex Morgan', true);
+    render(
+      <KanbanGroupSection
+        groupName="Alex Morgan"
+        columns={columns}
+        positionScope="org:person"
+        startExpanded
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { expanded: true }));
+
+    expect(readExpandedGroups(sessionPositionStorage(), 'org:person')).toEqual(['Alex Morgan']);
+  });
 });

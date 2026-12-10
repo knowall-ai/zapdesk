@@ -259,6 +259,8 @@ interface KanbanGroupSectionProps {
    * The group then starts open, with that column marked.
    */
   focusedColumn?: string | null;
+  /** The board shows this group alone (one person's board, #751), so it starts open. */
+  startExpanded?: boolean;
   columns: StandupColumn[];
   /** Project -> work item type -> states that type defines there. Omit to allow every drop. */
   allowedStatesByProjectType?: AllowedStates;
@@ -280,6 +282,7 @@ export default function KanbanGroupSection({
   groupName,
   positionScope,
   focusedColumn = null,
+  startExpanded = false,
   columns,
   allowedStatesByProjectType,
   onStateChange,
@@ -299,13 +302,16 @@ export default function KanbanGroupSection({
   const [expanded, setExpanded] = useState(
     () =>
       isFocusedView ||
+      startExpanded ||
       (positionScope !== undefined &&
         readExpandedGroups(sessionPositionStorage(), positionScope).includes(groupName))
   );
   const toggleExpanded = () => {
     const next = !expanded;
     setExpanded(next);
-    if (positionScope !== undefined && !isFocusedView) {
+    // One person's board (#751) is a view of the moment too: collapsing their
+    // group there must not rewrite what the whole board remembers.
+    if (positionScope !== undefined && !isFocusedView && !startExpanded) {
       writeGroupExpanded(sessionPositionStorage(), positionScope, groupName, next);
     }
   };
