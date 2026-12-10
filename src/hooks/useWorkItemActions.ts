@@ -131,6 +131,8 @@ export interface WorkItemActions {
   setIsStateDropdownOpen: (open: boolean) => void;
   availableStates: WorkItemState[];
   isLoadingStates: boolean;
+  /** The last load failed or found no states; the menu says so (#725). */
+  statesLoadFailed: boolean;
   isUpdatingState: boolean;
   handleStateSelect: (state: string) => Promise<void>;
 
@@ -201,6 +203,7 @@ export function useWorkItemActions({
   const [isStateDropdownOpen, setIsStateDropdownOpen] = useState(false);
   const [availableStates, setAvailableStates] = useState<WorkItemState[]>([]);
   const [isLoadingStates, setIsLoadingStates] = useState(false);
+  const [statesLoadFailed, setStatesLoadFailed] = useState(false);
   const [isUpdatingState, setIsUpdatingState] = useState(false);
 
   // Assignee dropdown
@@ -271,12 +274,25 @@ export function useWorkItemActions({
 
   const { get: devOpsGet } = useDevOpsApi();
 
+  /**
+   * The newest states request. Reopening the menu while the list is empty
+   * asks again, and two requests can answer in either order: only the newest
+   * may set the list, the failure flag or the spinner, or an older failure
+   * landing last would cover a good list with "Could not load statuses"
+   * (#725).
+   */
+  const statesRequestRef = useRef(0);
+
   // Fetch available states when dropdown opens
   useEffect(() => {
     if (states) return;
     if (isStateDropdownOpen && availableStates.length === 0) {
       const fetchStates = async () => {
+        const request = ++statesRequestRef.current;
         setIsLoadingStates(true);
+        // Nothing to offer -- a refused or thrown request, or no states -- is
+        // said in the menu, and asked for again the next time it opens.
+        let loaded: WorkItemState[] = [];
         try {
           const params = new URLSearchParams();
           if (workItemType) params.set('type', workItemType);
@@ -287,13 +303,19 @@ export function useWorkItemActions({
           );
           if (response.ok) {
             const data = await response.json();
-            setAvailableStates(ensureActiveState(data.allStates || []));
+            const states: WorkItemState[] = data.allStates || [];
+            // Named type: exactly its states. The Active fallback is for the
+            // mixed list only; added to a type without Active, it offered a
+            // state the type cannot take (#725).
+            loaded = workItemType ? states : ensureActiveState(states);
           }
         } catch (err) {
           console.error('Failed to fetch work item states:', err);
-        } finally {
-          setIsLoadingStates(false);
         }
+        if (request !== statesRequestRef.current) return;
+        if (loaded.length > 0) setAvailableStates(loaded);
+        setStatesLoadFailed(loaded.length === 0);
+        setIsLoadingStates(false);
       };
       fetchStates();
     }
@@ -633,6 +655,7 @@ export function useWorkItemActions({
 
   const resetStates = useCallback(() => {
     setAvailableStates([]);
+    setStatesLoadFailed(false);
   }, []);
 
   return {
@@ -640,6 +663,7 @@ export function useWorkItemActions({
     setIsStateDropdownOpen,
     availableStates: states ?? availableStates,
     isLoadingStates,
+    statesLoadFailed: states ? false : statesLoadFailed,
     isUpdatingState,
     handleStateSelect,
 
