@@ -5,6 +5,9 @@ import {
   ProjectReposTimeoutError,
 } from '@/lib/project-github-repos';
 import type { AzureDevOpsService } from '@/lib/devops';
+
+const source = vi.hoisted(() => ({ forProjects: vi.fn() }));
+vi.mock('@/lib/github-source', () => ({ gitHubSourceFor: source.forProjects }));
 import type { DevOpsProject } from '@/types';
 
 const project = (name: string) => ({ id: name.toLowerCase(), name }) as DevOpsProject;
@@ -61,5 +64,24 @@ describe('getProjectGitHubRepos', () => {
     await vi.advanceTimersByTimeAsync(1000);
     await failed;
     vi.useRealTimers();
+  });
+});
+
+describe('getProjectGitHubRepos under an outer deadline', () => {
+  it('stops before reading GitHub once the outer deadline has passed', async () => {
+    const outer = new AbortController();
+    let listed: (value: unknown) => void = () => {};
+    const devops = {
+      getProjects: () => new Promise((resolve) => (listed = resolve)),
+    } as unknown as AzureDevOpsService;
+
+    const found = getProjectGitHubRepos(devops, 'contoso', 'token', 60_000, outer.signal);
+    const failed = expect(found).rejects.toBeInstanceOf(ProjectReposTimeoutError);
+    outer.abort();
+    await failed;
+    // The project list arrives late: nothing after it may run.
+    listed([]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(source.forProjects).not.toHaveBeenCalled();
   });
 });

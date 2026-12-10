@@ -54,11 +54,13 @@ export async function getProjectGitHubRepos(
   devopsService: AzureDevOpsService,
   organization: string,
   accessToken: string,
-  timeoutMs = PROJECT_REPOS_TIMEOUT_MS
+  timeoutMs = PROJECT_REPOS_TIMEOUT_MS,
+  outer?: AbortSignal
 ): Promise<ProjectGitHubReposResponse> {
   return withDeadline(
     (signal) => find(devopsService, organization, accessToken, signal),
-    timeoutMs
+    timeoutMs,
+    outer
   );
 }
 
@@ -69,20 +71,27 @@ export async function getProjectGitHubRepos(
  */
 export async function withDeadline<T>(
   work: (signal: AbortSignal) => Promise<T>,
-  timeoutMs: number
+  timeoutMs: number,
+  outer?: AbortSignal
 ): Promise<T> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let stop: () => void = () => {};
+  // Ends at its own deadline or an outer one, whichever comes first.
   const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
+    stop = () => {
       controller.abort();
       reject(new ProjectReposTimeoutError());
-    }, timeoutMs);
+    };
+    timer = setTimeout(stop, timeoutMs);
   });
+  if (outer?.aborted) stop();
+  else outer?.addEventListener('abort', stop, { once: true });
   try {
     return await Promise.race([work(controller.signal), deadline]);
   } finally {
     clearTimeout(timer);
+    outer?.removeEventListener('abort', stop);
   }
 }
 

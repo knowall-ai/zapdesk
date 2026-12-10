@@ -41,7 +41,13 @@ export async function GET(request: NextRequest) {
       if (!(await validateOrganizationAccess(accessToken, organization, signal))) return null;
       stopIfPast(signal);
       const devopsService = new AzureDevOpsService(accessToken, organization);
-      return getProjectGitHubRepos(devopsService, organization, accessToken);
+      return getProjectGitHubRepos(
+        devopsService,
+        organization,
+        accessToken,
+        PROJECT_REPOS_TIMEOUT_MS,
+        signal
+      );
     }, PROJECT_REPOS_TIMEOUT_MS);
     if (!found) return reply({ error: 'Access denied' }, 403);
     return reply(found);
