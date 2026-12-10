@@ -77,7 +77,7 @@ interface Settings {
 /** Outcomes of the GitHub install round trip, passed back as ?github=. */
 const RESULT_MESSAGES: Record<string, { text: string; ok: boolean }> = {
   connected: {
-    text: 'The app is installed. Click Choose repositories next to the organisation, tick the ones to show, then save.',
+    text: 'The app is installed. Click Choose repositories (or Change repositories) next to the organisation, tick the ones to show, then save.',
     ok: true,
   },
   'signed-in': {
