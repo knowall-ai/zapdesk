@@ -121,7 +121,7 @@ export function gitHubActivity(pr: GitHubPullRequest, since: number): PullReques
   return kinds;
 }
 
-async function gitHubGet<T>(url: string, token: string, scope: string): Promise<T> {
+export async function gitHubGet<T>(url: string, token: string, scope: string): Promise<T> {
   const response = await fetch(url, {
     headers: {
       Authorization: `Bearer ${token}`,
@@ -185,7 +185,56 @@ export async function fetchOrgPullRequests(
   return found;
 }
 
-const repoFromUrl = (url?: string) => url?.match(/\/repos\/([^/]+\/[^/]+)$/)?.[1] ?? null;
+export const repoFromUrl = (url?: string) => url?.match(/\/repos\/([^/]+\/[^/]+)$/)?.[1] ?? null;
+
+/** The repositories to read, each under the project it shows in. */
+export interface PullRequestTargets {
+  targets: Array<{ repo: string; project: string }>;
+  /** Every repository a target names, lower-cased. */
+  seen: Set<string>;
+  /** Repositories a project names on its own, lower-cased. */
+  namedRepos: Set<string>;
+}
+
+/**
+ * Which repositories to read for these projects. Only projects in `projects`
+ * count, so a user never sees pull requests of a project they cannot see. A
+ * repository mapped to more than one project is read once, under the first.
+ */
+export function pullRequestTargets(
+  projects: DevOpsProject[],
+  projectRepos: Record<string, string[]>
+): PullRequestTargets {
+  const byName = new Map(projects.map((p) => [p.name.toLowerCase(), p]));
+  const namedRepos = new Set(
+    Object.values(projectRepos)
+      .flat()
+      .filter((entry) => !isOrgWildcard(entry))
+      .map((entry) => entry.toLowerCase())
+  );
+  const targets: Array<{ repo: string; project: string }> = [];
+  const seen = new Set<string>();
+  for (const [projectName, repos] of Object.entries(projectRepos)) {
+    const project = byName.get(projectName.toLowerCase());
+    if (!project) continue;
+    for (const repo of repos) {
+      const key = repo.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      targets.push({ repo, project: project.name });
+    }
+  }
+  return { targets, seen, namedRepos };
+}
+
+/**
+ * Whether a pull request found through an `owner/*` search belongs to that
+ * wildcard: not when a project names its repository on its own.
+ */
+export function skipForWildcard(prRepo: string, { seen, namedRepos }: PullRequestTargets): boolean {
+  const key = prRepo.toLowerCase();
+  return namedRepos.has(key) || seen.has(key);
+}
 
 export interface GitHubPullRequestSource {
   token: string;
@@ -210,25 +259,8 @@ export async function getGitHubPullRequestActivity(
   since: Date
 ): Promise<{ pullRequests: PullRequestActivity[]; failedProjects: string[] }> {
   const sinceMs = since.getTime();
-  const byName = new Map(projects.map((p) => [p.name.toLowerCase(), p]));
-  const namedRepos = new Set(
-    Object.values(source.projectRepos)
-      .flat()
-      .filter((entry) => !isOrgWildcard(entry))
-      .map((entry) => entry.toLowerCase())
-  );
-  const targets: Array<{ repo: string; project: string }> = [];
-  const seen = new Set<string>();
-  for (const [projectName, repos] of Object.entries(source.projectRepos)) {
-    const project = byName.get(projectName.toLowerCase());
-    if (!project) continue;
-    for (const repo of repos) {
-      const key = repo.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      targets.push({ repo, project: project.name });
-    }
-  }
+  const plan = pullRequestTargets(projects, source.projectRepos);
+  const { targets } = plan;
 
   const settled = await Promise.allSettled(
     targets.map(({ repo }) => {
@@ -252,9 +284,7 @@ export async function getGitHubPullRequestActivity(
     for (const pr of result.value) {
       const prRepo = wholeOrg ? repoFromUrl(pr.repository_url) : repo;
       if (!prRepo) continue;
-      if (wholeOrg && (namedRepos.has(prRepo.toLowerCase()) || seen.has(prRepo.toLowerCase()))) {
-        continue;
-      }
+      if (wholeOrg && skipForWildcard(prRepo, plan)) continue;
       const activity = gitHubActivity(pr, sinceMs);
       if (activity.length === 0 || !pr.user) continue;
       pullRequests.push({

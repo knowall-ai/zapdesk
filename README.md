@@ -38,6 +38,7 @@
 - **Email-to-Ticket** - Send emails to a configured mailbox to create tickets automatically
 - **Email Responses** - Replies to tickets email the requester via Exchange Online
 - **Zendesk-like UI** - Familiar interface with views, filters, and ticket management
+- **Pull requests** - Open pull requests from Azure DevOps and GitHub in one list, with what needs your review or action first
 
 ## Quick Start
 

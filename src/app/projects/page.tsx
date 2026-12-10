@@ -11,6 +11,12 @@ import Link from 'next/link';
 import { format } from 'date-fns';
 import type { Organization, SLALevel } from '@/types';
 import { useOrganization } from '@/components/providers/OrganizationProvider';
+import { useSourceFilter } from '@/components/providers/SourceProvider';
+import FailedProjectsNotice from '@/components/common/FailedProjectsNotice';
+import type { OpenPullRequestCountsResponse } from '@/types';
+
+/** How long the pull request counts may take before they show as unreadable. */
+const PR_COUNTS_TIMEOUT_MS = 60_000;
 
 interface ProjectWithSLA extends Organization {
   sla?: SLALevel;
@@ -26,6 +32,19 @@ export default function ProjectsPage() {
   const { selectedOrganization } = useOrganization();
   const [projects, setProjects] = useState<ProjectWithSLA[]>([]);
   const [loading, setLoading] = useState(true);
+  const { sourceFilter, sourceReady } = useSourceFilter();
+  /** Open pull request counts, for the organisation and sources in `key`; `error` when unreadable. */
+  const [prResult, setPrResult] = useState<{
+    key: string;
+    data?: OpenPullRequestCountsResponse;
+  } | null>(null);
+  const prKey = `${selectedOrganization?.accountName ?? ''}|${sourceFilter}`;
+  const prCounts = prResult?.key === prKey ? pullRequestCounts(prResult.data) : null;
+  // Failures that are not one project (a GitHub connection, `owner/*`) can
+  // be missing from any count, so they are said once above the table.
+  const prUnplaced = (prCounts?.failed ?? []).filter(
+    (name) => !projects.some((project) => project.name.toLowerCase() === name.toLowerCase())
+  );
 
   useEffect(() => {
     if (status === 'unauthenticated') {
@@ -66,6 +85,40 @@ export default function ProjectsPage() {
     // Use session?.hasDevOpsToken instead of session to avoid refetch on tab focus
   }, [session?.hasDevOpsToken, session?.user?.id, selectedOrganization]);
 
+  // Pull requests load on their own: they are slower than the project list,
+  // which should not wait for them.
+  useEffect(() => {
+    if (!session?.hasDevOpsToken || !selectedOrganization || !sourceReady) return;
+    const controller = new AbortController();
+    const key = `${selectedOrganization.accountName}|${sourceFilter}`;
+    // A backstop, so the cells cannot say "…" for ever: a timeout shows "?".
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, PR_COUNTS_TIMEOUT_MS);
+    const sources = sourceFilter === 'both' ? '' : `&sources=${sourceFilter}`;
+    fetch(`/api/devops/pull-requests?counts=1${sources}`, {
+      headers: { 'x-devops-org': selectedOrganization.accountName },
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`Pull requests: ${response.status}`);
+        setPrResult({ key, data: (await response.json()) as OpenPullRequestCountsResponse });
+      })
+      .catch((error: unknown) => {
+        // Aborted because the selection changed: a newer request answers.
+        if (controller.signal.aborted && !timedOut) return;
+        console.error('Failed to fetch pull request counts:', error);
+        setPrResult({ key });
+      })
+      .finally(() => clearTimeout(timer));
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [session?.hasDevOpsToken, selectedOrganization, sourceFilter, sourceReady]);
+
   if (status === 'loading') {
     return (
       <MainLayout>
@@ -101,6 +154,13 @@ export default function ProjectsPage() {
             </a>
           )}
         </div>
+
+        <FailedProjectsNotice
+          projects={prUnplaced}
+          subject="Pull request counts"
+          what="pull requests"
+          className="mb-4"
+        />
 
         {/* Count */}
         <p className="mb-4 text-sm" style={{ color: 'var(--text-muted)' }}>
@@ -139,6 +199,13 @@ export default function ProjectsPage() {
                 <th
                   className="px-4 py-3 text-center text-xs font-medium uppercase"
                   style={{ color: 'var(--text-muted)' }}
+                  title="Open pull requests in Azure DevOps and GitHub"
+                >
+                  PRs
+                </th>
+                <th
+                  className="px-4 py-3 text-center text-xs font-medium uppercase"
+                  style={{ color: 'var(--text-muted)' }}
                 >
                   Epics
                 </th>
@@ -159,14 +226,14 @@ export default function ProjectsPage() {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-12">
+                  <td colSpan={8} className="px-4 py-12">
                     <LoadingSpinner size="lg" message="Loading projects..." />
                   </td>
                 </tr>
               ) : projects.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={7}
+                    colSpan={8}
                     className="px-4 py-8 text-center"
                     style={{ color: 'var(--text-muted)' }}
                   >
@@ -240,6 +307,9 @@ export default function ProjectsPage() {
                       )}
                     </td>
                     <td className="px-4 py-3 text-center">
+                      <PullRequestCount name={project.name} counts={prCounts} />
+                    </td>
+                    <td className="px-4 py-3 text-center">
                       {project.epicCount !== undefined && project.epicCount > 0 ? (
                         <Link
                           href={`/projects/${project.id}/epics`}
@@ -278,5 +348,78 @@ export default function ProjectsPage() {
         </div>
       </div>
     </MainLayout>
+  );
+}
+
+interface PullRequestCounts {
+  /** Lower-cased project name to its count. */
+  byProject: Map<string, number>;
+  /** Lower-cased names of projects whose counts are incomplete. */
+  failedSet: Set<string>;
+  truncatedSet: Set<string>;
+  /** As the server named them, for the notice. */
+  failed: string[];
+  /** The whole request failed, so no count can be trusted. */
+  unknown: boolean;
+}
+
+function pullRequestCounts(data?: OpenPullRequestCountsResponse): PullRequestCounts {
+  const lower = (names: string[] = []) => new Set(names.map((name) => name.toLowerCase()));
+  return {
+    byProject: new Map(
+      Object.entries(data?.counts ?? {}).map(([name, count]) => [name.toLowerCase(), count])
+    ),
+    failedSet: lower(data?.failedProjects),
+    truncatedSet: lower(data?.truncatedProjects),
+    failed: data?.failedProjects ?? [],
+    unknown: !data,
+  };
+}
+
+/** A project's open pull requests, linking to them on the Pull requests page. */
+function PullRequestCount({ name, counts }: { name: string; counts: PullRequestCounts | null }) {
+  if (!counts) {
+    return (
+      <span className="text-sm" style={{ color: 'var(--text-muted)' }} aria-label="Loading">
+        …
+      </span>
+    );
+  }
+  const key = name.toLowerCase();
+  if (counts.unknown || counts.failedSet.has(key)) {
+    return (
+      <span
+        className="text-sm"
+        style={{ color: 'var(--warning)' }}
+        title="Could not read this project's pull requests"
+      >
+        ?
+      </span>
+    );
+  }
+  const count = counts.byProject.get(key) ?? 0;
+  const more = counts.truncatedSet.has(key);
+  // A cut-off list can hide this project's pull requests even at 0, so that
+  // shows as "0+" rather than a confirmed 0.
+  if (count === 0 && !more) {
+    return (
+      <span className="text-sm" style={{ color: 'var(--text-muted)' }}>
+        0
+      </span>
+    );
+  }
+  return (
+    <Link
+      href={`/pull-requests?view=all&project=${encodeURIComponent(name)}`}
+      className="badge-brand inline-flex h-6 min-w-6 items-center justify-center rounded-full px-2 text-sm font-medium transition-colors hover:opacity-80"
+      title={
+        more
+          ? `At least ${count} open pull requests: only the newest were read`
+          : `${count} open pull request${count === 1 ? '' : 's'}`
+      }
+    >
+      {count}
+      {more ? '+' : ''}
+    </Link>
   );
 }
