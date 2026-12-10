@@ -14,11 +14,13 @@ interface DevOpsAccount {
  *
  * @param accessToken - User's OAuth access token
  * @param requestedOrg - Organization name from x-devops-org header
+ * @param signal - Optional: cancels both reads and their bodies, e.g. at a deadline
  * @returns true if user has access, false otherwise
  */
 export async function validateOrganizationAccess(
   accessToken: string,
-  requestedOrg: string
+  requestedOrg: string,
+  signal?: AbortSignal
 ): Promise<boolean> {
   try {
     // Get user's profile to get their member ID
@@ -29,6 +31,7 @@ export async function validateOrganizationAccess(
           Authorization: `Bearer ${accessToken}`,
           'Content-Type': 'application/json',
         },
+        signal,
       }
     );
 
@@ -48,6 +51,7 @@ export async function validateOrganizationAccess(
           Authorization: `Bearer ${accessToken}`,
           'Content-Type': 'application/json',
         },
+        signal,
       }
     );
 

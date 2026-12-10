@@ -3,6 +3,7 @@ import {
   countPullRequestViews,
   filterPullRequests,
   parsePullRequestView,
+  parseRepositoryFilter,
 } from './pull-request-filters';
 import type { OpenPullRequest } from '@/types';
 
@@ -71,5 +72,38 @@ describe('countPullRequestViews', () => {
       mine: 2,
       all: 4,
     });
+  });
+});
+
+describe('repository filter', () => {
+  const repos = [
+    pr({ id: 1, source: 'github', repository: 'contoso-labs/portal' }),
+    pr({ id: 2, source: 'github', repository: 'contoso-labs/portal-api' }),
+    pr({ id: 3, source: 'github', repository: 'contoso-labs/docs' }),
+    pr({ id: 4, source: 'github', repository: 'fabrikam/portal' }),
+    pr({ id: 5, source: 'devops', repository: 'contoso-labs/portal' }),
+  ];
+  const ids = (repo: string, except = '') =>
+    filterPullRequests(repos, {
+      view: 'all',
+      project: '',
+      query: '',
+      showDrafts: true,
+      repository: parseRepositoryFilter(repo, except),
+    })
+      .map((p) => p.id)
+      .sort();
+
+  it('matches one GitHub repository exactly, not one with a longer name', () => {
+    expect(ids('Contoso-Labs/Portal')).toEqual([1]);
+  });
+
+  it('matches every repository of an owner/* row except those with rows of their own', () => {
+    expect(ids('contoso-labs/*', 'contoso-labs/portal, contoso-labs/docs')).toEqual([2]);
+  });
+
+  it('is off without a repository', () => {
+    expect(parseRepositoryFilter(null, 'x')).toBeUndefined();
+    expect(parseRepositoryFilter('  ', null)).toBeUndefined();
   });
 });

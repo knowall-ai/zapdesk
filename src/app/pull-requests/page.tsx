@@ -4,9 +4,9 @@ import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useSession } from 'next-auth/react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { formatDistanceToNow } from 'date-fns';
-import { CheckCircle2, Circle, Clock, ExternalLink, Github, Search, XCircle } from 'lucide-react';
+import { CheckCircle2, Circle, Clock, ExternalLink, Search, XCircle } from 'lucide-react';
 import { MainLayout } from '@/components/layout';
-import { Avatar, AzureDevOpsIcon, LoadingSpinner } from '@/components/common';
+import { Avatar, LoadingSpinner, SourceMark } from '@/components/common';
 import FailedProjectsNotice from '@/components/common/FailedProjectsNotice';
 import { useOrganization } from '@/components/providers/OrganizationProvider';
 import { useSourceFilter } from '@/components/providers/SourceProvider';
@@ -14,15 +14,11 @@ import { loginHref } from '@/lib/login-redirect';
 import {
   countPullRequestViews,
   filterPullRequests,
+  parseRepositoryFilter,
   parsePullRequestView,
   type PullRequestView,
 } from '@/lib/pull-request-filters';
-import type {
-  OpenPullRequest,
-  OpenPullRequestsResponse,
-  PullRequestAttention,
-  PullRequestReviewer,
-} from '@/types';
+import type { OpenPullRequestsResponse, PullRequestAttention, PullRequestReviewer } from '@/types';
 
 const VIEW_LABELS: Record<PullRequestView, string> = {
   attention: 'Needs my attention',
@@ -56,18 +52,6 @@ const REVIEW_STATE: Record<
     color: 'var(--priority-urgent)',
   },
 };
-
-function SourceMark({ source }: { source: OpenPullRequest['source'] }) {
-  return source === 'github' ? (
-    <span title="GitHub" aria-label="GitHub" className="inline-flex">
-      <Github size={16} style={{ color: 'var(--text-secondary)' }} />
-    </span>
-  ) : (
-    <span title="Azure DevOps" aria-label="Azure DevOps" className="inline-flex">
-      <AzureDevOpsIcon size={16} />
-    </span>
-  );
-}
 
 function Reviewers({
   reviewers,
@@ -142,6 +126,7 @@ function PullRequestsPageContent() {
   const view = parsePullRequestView(searchParams.get('view'));
   const project = searchParams.get('project') ?? '';
   const [query, setQuery] = useState(searchParams.get('q') ?? '');
+  const repository = parseRepositoryFilter(searchParams.get('repo'), searchParams.get('except'));
   const [showDrafts, setShowDrafts] = useState(true);
 
   useEffect(() => {
@@ -188,8 +173,22 @@ function PullRequestsPageContent() {
     return [...names].sort((a, b) => a.localeCompare(b));
   }, [pullRequests, project]);
   const reviewsUnknown = pullRequests.filter((pr) => pr.reviewsUnknown).length;
-  const shown = filterPullRequests(pullRequests, { view, project, query, showDrafts });
-  const counts = countPullRequestViews(pullRequests, { project, query, showDrafts });
+  const shown = filterPullRequests(pullRequests, {
+    view,
+    project,
+    query,
+    showDrafts,
+    repository,
+  });
+  const counts = countPullRequestViews(pullRequests, { project, query, showDrafts, repository });
+  /** Drop the repository filter, keeping the others. */
+  const clearRepository = () => {
+    const params = new URLSearchParams(searchParams.toString());
+    params.delete('repo');
+    params.delete('except');
+    const search = params.toString();
+    router.replace(`/pull-requests${search ? `?${search}` : ''}`, { scroll: false });
+  };
 
   if (status === 'loading' || !session) {
     return (
@@ -289,6 +288,26 @@ function PullRequestsPageContent() {
             />
             Show drafts
           </label>
+          {repository && (
+            <span
+              className="badge-brand-subtle inline-flex items-center gap-1 rounded-full py-0.5 pr-1 pl-2 text-sm"
+              data-testid="repository-filter"
+            >
+              Repository:{' '}
+              {repository.repo.endsWith('/*')
+                ? `all ${repository.repo.slice(0, -2)} repositories`
+                : repository.repo}
+              <button
+                type="button"
+                onClick={clearRepository}
+                className="rounded-full px-1 hover:opacity-80"
+                aria-label="Show every repository"
+                title="Show every repository"
+              >
+                ×
+              </button>
+            </span>
+          )}
         </div>
 
         <FailedProjectsNotice

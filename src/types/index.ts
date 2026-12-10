@@ -832,8 +832,31 @@ export interface OpenPullRequestsResponse {
 export interface OpenPullRequestCountsResponse {
   /** Project name to its count of open pull requests. */
   counts: Record<string, number>;
+  /**
+   * Open GitHub pull requests per repository, keyed `project/owner/repo` in
+   * lower case, so each repository row on the Projects page has its own count.
+   */
+  repoCounts: Record<string, number>;
   failedProjects: string[];
   truncatedProjects: string[];
+}
+
+/** A GitHub repository shown under its Azure DevOps project on the Projects page. */
+export interface ProjectGitHubRepo {
+  /** The DevOps project it is mapped to. */
+  project: string;
+  /** `owner/repo`, or `owner/*` for every repository of a GitHub organisation. */
+  repo: string;
+  /** True for `owner/*`. */
+  wholeOrg: boolean;
+  /** Where it opens on GitHub. */
+  url: string;
+}
+
+export interface ProjectGitHubReposResponse {
+  repos: ProjectGitHubRepo[];
+  /** GitHub connections that could not be read, so their repositories are missing. */
+  failed: string[];
 }
 
 /** A column definition pulled from DevOps state configuration */
