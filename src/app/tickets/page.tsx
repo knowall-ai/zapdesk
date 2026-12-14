@@ -299,6 +299,37 @@ function TicketsPageContent() {
     [tickets, selectedTicket]
   );
 
+  /**
+   * Writes a change to a GitHub issue. The toast for a failure is shown here,
+   * then the error is rethrown so the dialog keeps its own state.
+   */
+  const updateGitHubIssue = useCallback(
+    async (ticket: Ticket, change: { status?: string; title?: string }) => {
+      try {
+        if (!ticket.sourceRef || !selectedOrganization) {
+          throw new Error('Failed to update the GitHub issue');
+        }
+        const response = await fetch('/api/github/issue', {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-devops-org': selectedOrganization.accountName,
+          },
+          body: JSON.stringify({ ref: ticket.sourceRef, ...change }),
+        });
+        if (!response.ok) {
+          const problem = (await response.json().catch(() => ({}))) as { error?: string };
+          throw new Error(problem.error || 'Failed to update the GitHub issue');
+        }
+      } catch (error) {
+        console.error('Failed to update GitHub issue:', error);
+        toast.error(error instanceof Error ? error.message : 'Failed to update the GitHub issue');
+        throw error;
+      }
+    },
+    [selectedOrganization]
+  );
+
   const handleTicketStateChange = useCallback(
     async (
       ticketId: number,
@@ -401,11 +432,35 @@ function TicketsPageContent() {
    */
   const handleDialogStateChange = useCallback(
     async (workItemId: number, state: string, additionalFields?: Record<string, string>) => {
+      const open = selectedTicket?.id === workItemId ? selectedTicket : undefined;
+
+      // A GitHub issue's status is written to GitHub, as the Kanban page does
+      // (#566). Sent to the DevOps state route, its negative id was refused
+      // with "Invalid ticket ID".
+      if (open?.source === 'github') {
+        await updateGitHubIssue(open, { status: state });
+        const applied = { devOpsState: state, status: state as Ticket['status'] };
+        setTickets((prev) =>
+          prev.map((t) =>
+            t.source === 'github' && t.sourceRef === open.sourceRef ? { ...t, ...applied } : t
+          )
+        );
+        // Only if the issue is still the open one: another may have been
+        // opened while this save was on its way.
+        setSelectedTicket((prev) =>
+          prev?.source === 'github' && prev.sourceRef === open.sourceRef
+            ? { ...prev, ...applied }
+            : prev
+        );
+        toast.success(`Status updated to "${state}"`);
+        return;
+      }
+
       await handleTicketStateChange(workItemId, state, additionalFields);
       // Update the selected ticket's state in the dialog
       setSelectedTicket((prev) => (prev ? { ...prev, devOpsState: state } : null));
     },
-    [handleTicketStateChange]
+    [handleTicketStateChange, selectedTicket, updateGitHubIssue]
   );
 
   /**
@@ -685,6 +740,25 @@ function TicketsPageContent() {
 
   const handleWorkItemUpdate = useCallback(
     async (workItemId: number, updates: WorkItemEdits) => {
+      // A GitHub issue's title is written to GitHub; its body is not, as on
+      // the Kanban page: GitHub keeps Markdown and the editor writes HTML.
+      const open = selectedTicket?.id === workItemId ? selectedTicket : undefined;
+      if (open?.source === 'github') {
+        if (updates.title === undefined) return;
+        const title = updates.title;
+        await updateGitHubIssue(open, { title });
+        setTickets((prev) =>
+          prev.map((t) =>
+            t.source === 'github' && t.sourceRef === open.sourceRef ? { ...t, title } : t
+          )
+        );
+        setSelectedTicket((prev) =>
+          prev?.source === 'github' && prev.sourceRef === open.sourceRef ? { ...prev, title } : prev
+        );
+        toast.success('Title updated');
+        return;
+      }
+
       const ticket = findTicket(workItemId);
       if (!ticket || !selectedOrganization) return;
       try {
@@ -730,7 +804,7 @@ function TicketsPageContent() {
         throw error;
       }
     },
-    [findTicket, selectedOrganization]
+    [findTicket, selectedOrganization, selectedTicket, updateGitHubIssue]
   );
 
   if (status === 'loading' || loading) {

@@ -659,6 +659,10 @@ export interface WorkItem {
   resolvedReason?: string;
   // Customer's response on a Question work item (Custom.CustomerResponse)
   customerResponse?: string;
+  // A Bug's Repro Steps and System Info. DevOps keeps a Bug's text here, not
+  // in Description, so without them the dialog showed a Bug as empty.
+  reproSteps?: string;
+  systemInfo?: string;
   // Who approved the work item and when (Custom.ApprovedBy / ApprovedDate).
   approvedBy?: User;
   approvedDate?: Date;
