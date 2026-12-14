@@ -427,6 +427,27 @@ export default function TicketDetailPage() {
     }
   };
 
+  // Required fields the item is missing, without which DevOps refuses every
+  // other save to it (#781). The form shows why a refusal happened itself, so
+  // there is no toast for one.
+  const handleRequiredFieldsSave = async (additionalFields: Record<string, string>) => {
+    if (!ticket) return;
+    const response = await fetch(`/api/devops/tickets/${ticketId}`, {
+      method: 'PATCH',
+      headers: orgHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        additionalFields,
+        project: ticket.project,
+        workItemType: ticket.workItemType,
+      }),
+    });
+    if (!response.ok) {
+      throw new Error(await responseErrorMessage(response, 'the required fields', 'update'));
+    }
+    await fetchTicket();
+    toast.success('Required fields saved');
+  };
+
   const handleApprovalChange = async (update: ApprovalUpdate) => {
     if (!ticket) return;
     try {
@@ -542,6 +563,7 @@ export default function TicketDetailPage() {
         onTitleChange={handleTitleChange}
         onResolutionChange={handleResolutionChange}
         onMitigationChange={handleMitigationChange}
+        onRequiredFieldsSave={ticket.source === 'github' ? undefined : handleRequiredFieldsSave}
         onEffortChange={handleEffortChange}
         onApprovalChange={handleApprovalChange}
         onUploadAttachment={handleUploadAttachment}

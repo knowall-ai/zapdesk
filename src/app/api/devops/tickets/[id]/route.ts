@@ -18,6 +18,12 @@ import type { TicketFieldChange } from '@/lib/email-templates';
 import { titleProblem } from '@/lib/ticket-title';
 import { updateFailureStatus } from '@/lib/devops-error';
 import { InlineImageError, uploadInlineImages } from '@/lib/inline-images';
+import {
+  describeMissingFields,
+  parseAdditionalFields,
+  EDIT_RESERVED_FIELDS,
+  type FieldContext,
+} from '@/lib/required-field-values';
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -37,6 +43,7 @@ const PATCH_FIELDS = new Set([
   'remainingWork',
   'approvedBy',
   'approvedDate',
+  'additionalFields',
 ]);
 
 /** A calendar day, as a date input gives it. */
@@ -196,6 +203,7 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
  * 500 otherwise.
  */
 export async function PATCH(request: NextRequest, { params }: RouteParams) {
+  let refusal: FieldContext | undefined;
   try {
     const session = await getServerSessionWithToken();
 
@@ -293,6 +301,13 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
       );
     }
 
+    // Required fields filled in from the edit form (#781). Checked before the
+    // project lookup, so bad input costs no DevOps request.
+    const parsedFields = parseAdditionalFields(body.additionalFields, EDIT_RESERVED_FIELDS);
+    if ('error' in parsedFields) {
+      return NextResponse.json({ error: parsedFields.error }, { status: 400 });
+    }
+
     const {
       assignee,
       assignToMe,
@@ -323,6 +338,17 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
       projectName = found.project.name;
     }
 
+    // Enough to describe the fields a refusal names, so the edit form can
+    // draw a control for each (#781).
+    if (typeof workItemType === 'string' && workItemType) {
+      refusal = {
+        accessToken: session.accessToken,
+        organization: devopsService.organizationName,
+        project: projectName,
+        workItemType,
+      };
+    }
+
     // Build updates object
     const updates: {
       assignee?: string | null;
@@ -337,7 +363,12 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
       remainingWork?: number;
       approvedBy?: string | null;
       approvedDate?: string | null;
+      additionalFields?: Record<string, string>;
     } = {};
+
+    if (Object.keys(parsedFields.fields).length > 0) {
+      updates.additionalFields = parsedFields.fields;
+    }
 
     if (approvedBy !== undefined) {
       updates.approvedBy = approvedBy === null ? null : approvedBy.trim();
@@ -526,8 +557,16 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     // update" toast. DevOpsApiError messages are already written for the
     // user; anything else is unexpected and its text is not.
     if (error instanceof DevOpsApiError) {
+      // A rule that refused an empty field names it. Hand the fields back so
+      // the edit form can ask for them and save again (#781).
+      const missingFields =
+        error.status === 400
+          ? await describeMissingFields(error.missingFields, refusal, EDIT_RESERVED_FIELDS)
+          : [];
       return NextResponse.json(
-        { error: error.message },
+        missingFields.length > 0
+          ? { error: error.message, missingFields }
+          : { error: error.message },
         { status: updateFailureStatus(error.status) }
       );
     }

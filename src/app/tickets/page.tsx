@@ -29,7 +29,14 @@ import {
   missingFieldsProjectInBody,
 } from '@/lib/missing-fields-error';
 import { gitHubTruncationMessage } from '@/lib/github-truncation';
-import type { Ticket, WorkItem, User, WorkItemType, EffortHoursUpdate } from '@/types';
+import type {
+  Ticket,
+  WorkItem,
+  User,
+  WorkItemType,
+  EffortHoursUpdate,
+  WorkItemEdits,
+} from '@/types';
 
 type TicketJson = Ticket & { createdAt: string; updatedAt: string };
 
@@ -677,15 +684,7 @@ function TicketsPageContent() {
   );
 
   const handleWorkItemUpdate = useCallback(
-    async (
-      workItemId: number,
-      updates: {
-        title?: string;
-        description?: string;
-        resolution?: string;
-        mitigation?: string;
-      }
-    ) => {
+    async (workItemId: number, updates: WorkItemEdits) => {
       const ticket = findTicket(workItemId);
       if (!ticket || !selectedOrganization) return;
       try {
@@ -718,6 +717,7 @@ function TicketsPageContent() {
           description: 'Description',
           resolution: 'Resolution',
           mitigation: 'Mitigation',
+          additionalFields: 'Required fields',
         };
         const changedKey = (Object.keys(updates) as Array<keyof typeof updates>).find(
           (k) => updates[k] !== undefined

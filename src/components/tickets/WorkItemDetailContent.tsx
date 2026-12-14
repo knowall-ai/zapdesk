@@ -1,9 +1,9 @@
 'use client';
 
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { format } from 'date-fns';
 import { Pencil, Check, X, Loader2 } from 'lucide-react';
-import type { WorkItem, TicketComment, Attachment } from '@/types';
+import type { WorkItem, WorkItemEdits, TicketComment, Attachment } from '@/types';
 import {
   getTemplateConfig,
   hasMitigationField,
@@ -16,6 +16,7 @@ import Avatar from '../common/Avatar';
 import CommentSection from './CommentSection';
 import AttachmentList from './AttachmentList';
 import ZapDialog from './ZapDialog';
+import MissingRequiredFields from './MissingRequiredFields';
 
 interface WorkItemDetailContentProps {
   workItem: WorkItem;
@@ -25,29 +26,46 @@ interface WorkItemDetailContentProps {
   isLoadingComments?: boolean;
   onAddComment?: (comment: string, isInternal?: boolean) => Promise<void>;
   onUploadAttachment?: (file: File) => Promise<Attachment>;
-  onUpdate?: (updates: {
-    title?: string;
-    description?: string;
-    resolution?: string;
-    mitigation?: string;
-  }) => Promise<void>;
+  onUpdate?: (updates: WorkItemEdits) => Promise<void>;
   onZapSent?: (amount: number, message: string) => void | Promise<void>;
   showRequester?: boolean;
   compact?: boolean;
   processTemplate?: string;
 }
 
+/** What to tell the user about a refused save. */
+function saveErrorMessage(err: unknown): string {
+  return err instanceof Error && err.message ? err.message : 'Could not save the change.';
+}
+
+/**
+ * Why a save was refused, under the field that was being saved. It used to go
+ * to the console only, so a refused save looked like a Save button that did
+ * nothing (#781).
+ */
+function SaveError({ message }: { message: string }) {
+  return (
+    <p role="alert" className="mt-2 text-sm" style={{ color: 'var(--priority-urgent)' }}>
+      {message}
+    </p>
+  );
+}
+
 /** The Resolution field: read-only sanitised HTML, or an editor when editing. */
 function ResolutionField({
   workItem,
   onUpdate,
+  onSaveFailed,
 }: {
   workItem: WorkItem;
   onUpdate?: (updates: { resolution?: string }) => Promise<void>;
+  /** A save was refused: look again for missing required fields (#781). */
+  onSaveFailed?: () => void;
 }) {
   const [isEditing, setIsEditing] = useState(false);
   const [editValue, setEditValue] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const handleStartEdit = () => {
     // Strip HTML for editing
@@ -59,10 +77,13 @@ function ResolutionField({
     if (!onUpdate) return;
     setIsSaving(true);
     try {
+      setSaveError(null);
       await onUpdate({ resolution: editValue });
       setIsEditing(false);
     } catch (err) {
       console.error('Failed to save resolution:', err);
+      setSaveError(saveErrorMessage(err));
+      onSaveFailed?.();
     } finally {
       setIsSaving(false);
     }
@@ -71,6 +92,7 @@ function ResolutionField({
   const handleCancel = () => {
     setIsEditing(false);
     setEditValue('');
+    setSaveError(null);
   };
 
   return (
@@ -143,6 +165,7 @@ function ResolutionField({
           No resolution
         </button>
       )}
+      {saveError && <SaveError message={saveError} />}
     </div>
   );
 }
@@ -151,13 +174,17 @@ function ResolutionField({
 function MitigationField({
   workItem,
   onUpdate,
+  onSaveFailed,
 }: {
   workItem: WorkItem;
   onUpdate?: (updates: { mitigation?: string }) => Promise<void>;
+  /** A save was refused: look again for missing required fields (#781). */
+  onSaveFailed?: () => void;
 }) {
   const [isEditing, setIsEditing] = useState(false);
   const [editValue, setEditValue] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const handleStartEdit = () => {
     setEditValue(htmlToPlainText(workItem.mitigation));
@@ -168,10 +195,13 @@ function MitigationField({
     if (!onUpdate) return;
     setIsSaving(true);
     try {
+      setSaveError(null);
       await onUpdate({ mitigation: editValue });
       setIsEditing(false);
     } catch (err) {
       console.error('Failed to save mitigation:', err);
+      setSaveError(saveErrorMessage(err));
+      onSaveFailed?.();
     } finally {
       setIsSaving(false);
     }
@@ -180,6 +210,7 @@ function MitigationField({
   const handleCancel = () => {
     setIsEditing(false);
     setEditValue('');
+    setSaveError(null);
   };
 
   return (
@@ -248,6 +279,7 @@ function MitigationField({
           No mitigation — click to add
         </button>
       )}
+      {saveError && <SaveError message={saveError} />}
     </div>
   );
 }
@@ -290,6 +322,27 @@ export default function WorkItemDetailContent({
   const [editTitle, setEditTitle] = useState('');
   const [editDescription, setEditDescription] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  // A refused save is checked again for missing required fields, and the form
+  // for them opens if any are found (#781).
+  const [recheck, setRecheck] = useState(0);
+  const [openWhenFound, setOpenWhenFound] = useState(false);
+  const handleSaveFailed = useCallback(() => {
+    setOpenWhenFound(true);
+    setRecheck((n) => n + 1);
+  }, []);
+  const handleSaveMissingFields = useCallback(
+    async (additionalFields: Record<string, string>) => {
+      if (!onUpdate) return;
+      await onUpdate({ additionalFields });
+      setOpenWhenFound(false);
+      setRecheck((n) => n + 1);
+    },
+    [onUpdate]
+  );
+  const checksMissingFields =
+    Boolean(onUpdate) && workItem.source !== 'github' && !!workItem.project;
 
   const handleStartEdit = () => {
     setEditTitle(workItem.title);
@@ -299,6 +352,7 @@ export default function WorkItemDetailContent({
 
   const handleCancelEdit = () => {
     setIsEditing(false);
+    setSaveError(null);
     setEditTitle('');
     setEditDescription('');
   };
@@ -315,12 +369,15 @@ export default function WorkItemDetailContent({
       if (editDescription !== originalText) {
         updates.description = editDescription;
       }
+      setSaveError(null);
       if (Object.keys(updates).length > 0) {
         await onUpdate(updates);
       }
       setIsEditing(false);
     } catch (err) {
       console.error('Failed to save changes:', err);
+      setSaveError(saveErrorMessage(err));
+      handleSaveFailed();
     } finally {
       setIsSaving(false);
     }
@@ -456,9 +513,28 @@ export default function WorkItemDetailContent({
         </div>
       )}
 
+      {saveError && <SaveError message={saveError} />}
+
+      {/* Required fields the item is missing, which DevOps refuses every save
+          without (#781). */}
+      {checksMissingFields && (
+        <MissingRequiredFields
+          workItemId={workItem.id}
+          project={workItem.project}
+          workItemType={workItem.workItemType}
+          checkKey={`${recheck}-${String(workItem.updatedAt)}`}
+          openWhenFound={openWhenFound}
+          onSave={handleSaveMissingFields}
+        />
+      )}
+
       {/* Resolution (editable) - only for work item types that support it */}
-      {showResolution && <ResolutionField workItem={workItem} onUpdate={onUpdate} />}
-      {showMitigation && <MitigationField workItem={workItem} onUpdate={onUpdate} />}
+      {showResolution && (
+        <ResolutionField workItem={workItem} onUpdate={onUpdate} onSaveFailed={handleSaveFailed} />
+      )}
+      {showMitigation && (
+        <MitigationField workItem={workItem} onUpdate={onUpdate} onSaveFailed={handleSaveFailed} />
+      )}
 
       {/* Attachments. Hidden when there are none -- an empty panel on the many
           work items that have no files would be noise. When there are files it

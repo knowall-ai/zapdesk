@@ -289,6 +289,56 @@ describe('PATCH /api/devops/tickets/[id]', () => {
     expect(body.error).toBe('Azure DevOps rejected the change: TF401320: Rule Error');
   });
 
+  // #781: the edit form fills in required fields the item is missing.
+  it('saves required fields sent with the edit', async () => {
+    updateTicketFields.mockResolvedValue(workItem({}));
+
+    const { status } = await patch({
+      project: 'Internal',
+      resolution: 'Fixed',
+      additionalFields: { 'Microsoft.VSTS.Common.Severity': '3 - Medium', 'Custom.FoundBy': '' },
+    });
+
+    expect(status).toBe(200);
+    expect(updateTicketFields).toHaveBeenCalledWith('Internal', 7, {
+      resolution: 'Fixed',
+      additionalFields: { 'Microsoft.VSTS.Common.Severity': '3 - Medium' },
+    });
+  });
+
+  it('refuses a required field the edit form may not set, before asking DevOps', async () => {
+    const { status, body } = await patch({
+      project: 'Internal',
+      additionalFields: { 'System.State': 'Closed' },
+    });
+
+    expect(status).toBe(400);
+    expect(body.error).toBe('System.State cannot be set through this route');
+    expect(updateTicketFields).not.toHaveBeenCalled();
+  });
+
+  it('names the empty fields a refused save needs, so the form can ask for them', async () => {
+    const { DevOpsApiError } = await import('./devops');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    updateTicketFields.mockRejectedValue(
+      new DevOpsApiError(400, 'Azure DevOps rejected the change: TF401320: Rule Error', [
+        'Microsoft.VSTS.Common.Severity',
+        'System.State',
+      ])
+    );
+
+    const { status, body } = await patch({ project: 'Internal', resolution: 'Fixed' });
+
+    expect(status).toBe(400);
+    expect(body.missingFields).toEqual([
+      {
+        referenceName: 'Microsoft.VSTS.Common.Severity',
+        name: 'Microsoft.VSTS.Common.Severity',
+        type: 'string',
+      },
+    ]);
+  });
+
   it('keeps an expired DevOps token a 401, so the UI can say to reload', async () => {
     const { DevOpsApiError } = await import('./devops');
     vi.spyOn(console, 'error').mockImplementation(() => {});

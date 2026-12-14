@@ -59,6 +59,7 @@ import FileIcon from '../common/FileIcon';
 import ZapDialog from './ZapDialog';
 import AttachmentList from './AttachmentList';
 import EffortHoursField from './EffortHoursField';
+import MissingRequiredFields from './MissingRequiredFields';
 import ApprovalField, { type ApprovalUpdate } from './ApprovalField';
 import TicketHistory from './TicketHistory';
 import RequiredFieldsDialog from './RequiredFieldsDialog';
@@ -98,6 +99,11 @@ interface TicketDetailProps {
   onTitleChange?: (title: string) => Promise<void>;
   onResolutionChange?: (resolution: string) => Promise<void>;
   onMitigationChange?: (mitigation: string) => Promise<void>;
+  /**
+   * Save required fields the item is missing (#781). Absent: the notice and
+   * its form are not shown.
+   */
+  onRequiredFieldsSave?: (fields: Record<string, string>) => Promise<void>;
   onEffortChange?: (hours: EffortHoursUpdate) => Promise<void>;
   /** Absent: Approved By and Approved Date are read-only. */
   onApprovalChange?: (update: ApprovalUpdate) => Promise<void>;
@@ -139,6 +145,7 @@ export default function TicketDetail({
   onTitleChange,
   onResolutionChange,
   onMitigationChange,
+  onRequiredFieldsSave,
   onEffortChange,
   onApprovalChange,
   onUploadAttachment,
@@ -147,6 +154,14 @@ export default function TicketDetail({
   processTemplate,
 }: TicketDetailProps) {
   const router = useRouter();
+  // A refused save is checked again for missing required fields, and the form
+  // for them opens if any are found (#781).
+  const [missingFieldsCheck, setMissingFieldsCheck] = useState(0);
+  const [openMissingFields, setOpenMissingFields] = useState(false);
+  const recheckMissingFields = () => {
+    setOpenMissingFields(true);
+    setMissingFieldsCheck((n) => n + 1);
+  };
   const templateConfig = getTemplateConfig(processTemplate);
   const showResolution = hasResolutionField(ticket.workItemType, templateConfig);
   const showMitigation = hasMitigationField(ticket.workItemType, templateConfig);
@@ -698,6 +713,7 @@ export default function TicketDetail({
     } catch (error) {
       // The parent has already said so; staying in edit keeps the typing.
       console.error('Failed to save title:', error);
+      recheckMissingFields();
     } finally {
       setIsSavingTitle(false);
     }
@@ -761,6 +777,7 @@ export default function TicketDetail({
       setIsEditingDescription(false);
     } catch (error) {
       console.error('Failed to save description:', error);
+      recheckMissingFields();
     } finally {
       setIsSavingDescription(false);
     }
@@ -843,6 +860,7 @@ export default function TicketDetail({
       setIsEditingResolution(false);
     } catch (error) {
       console.error('Failed to save resolution:', error);
+      recheckMissingFields();
     } finally {
       setIsSavingResolution(false);
     }
@@ -866,6 +884,7 @@ export default function TicketDetail({
       setIsEditingMitigation(false);
     } catch (error) {
       console.error('Failed to save mitigation:', error);
+      recheckMissingFields();
     } finally {
       setIsSavingMitigation(false);
     }
@@ -1340,6 +1359,23 @@ export default function TicketDetail({
                   html={ticket.reproSteps}
                 />
               </div>
+            )}
+
+            {/* Required fields the item is missing, which DevOps refuses every
+                save without (#781). */}
+            {onRequiredFieldsSave && ticket.project && (
+              <MissingRequiredFields
+                workItemId={ticket.id}
+                project={ticket.project}
+                workItemType={ticket.workItemType}
+                checkKey={`${missingFieldsCheck}-${String(ticket.updatedAt)}`}
+                openWhenFound={openMissingFields}
+                onSave={async (fields) => {
+                  await onRequiredFieldsSave(fields);
+                  setOpenMissingFields(false);
+                  setMissingFieldsCheck((n) => n + 1);
+                }}
+              />
             )}
 
             {/* Resolution (editable) - only for work item types that support it */}

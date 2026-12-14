@@ -15,7 +15,7 @@ interface RequiredFieldsDialogProps {
    * (#651), and "Change to Todo … required for Todo work items" would be a
    * lie about what the user is doing.
    */
-  changing?: 'type' | 'state';
+  changing?: 'type' | 'state' | 'fields';
   requiredFields: RequiredField[];
   fieldValues: Record<string, string>;
   onFieldChange: (fieldRef: string, value: string) => void;
@@ -27,6 +27,8 @@ interface RequiredFieldsDialogProps {
   onConfirm: (options?: { skipOptional?: boolean }) => Promise<void>;
   onCancel: () => void;
   isUpdating: boolean;
+  /** Why the last attempt was refused, shown above the buttons. */
+  error?: string | null;
   // People picker support
   members: User[];
   /**
@@ -73,6 +75,7 @@ export default function RequiredFieldsDialog({
   onConfirm,
   onCancel,
   isUpdating,
+  error,
   members,
   membersLoading = false,
   memberSearch,
@@ -108,6 +111,12 @@ export default function RequiredFieldsDialog({
    * four lines tall; seen in the screenshots taken for #663.
    */
   const verb = changing === 'state' ? 'Move' : 'Change';
+  /**
+   * Filling in the fields an existing item is missing (#781) changes neither
+   * its type nor its state, so it is headed and confirmed as a save.
+   */
+  const heading = changing === 'fields' ? 'Fill in required fields' : `${verb} to ${targetType}`;
+  const confirmLabel = changing === 'fields' ? 'Save' : heading;
 
   const headingId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -236,7 +245,7 @@ export default function RequiredFieldsDialog({
             className="text-base font-semibold"
             style={{ color: 'var(--text-primary)' }}
           >
-            {`${verb} to ${targetType}`}
+            {heading}
           </h3>
           <button
             type="button"
@@ -257,7 +266,9 @@ export default function RequiredFieldsDialog({
               ? 'Add these now if you have them, or skip them and move the ticket:'
               : changing === 'state'
                 ? `${targetType} requires these before the ticket can move:`
-                : `The following fields are required for ${targetType} work items:`}
+                : changing === 'fields'
+                  ? `Azure DevOps requires these on every ${targetType} before it will save other changes:`
+                  : `The following fields are required for ${targetType} work items:`}
           </p>
 
           {requiredFields.map((field, index) => {
@@ -442,6 +453,12 @@ export default function RequiredFieldsDialog({
           })}
         </div>
 
+        {error && (
+          <p role="alert" className="px-4 pb-3 text-sm" style={{ color: 'var(--priority-urgent)' }}>
+            {error}
+          </p>
+        )}
+
         {/* Footer */}
         <div
           className="flex items-center justify-end gap-2 border-t px-4 py-3"
@@ -476,10 +493,10 @@ export default function RequiredFieldsDialog({
             {isUpdating ? (
               <span className="flex items-center gap-2">
                 <Loader2 size={14} className="animate-spin" />
-                {changing === 'state' ? 'Moving…' : 'Changing…'}
+                {changing === 'state' ? 'Moving…' : changing === 'fields' ? 'Saving…' : 'Changing…'}
               </span>
             ) : (
-              `${verb} to ${targetType}`
+              confirmLabel
             )}
           </button>
         </div>
