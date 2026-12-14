@@ -392,7 +392,8 @@ export default function WorkItemDetailDialog({
 
   // Re-verify ticket exists when user tabs back (e.g., after deleting in DevOps)
   useEffect(() => {
-    if (!isOpen || !workItem || !hasOrganization) return;
+    // A GitHub issue is not in DevOps, so DevOps cannot say whether it exists.
+    if (!isOpen || !workItem || !hasOrganization || gitHubRef) return;
 
     const handleVisibilityChange = async () => {
       if (document.visibilityState !== 'visible') return;
@@ -410,7 +411,7 @@ export default function WorkItemDetailDialog({
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [isOpen, workItem, fetchDevOps, hasOrganization, onClose, onDeleted]);
+  }, [isOpen, workItem, gitHubRef, fetchDevOps, hasOrganization, onClose, onDeleted]);
 
   if (!workItem) return null;
 

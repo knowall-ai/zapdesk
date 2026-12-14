@@ -499,6 +499,34 @@ export default function WorkItemDetailContent({
         </div>
       )}
 
+      {/* A Bug's Repro Steps and System Info, which is where DevOps keeps a
+          Bug's text and pictures. The full view showed them; this dialog did
+          not, so a Bug opened from a board looked empty. */}
+      {workItem.reproSteps && (
+        <div className="card mt-4 p-4">
+          <h3 className="mb-2 text-sm font-medium" style={{ color: 'var(--text-muted)' }}>
+            Repro Steps
+          </h3>
+          <UserHtml
+            className="prose prose-sm prose-invert user-content max-w-none"
+            style={{ color: 'var(--text-secondary)' }}
+            html={workItem.reproSteps}
+          />
+        </div>
+      )}
+      {workItem.systemInfo && (
+        <div className="card mt-4 p-4">
+          <h3 className="mb-2 text-sm font-medium" style={{ color: 'var(--text-muted)' }}>
+            System Info
+          </h3>
+          <UserHtml
+            className="prose prose-sm prose-invert user-content max-w-none"
+            style={{ color: 'var(--text-secondary)' }}
+            html={workItem.systemInfo}
+          />
+        </div>
+      )}
+
       {/* Customer Response — Question work items only (issue #398) */}
       {workItem.workItemType === 'Question' && workItem.customerResponse && (
         <div className="card mt-4 p-4">

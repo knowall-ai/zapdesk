@@ -374,6 +374,8 @@ export function ticketToWorkItem(ticket: Ticket): WorkItem {
     mitigation: ticket.mitigation,
     resolvedReason: ticket.resolvedReason,
     customerResponse: ticket.customerResponse,
+    reproSteps: ticket.reproSteps,
+    systemInfo: ticket.systemInfo,
     approvedBy: ticket.approvedBy,
     approvedDate: ticket.approvedDate,
     requester: ticket.requester,
