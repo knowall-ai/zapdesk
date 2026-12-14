@@ -240,3 +240,64 @@ describe('Tickets board drop', () => {
     expect(onChange).toHaveBeenCalledWith(2, 'New', 'Contoso');
   });
 });
+
+/**
+ * #780: when a drag cannot move an item, its edit form opens, so the user can
+ * deal with what stopped the move without leaving the board.
+ */
+describe('a blocked drag opens the item (#780)', () => {
+  async function renderWith(onTicketStateChange: () => Promise<void>) {
+    const onItemClick = vi.fn();
+    render(
+      <KanbanBoard
+        tickets={[ticket(2, 'Contoso', 'Active')]}
+        onTicketStateChange={onTicketStateChange}
+        onItemClick={onItemClick}
+        organization="Org"
+      />
+    );
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.length).toBeGreaterThanOrEqual(2));
+    await act(async () => {});
+    return onItemClick;
+  }
+
+  it('opens the item whose move DevOps refused', async () => {
+    const onItemClick = await renderWith(async () => {
+      throw new Error('TF401320: Rule Error for field Severity.');
+    });
+
+    await drop(2, 'Closed');
+
+    expect(toastError).toHaveBeenCalled();
+    expect(onItemClick).toHaveBeenCalledTimes(1);
+    expect(onItemClick).toHaveBeenCalledWith(expect.objectContaining({ id: 2 }));
+  });
+
+  it('opens the item dropped on a column its type has no state for', async () => {
+    const onItemClick = await renderWith(async () => {});
+
+    await drop(2, 'Resolved');
+
+    expect(onItemClick).toHaveBeenCalledWith(expect.objectContaining({ id: 2 }));
+  });
+
+  it('does not open the item when the move goes through', async () => {
+    const onItemClick = await renderWith(async () => {});
+
+    await drop(2, 'Closed');
+
+    expect(onItemClick).not.toHaveBeenCalled();
+  });
+
+  it('does not open the item when the user closed the required-fields dialog', async () => {
+    const { StateChangeCancelled } = await import('@/lib/state-change-cancelled');
+    const onItemClick = await renderWith(async () => {
+      throw new StateChangeCancelled();
+    });
+
+    await drop(2, 'Closed');
+
+    expect(toastError).not.toHaveBeenCalled();
+    expect(onItemClick).not.toHaveBeenCalled();
+  });
+});
