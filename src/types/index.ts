@@ -670,6 +670,18 @@ export interface WorkItem {
   organization?: Organization;
 }
 
+/**
+ * Changes saved from a work item's edit form. `additionalFields` holds the
+ * required fields the item is missing, by reference name (#781).
+ */
+export interface WorkItemEdits {
+  title?: string;
+  description?: string;
+  resolution?: string;
+  mitigation?: string;
+  additionalFields?: Record<string, string>;
+}
+
 // Treemap data structure for visualization
 export interface TreemapNode {
   name: string;

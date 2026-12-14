@@ -2065,9 +2065,18 @@ export class AzureDevOpsService {
       approvedBy?: string | null;
       /** A day, YYYY-MM-DD, to set; null to clear. */
       approvedDate?: string | null;
+      /**
+       * Fields the item's type requires, filled in from the edit form (#781).
+       * Already validated by the route: reference names, non-blank strings.
+       */
+      additionalFields?: Record<string, string>;
     }
   ): Promise<DevOpsWorkItem> {
     const patchDocument: Array<{ op: string; path: string; value: string | number | null }> = [];
+
+    for (const [field, value] of Object.entries(updates.additionalFields ?? {})) {
+      patchDocument.push({ op: 'add', path: `/fields/${field}`, value });
+    }
 
     // Approval, from the details panel. The day is stored as midnight UTC,
     // which is how the state-change dialog's date input has always saved it,
@@ -2253,9 +2262,18 @@ export class AzureDevOpsService {
         status: response.status,
         body: excerpt + (errorText.length > excerpt.length ? '… [truncated]' : ''),
       });
+      // Which fields a rule refused as empty, so the edit form can ask for
+      // them: a Bug with no Severity refuses every save, whatever it is (#781).
+      let missingFields: string[] = [];
+      try {
+        missingFields = missingFieldsFromRuleError(JSON.parse(errorText));
+      } catch {
+        // Not JSON; there is nothing to ask for.
+      }
       throw new DevOpsApiError(
         response.status,
-        describeUpdateFailure(response.status, devOpsErrorDetail(errorText))
+        describeUpdateFailure(response.status, devOpsErrorDetail(errorText)),
+        missingFields
       );
     }
 
