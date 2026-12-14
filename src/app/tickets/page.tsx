@@ -445,7 +445,13 @@ function TicketsPageContent() {
             t.source === 'github' && t.sourceRef === open.sourceRef ? { ...t, ...applied } : t
           )
         );
-        setSelectedTicket((prev) => (prev ? { ...prev, ...applied } : null));
+        // Only if the issue is still the open one: another may have been
+        // opened while this save was on its way.
+        setSelectedTicket((prev) =>
+          prev?.source === 'github' && prev.sourceRef === open.sourceRef
+            ? { ...prev, ...applied }
+            : prev
+        );
         toast.success(`Status updated to "${state}"`);
         return;
       }
@@ -746,7 +752,9 @@ function TicketsPageContent() {
             t.source === 'github' && t.sourceRef === open.sourceRef ? { ...t, title } : t
           )
         );
-        setSelectedTicket((prev) => (prev ? { ...prev, title } : null));
+        setSelectedTicket((prev) =>
+          prev?.source === 'github' && prev.sourceRef === open.sourceRef ? { ...prev, title } : prev
+        );
         toast.success('Title updated');
         return;
       }
