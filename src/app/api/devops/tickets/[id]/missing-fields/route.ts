@@ -26,6 +26,8 @@ import { describeMissingFields, EDIT_RESERVED_FIELDS } from '@/lib/required-fiel
 
 /** The edit form waits on nothing here, but an answer that never comes helps no one. */
 const UPSTREAM_TIMEOUT_MS = 10_000;
+/** Azure DevOps caps project names at 64 characters. */
+const MAX_PROJECT_LENGTH = 64;
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -40,16 +42,32 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       return NextResponse.json({ error: 'Invalid ticket ID' }, { status: 400 });
     }
 
+    const unknown = [...request.nextUrl.searchParams.keys()].filter((key) => key !== 'project');
+    if (unknown.length > 0) {
+      return NextResponse.json(
+        { error: `Unexpected query parameter(s): ${unknown.join(', ')}` },
+        { status: 400 }
+      );
+    }
     const project = (request.nextUrl.searchParams.get('project') || '').trim();
     if (!project) {
       return NextResponse.json({ error: 'A project is required' }, { status: 400 });
+    }
+    if (project.length > MAX_PROJECT_LENGTH) {
+      return NextResponse.json({ error: 'project is too long' }, { status: 400 });
     }
 
     const organization = request.headers.get('x-devops-org');
     if (!organization) {
       return NextResponse.json({ error: 'No organization specified' }, { status: 400 });
     }
-    if (!(await validateOrganizationAccess(session.accessToken, organization))) {
+    if (
+      !(await validateOrganizationAccess(
+        session.accessToken,
+        organization,
+        AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)
+      ))
+    ) {
       return NextResponse.json({ error: 'Access denied to the organization' }, { status: 403 });
     }
 

@@ -46,6 +46,17 @@ const PATCH_FIELDS = new Set([
   'additionalFields',
 ]);
 
+/**
+ * Required fields this route has its own key for, by reference name. Sent in
+ * `additionalFields`, they are moved to that key and checked like it.
+ */
+const DEDICATED_KEYS: Record<string, string> = {
+  'Custom.ApprovedBy': 'approvedBy',
+  'Custom.ApprovedDate': 'approvedDate',
+  'Microsoft.VSTS.Scheduling.CompletedWork': 'completedWork',
+  'Microsoft.VSTS.Scheduling.RemainingWork': 'remainingWork',
+};
+
 /** A calendar day, as a date input gives it. */
 const CALENDAR_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -233,6 +244,34 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
       );
     }
 
+    // Required fields filled in from the edit form (#781). Checked before the
+    // project lookup, so bad input costs no DevOps request.
+    const parsedFields = parseAdditionalFields(body.additionalFields, EDIT_RESERVED_FIELDS);
+    if ('error' in parsedFields) {
+      return NextResponse.json({ error: parsedFields.error }, { status: 400 });
+    }
+    // A required field this route has its own key for goes through that key,
+    // so it gets the same checks and the same normalisation: a person as
+    // "Name <email>", a real day, a non-negative number of hours (#782 review).
+    for (const [field, key] of Object.entries(DEDICATED_KEYS)) {
+      const value = parsedFields.fields[field];
+      if (value === undefined) continue;
+      if (body[key] !== undefined) {
+        return NextResponse.json(
+          { error: `${field} was sent twice, as ${key} and in additionalFields` },
+          { status: 400 }
+        );
+      }
+      const trimmed = value.trim();
+      body[key] =
+        key === 'completedWork' || key === 'remainingWork'
+          ? /^\d+(\.\d+)?$/.test(trimmed)
+            ? Number(trimmed)
+            : trimmed
+          : trimmed;
+      delete parsedFields.fields[field];
+    }
+
     // Priority is 1 (urgent) to 4 (low). Anything else would be passed to
     // DevOps as-is, and it also decides whether the customer is emailed.
     if (
@@ -299,13 +338,6 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
         { error: 'approvedDate must be a day (YYYY-MM-DD), or null to clear it' },
         { status: 400 }
       );
-    }
-
-    // Required fields filled in from the edit form (#781). Checked before the
-    // project lookup, so bad input costs no DevOps request.
-    const parsedFields = parseAdditionalFields(body.additionalFields, EDIT_RESERVED_FIELDS);
-    if ('error' in parsedFields) {
-      return NextResponse.json({ error: parsedFields.error }, { status: 400 });
     }
 
     const {

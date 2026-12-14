@@ -339,6 +339,51 @@ describe('PATCH /api/devops/tickets/[id]', () => {
     ]);
   });
 
+  // #782 review: a required field this route has its own key for is checked
+  // like that key, not passed through unchecked.
+  it('checks an approval date sent as a required field like approvedDate', async () => {
+    const { status, body } = await patch({
+      project: 'Internal',
+      additionalFields: { 'Custom.ApprovedDate': '2026-02-31' },
+    });
+
+    expect(status).toBe(400);
+    expect(body.error).toMatch(/approvedDate/);
+    expect(updateTicketFields).not.toHaveBeenCalled();
+  });
+
+  it('saves required approval and hours fields through their own keys', async () => {
+    updateTicketFields.mockResolvedValue(workItem({}));
+
+    const { status } = await patch({
+      project: 'Internal',
+      additionalFields: {
+        'Custom.ApprovedBy': 'Alex Morgan <alex@example.com>',
+        'Custom.ApprovedDate': '2026-11-18',
+        'Microsoft.VSTS.Scheduling.RemainingWork': '2.5',
+        'Microsoft.VSTS.Common.Severity': '3 - Medium',
+      },
+    });
+
+    expect(status).toBe(200);
+    expect(updateTicketFields).toHaveBeenCalledWith('Internal', 7, {
+      approvedBy: 'Alex Morgan <alex@example.com>',
+      approvedDate: '2026-11-18',
+      remainingWork: 2.5,
+      additionalFields: { 'Microsoft.VSTS.Common.Severity': '3 - Medium' },
+    });
+  });
+
+  it('refuses hours sent as a required field that are not a number', async () => {
+    const { status } = await patch({
+      project: 'Internal',
+      additionalFields: { 'Microsoft.VSTS.Scheduling.CompletedWork': '-5' },
+    });
+
+    expect(status).toBe(400);
+    expect(updateTicketFields).not.toHaveBeenCalled();
+  });
+
   it('keeps an expired DevOps token a 401, so the UI can say to reload', async () => {
     const { DevOpsApiError } = await import('./devops');
     vi.spyOn(console, 'error').mockImplementation(() => {});

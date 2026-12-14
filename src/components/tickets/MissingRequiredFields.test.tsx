@@ -90,6 +90,36 @@ describe('MissingRequiredFields', () => {
     expect(screen.getByRole('dialog')).toBeTruthy();
   });
 
+  // #782 review: a draft for a field no longer shown must not be saved.
+  it('saves only the fields shown now, not a draft for one filled in since', async () => {
+    const environment = {
+      referenceName: 'Custom.Environment',
+      name: 'Environment',
+      type: 'string',
+    };
+    answer([severity]);
+    const onSave = vi.fn(async () => {});
+    const props = { workItemId: 7, project: 'Contoso', workItemType: 'Bug', onSave };
+    const { rerender } = render(<MissingRequiredFields {...props} checkKey={0} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Fill in' }));
+    fireEvent.change(screen.getByLabelText('Severity *'), { target: { value: '2 - High' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    // Someone else sets Severity; only Environment is missing now.
+    answer([environment]);
+    rerender(<MissingRequiredFields {...props} checkKey={1} />);
+    await screen.findByText('This Bug is missing required fields: Environment.');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fill in' }));
+    fireEvent.change(screen.getByLabelText('Environment *'), { target: { value: 'Production' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith({ 'Custom.Environment': 'Production' })
+    );
+  });
+
   it('shows nothing for an item that is complete', async () => {
     answer([]);
     const { container } = render(

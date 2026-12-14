@@ -124,6 +124,21 @@ describe('missing required fields of an existing item (#781)', () => {
     expect(body.fields).toEqual([]);
   });
 
+  it('refuses an unknown query parameter, and an over-long project, before asking DevOps', async () => {
+    const { GET } = await import('@/app/api/devops/tickets/[id]/missing-fields/route');
+    const ask = (query: string) =>
+      GET(
+        new NextRequest(`https://zapdesk.test/api/devops/tickets/7/missing-fields?${query}`, {
+          headers: { 'x-devops-org': 'KnowAllTest' },
+        }),
+        { params: Promise.resolve({ id: '7' }) }
+      );
+
+    expect((await ask('project=Contoso&to=Closed')).status).toBe(400);
+    expect((await ask(`project=${'x'.repeat(65)}`)).status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('requires a signed-in user', async () => {
     getServerSession.mockResolvedValue(null);
     const { status } = await check();

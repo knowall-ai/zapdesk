@@ -28,6 +28,8 @@ interface MissingRequiredFieldsProps {
 
 /** How long the member list may take before the picker gives up. */
 const MEMBERS_TIMEOUT_MS = 10_000;
+/** How long a save may take before the form gives up on it and lets the user leave. */
+const SAVE_TIMEOUT_MS = 30_000;
 
 /**
  * The required fields an existing work item is missing, and a form to fill
@@ -122,7 +124,26 @@ export default function MissingRequiredFields({
     setIsSaving(true);
     setError(null);
     try {
-      await onSave(valuesToSend(fields, values));
+      // Only the fields shown now. A draft typed for a field that has since
+      // been filled in elsewhere would otherwise overwrite it (#782 review).
+      const shown = new Set(fields.map((field) => field.referenceName));
+      const visible = Object.fromEntries(
+        Object.entries(values).filter(([field]) => shown.has(field))
+      );
+      // A save that never answers would hold the form shut: Cancel, Close and
+      // Escape all wait for it (#782 review).
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('Saving took too long. Check your connection and try again.')),
+          SAVE_TIMEOUT_MS
+        );
+      });
+      try {
+        await Promise.race([onSave(valuesToSend(fields, visible)), timeout]);
+      } finally {
+        clearTimeout(timer);
+      }
       setIsOpen(false);
       setValues({});
       setFields([]);
