@@ -67,6 +67,8 @@ function ResolutionField({
   const [editValue, setEditValue] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // A pasted picture is still being read into the editor (#789 review).
+  const [isReadingPaste, setIsReadingPaste] = useState(false);
 
   const handleStartEdit = () => {
     // The HTML itself: as plain text, its pictures were lost on save (#789).
@@ -75,7 +77,7 @@ function ResolutionField({
   };
 
   const handleSave = async () => {
-    if (!onUpdate) return;
+    if (!onUpdate || isReadingPaste) return;
     setIsSaving(true);
     try {
       setSaveError(null);
@@ -125,7 +127,7 @@ function ResolutionField({
             </button>
             <button
               onClick={handleSave}
-              disabled={isSaving}
+              disabled={isSaving || isReadingPaste}
               className="btn-primary flex items-center gap-1 px-3 py-1 text-sm"
               title="Save"
             >
@@ -143,8 +145,9 @@ function ResolutionField({
       </div>
       {isEditing ? (
         <RichFieldEditor
-          initialHtml={workItem.resolution}
+          initialHtml={editValue}
           onChange={setEditValue}
+          onPendingChange={setIsReadingPaste}
           label="Resolution"
           placeholder="Enter resolution..."
           autoFocus

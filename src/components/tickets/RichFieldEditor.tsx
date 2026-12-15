@@ -20,6 +20,11 @@ interface RichFieldEditorProps {
   label: string;
   placeholder?: string;
   autoFocus?: boolean;
+  /**
+   * A pasted picture is being read. The parent keeps Save disabled meanwhile:
+   * a save then would send the draft without it (#789 review).
+   */
+  onPendingChange?: (pending: boolean) => void;
 }
 
 /**
@@ -34,6 +39,7 @@ export default function RichFieldEditor({
   label,
   placeholder,
   autoFocus = false,
+  onPendingChange,
 }: RichFieldEditorProps) {
   const editorRef = useRef<HTMLDivElement>(null);
   const [isEmpty, setIsEmpty] = useState(!initialHtml);
@@ -74,22 +80,27 @@ export default function RichFieldEditor({
       return;
     }
     setPasteError(null);
-    for (const file of images) {
-      const problem = pastedImageProblem(file);
-      if (problem) {
-        setPasteError(problem);
-        continue;
+    onPendingChange?.(true);
+    try {
+      for (const file of images) {
+        const problem = pastedImageProblem(file);
+        if (problem) {
+          setPasteError(problem);
+          continue;
+        }
+        try {
+          const img = editor.ownerDocument.createElement('img');
+          img.setAttribute('src', await fileToDataUrl(file));
+          img.setAttribute('alt', 'Pasted image');
+          insertAtCaret(editor, img);
+        } catch {
+          setPasteError('Could not read the pasted picture.');
+        }
       }
-      try {
-        const img = editor.ownerDocument.createElement('img');
-        img.setAttribute('src', await fileToDataUrl(file));
-        img.setAttribute('alt', 'Pasted image');
-        insertAtCaret(editor, img);
-      } catch {
-        setPasteError('Could not read the pasted picture.');
-      }
+      report();
+    } finally {
+      onPendingChange?.(false);
     }
-    report();
   };
 
   return (

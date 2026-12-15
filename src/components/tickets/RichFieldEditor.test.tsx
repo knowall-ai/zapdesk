@@ -45,6 +45,22 @@ describe('RichFieldEditor', () => {
     expect(onChange.mock.calls.at(-1)![0]).toMatch(/<img[^>]+src="data:image\/png;base64,/);
   });
 
+  // #789 review: Save waits while a pasted picture is read, or it would send
+  // the draft without it.
+  it('reports a paste as pending until the picture is in', async () => {
+    const onPendingChange = vi.fn();
+    render(
+      <RichFieldEditor onChange={vi.fn()} onPendingChange={onPendingChange} label="Resolution" />
+    );
+    const box = screen.getByRole('textbox', { name: 'Resolution' });
+
+    paste(box, { files: [new File(['png'], 'shot.png', { type: 'image/png' })] });
+
+    expect(onPendingChange).toHaveBeenCalledWith(true);
+    await waitFor(() => expect(onPendingChange).toHaveBeenLastCalledWith(false));
+    expect(box.querySelector('img')).not.toBeNull();
+  });
+
   it('refuses a picture of a kind DevOps will not store', async () => {
     const onChange = vi.fn();
     render(<RichFieldEditor onChange={onChange} label="Resolution" />);

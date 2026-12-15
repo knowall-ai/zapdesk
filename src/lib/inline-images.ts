@@ -102,6 +102,41 @@ function fileNameFor(alt: string, kind: string, index: number): string {
 }
 
 /**
+ * Throws InlineImageError when `html` holds inline images that would be
+ * refused: too many, empty or too large. Uploads nothing.
+ *
+ * Exported so a request carrying more than one field can check them all
+ * before uploading any (#789 review): otherwise a valid description could be
+ * uploaded, then the resolution refused, leaving an orphan attachment.
+ */
+export function checkInlineImages(html: string, field = 'description'): void {
+  decodeInlineImages(findInlineImages(html), field);
+}
+
+/** Each image's bytes, every one checked before any is used. */
+function decodeInlineImages(images: InlineImage[], field: string): Buffer[] {
+  if (images.length > MAX_INLINE_IMAGES) {
+    throw new InlineImageError(
+      `At most ${MAX_INLINE_IMAGES} pasted images per ${field}; attach the rest as files`,
+      400
+    );
+  }
+  return images.map((image, index) => {
+    const bytes = Buffer.from(image.base64.replace(/\s+/g, ''), 'base64');
+    if (bytes.length === 0) {
+      throw new InlineImageError(`Pasted image ${index + 1} is empty`, 400);
+    }
+    if (bytes.length > MAX_INLINE_IMAGE_BYTES) {
+      throw new InlineImageError(
+        `Pasted image ${index + 1} is larger than ${MAX_INLINE_IMAGE_BYTES / 1024 / 1024} MB`,
+        400
+      );
+    }
+    return bytes;
+  });
+}
+
+/**
  * The description with every inline image uploaded to `project` and its src
  * replaced by the attachment URL. Unchanged when there are none. Throws
  * InlineImageError rather than saving a description that would lose a picture.
@@ -115,28 +150,10 @@ export async function uploadInlineImages(
 ): Promise<string> {
   const images = findInlineImages(html);
   if (images.length === 0) return html;
-  if (images.length > MAX_INLINE_IMAGES) {
-    throw new InlineImageError(
-      `At most ${MAX_INLINE_IMAGES} pasted images per ${field}; attach the rest as files`,
-      400
-    );
-  }
 
   // Every image is checked before any is uploaded, so a refused request
   // leaves no attachment behind (#697 review).
-  const decoded = images.map((image, index) => {
-    const bytes = Buffer.from(image.base64.replace(/\s+/g, ''), 'base64');
-    if (bytes.length === 0) {
-      throw new InlineImageError(`Pasted image ${index + 1} is empty`, 400);
-    }
-    if (bytes.length > MAX_INLINE_IMAGE_BYTES) {
-      throw new InlineImageError(
-        `Pasted image ${index + 1} is larger than ${MAX_INLINE_IMAGE_BYTES / 1024 / 1024} MB`,
-        400
-      );
-    }
-    return bytes;
-  });
+  const decoded = decodeInlineImages(images, field);
 
   const urls = await Promise.all(
     images.map(async (image, index) => {

@@ -88,6 +88,21 @@ describe('PATCH /api/devops/tickets/[id] -- pasted images', { timeout: 20_000 },
     expect(ops[0].value).toBe(`<p>Fixed</p><img alt="before > after" src="${ATTACHMENT}">`);
   });
 
+  // #789 review: a refused resolution must not leave the description's
+  // picture behind as an orphan attachment.
+  it('uploads neither field when the resolution is refused', async () => {
+    const tooMany = IMAGE.repeat(21);
+    const { status } = await patch({
+      project: 'Contoso',
+      description: `<p>See</p>${IMAGE}`,
+      resolution: tooMany,
+    });
+
+    expect(status).toBe(400);
+    expect(uploads()).toHaveLength(0);
+    expect(patchesSent()).toEqual([]);
+  });
+
   // #697 review: a request refused for its tags must not have uploaded anything.
   it('uploads nothing when the request is refused', async () => {
     const { status } = await patch({ project: 'Contoso', description: IMAGE, tags: ['bad;tag'] });

@@ -383,6 +383,8 @@ export default function TicketDetail({
   const [isEditingResolution, setIsEditingResolution] = useState(false);
   const [isSavingResolution, setIsSavingResolution] = useState(false);
   const [editResolution, setEditResolution] = useState('');
+  // A pasted picture is still being read into the editor (#789 review).
+  const [isReadingResolutionPaste, setIsReadingResolutionPaste] = useState(false);
 
   // Mitigation editing state
   const [isEditingMitigation, setIsEditingMitigation] = useState(false);
@@ -855,7 +857,7 @@ export default function TicketDetail({
   };
 
   const handleSaveResolution = async () => {
-    if (!onResolutionChange) return;
+    if (!onResolutionChange || isReadingResolutionPaste) return;
     setIsSavingResolution(true);
     try {
       await onResolutionChange(editResolution);
@@ -1411,7 +1413,7 @@ export default function TicketDetail({
                       </button>
                       <button
                         onClick={handleSaveResolution}
-                        disabled={isSavingResolution}
+                        disabled={isSavingResolution || isReadingResolutionPaste}
                         className="btn-primary flex items-center gap-1 px-3 py-1 text-sm"
                       >
                         {isSavingResolution ? (
@@ -1428,8 +1430,11 @@ export default function TicketDetail({
                 </div>
                 {isEditingResolution ? (
                   <RichFieldEditor
-                    initialHtml={ticket.resolution}
+                    // The draft, not the stored value: switching tabs remounts
+                    // the editor, and the draft must survive it (#789 review).
+                    initialHtml={editResolution}
                     onChange={setEditResolution}
+                    onPendingChange={setIsReadingResolutionPaste}
                     label="Resolution"
                     placeholder="Enter resolution..."
                     autoFocus
