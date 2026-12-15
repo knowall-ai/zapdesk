@@ -139,16 +139,32 @@ The workflow at `.github/workflows/deploy.yml` handles:
 2. Build Next.js application
 3. Deploy to Azure App Service
 
+=== Test Site
+
+Every merge to `main` builds and deploys to the test site, through the
+`test-deploy` job and the `qa` environment. Production does not move until a
+release is tagged, so a release is a commit that has already run on test.
+
+The `qa` environment needs its own variables, which the job reads instead of
+the repository's production values:
+
+* `APP_URL` - the test site's address, e.g. `https://zapdesk-test.azurewebsites.net`
+* `AZURE_WEBAPP_NAME` - the test App Service; the job refuses a name without `test` or `qa` in it
+* `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` - the deploy identity, which needs a federated credential for `repo:knowall-ai@50064085/zapdesk@1127234707:environment:qa` and *Website Contributor* on the test App Service
+
+The job does not write app settings: the test site keeps its own, set in Azure.
+
 === Trigger Deployment
 
 Deployment triggers on:
 
-* Push of a `v*` release tag
-* Manual workflow dispatch
+* Push to `main` - the test site
+* Push of a `v*` release tag - production
+* Manual workflow dispatch - test from `main`, production from a `v*` tag
 
-Both paths end at the same gate. The `production` environment accepts only
-`v*` tags, so a manual dispatch has to target one: dispatch a branch and the
-build job runs, then the deploy job stops without reaching Azure. Pair that
+Production has one gate. The `production` environment accepts only `v*` tags,
+and the production jobs run only for a tag, so dispatching a branch never
+reaches the production App Service. Pair that
 with the tag rule above -- only admins and maintainers can create a `v*` tag
 -- and releasing is a maintainer action by design, whichever trigger is used.
 
