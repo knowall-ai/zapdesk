@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { format } from 'date-fns';
 import { Pencil, Check, X, Loader2 } from 'lucide-react';
 import type { WorkItem, WorkItemEdits, TicketComment, Attachment } from '@/types';
@@ -17,6 +17,8 @@ import CommentSection from './CommentSection';
 import AttachmentList from './AttachmentList';
 import ZapDialog from './ZapDialog';
 import MissingRequiredFields from './MissingRequiredFields';
+import RichFieldEditor from './RichFieldEditor';
+import { useEditSession } from '@/hooks/useEditSession';
 
 interface WorkItemDetailContentProps {
   workItem: WorkItem;
@@ -66,19 +68,26 @@ function ResolutionField({
   const [editValue, setEditValue] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // A pasted picture is still being read into the editor (#789 review).
+  const [isReadingPaste, setIsReadingPaste] = useState(false);
+  const editSession = useEditSession();
+  const latestEditor = useRef<HTMLElement | null>(null);
 
   const handleStartEdit = () => {
-    // Strip HTML for editing
-    setEditValue(htmlToPlainText(workItem.resolution));
+    editSession.next();
+    setIsReadingPaste(false);
+    // The HTML itself: as plain text, its pictures were lost on save (#789).
+    setEditValue(workItem.resolution ?? '');
     setIsEditing(true);
   };
 
   const handleSave = async () => {
-    if (!onUpdate) return;
+    if (!onUpdate || isReadingPaste) return;
     setIsSaving(true);
     try {
       setSaveError(null);
       await onUpdate({ resolution: editValue });
+      editSession.next();
       setIsEditing(false);
     } catch (err) {
       console.error('Failed to save resolution:', err);
@@ -90,6 +99,8 @@ function ResolutionField({
   };
 
   const handleCancel = () => {
+    editSession.next();
+    setIsReadingPaste(false);
     setIsEditing(false);
     setEditValue('');
     setSaveError(null);
@@ -124,7 +135,7 @@ function ResolutionField({
             </button>
             <button
               onClick={handleSave}
-              disabled={isSaving}
+              disabled={isSaving || isReadingPaste}
               className="btn-primary flex items-center gap-1 px-3 py-1 text-sm"
               title="Save"
             >
@@ -141,11 +152,14 @@ function ResolutionField({
         )}
       </div>
       {isEditing ? (
-        <textarea
-          value={editValue}
-          onChange={(e) => setEditValue(e.target.value)}
-          className="input w-full text-sm"
-          rows={3}
+        <RichFieldEditor
+          initialHtml={editValue}
+          onChange={editSession.bind(setEditValue)}
+          onPendingChange={editSession.bind(setIsReadingPaste)}
+          readOnly={isSaving}
+          latestEditor={latestEditor}
+          isCurrent={editSession.owns}
+          label="Resolution"
           placeholder="Enter resolution..."
           autoFocus
         />

@@ -17,7 +17,7 @@ import {
 import type { TicketFieldChange } from '@/lib/email-templates';
 import { titleProblem } from '@/lib/ticket-title';
 import { updateFailureStatus } from '@/lib/devops-error';
-import { InlineImageError, uploadInlineImages } from '@/lib/inline-images';
+import { InlineImageError, checkInlineImages, uploadInlineImages } from '@/lib/inline-images';
 import {
   describeMissingFields,
   parseAdditionalFields,
@@ -465,12 +465,29 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
 
     // Pasted screenshots become DevOps attachments first: DevOps strips an
     // inline data: image, and the picture was lost. Done after every check
-    // above, so a request that is refused uploads nothing (#697 review).
+    // above, so a request that is refused uploads nothing (#697 review). Both
+    // fields are checked before either uploads, so a refused resolution
+    // leaves no orphan description attachment (#789 review).
+    if (typeof updates.description === 'string') {
+      checkInlineImages(updates.description, 'description');
+    }
+    if (typeof updates.resolution === 'string') {
+      checkInlineImages(updates.resolution, 'resolution');
+    }
     if (typeof updates.description === 'string') {
       updates.description = await uploadInlineImages(
         updates.description,
         projectName,
         devopsService
+      );
+    }
+    // A resolution takes pasted screenshots the same way (#789).
+    if (typeof updates.resolution === 'string') {
+      updates.resolution = await uploadInlineImages(
+        updates.resolution,
+        projectName,
+        devopsService,
+        'resolution'
       );
     }
 
