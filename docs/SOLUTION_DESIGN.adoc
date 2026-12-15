@@ -322,8 +322,8 @@ going back to Azure DevOps is cleaned too.
   with `sanitizeUserHtml` output, then points each DevOps attachment image at
   the proxy for display, keeping its original URL beside it.
   `readEditorHtml` puts those URLs back and sanitises again before the save.
-  Image `src` values pass the same URI allowlist as everywhere else (https,
-  relative, or an inline PNG, JPEG, GIF or WebP `data:` image). The editor
+  Image `src` values pass the same URI allowlist as everywhere else (http or
+  https, relative, or an inline PNG, JPEG, GIF or WebP `data:` image). The editor
   never takes clipboard markup: pasted text goes in as text, and a pasted
   picture goes in as an inline `data:` image, at most 10 MB.
 
@@ -331,8 +331,9 @@ Inline images never reach Azure DevOps as `data:` URLs, which DevOps would
 strip. The ticket PATCH route (`src/app/api/devops/tickets/[id]/route.ts`)
 checks every inline image in the description and the resolution first, then
 uploads each one as an attachment to the ticket's project and points its `src`
-at the attachment URL (`src/lib/inline-images.ts`). A refused request uploads
-nothing.
+at the attachment URL (`src/lib/inline-images.ts`). A request refused by that
+check uploads nothing; if Azure DevOps then refuses the update itself, images
+already uploaded stay as unlinked attachments.
 
 ==== Allowlist decisions
 
