@@ -56,8 +56,8 @@ export default function RichFieldEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const report = () => {
-    const editor = editorRef.current;
+  /** Tell the parent what `editor` now holds; the mounted editor by default. */
+  const report = (editor: HTMLElement | null = editorRef.current) => {
     if (!editor) return;
     const html = readEditorHtml(editor);
     setIsEmpty(html === '');
@@ -81,6 +81,11 @@ export default function RichFieldEditor({
     }
     setPasteError(null);
     onPendingChange?.(true);
+    // The editor may unmount while a picture is read (a tab switch in the full
+    // view) and a new one mount in its place. The picture goes into whichever
+    // is current, or into this detached one, which still holds the draft, so
+    // reporting it keeps the picture in the parent's draft (#789 review).
+    let target: HTMLElement = editor;
     try {
       for (const file of images) {
         const problem = pastedImageProblem(file);
@@ -89,15 +94,17 @@ export default function RichFieldEditor({
           continue;
         }
         try {
-          const img = editor.ownerDocument.createElement('img');
-          img.setAttribute('src', await fileToDataUrl(file));
+          const src = await fileToDataUrl(file);
+          target = editorRef.current ?? editor;
+          const img = target.ownerDocument.createElement('img');
+          img.setAttribute('src', src);
           img.setAttribute('alt', 'Pasted image');
-          insertAtCaret(editor, img);
+          insertAtCaret(target, img);
         } catch {
           setPasteError('Could not read the pasted picture.');
         }
       }
-      report();
+      report(editorRef.current ?? target);
     } finally {
       onPendingChange?.(false);
     }
@@ -122,7 +129,7 @@ export default function RichFieldEditor({
           aria-label={label}
           contentEditable
           suppressContentEditableWarning
-          onInput={report}
+          onInput={() => report()}
           onPaste={handlePaste}
           className="input prose prose-sm prose-invert user-content min-h-[5rem] w-full max-w-none text-sm"
           style={{ color: 'var(--text-secondary)' }}

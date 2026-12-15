@@ -61,6 +61,24 @@ describe('RichFieldEditor', () => {
     expect(box.querySelector('img')).not.toBeNull();
   });
 
+  // #789 review: a tab switch in the full view unmounts the editor; a picture
+  // still being read must still reach the draft.
+  it('keeps a picture pasted just before the editor unmounts', async () => {
+    const onChange = vi.fn();
+    const { unmount } = render(
+      <RichFieldEditor initialHtml="<p>Draft</p>" onChange={onChange} label="Resolution" />
+    );
+    const box = screen.getByRole('textbox', { name: 'Resolution' });
+
+    paste(box, { files: [new File(['png'], 'shot.png', { type: 'image/png' })] });
+    unmount();
+
+    await waitFor(() => expect(onChange).toHaveBeenCalled());
+    const saved = onChange.mock.calls.at(-1)![0] as string;
+    expect(saved).toContain('Draft');
+    expect(saved).toMatch(/<img[^>]+src="data:image\/png;base64,/);
+  });
+
   it('refuses a picture of a kind DevOps will not store', async () => {
     const onChange = vi.fn();
     render(<RichFieldEditor onChange={onChange} label="Resolution" />);
