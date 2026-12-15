@@ -30,6 +30,13 @@ interface RichFieldEditorProps {
    * request, and would be lost when the save closed the editor (#789 review).
    */
   readOnly?: boolean;
+  /**
+   * Set by the editor to its element on every mount, and left pointing at it
+   * after unmount. A remounted editor (a tab switch in the full view) is a new
+   * instance; this is how a picture read by the old one reaches the newest
+   * editor's content instead of an older snapshot (#789 review).
+   */
+  latestEditor?: { current: HTMLElement | null };
 }
 
 /**
@@ -46,6 +53,7 @@ export default function RichFieldEditor({
   autoFocus = false,
   onPendingChange,
   readOnly = false,
+  latestEditor,
 }: RichFieldEditorProps) {
   const editorRef = useRef<HTMLDivElement>(null);
   const [isEmpty, setIsEmpty] = useState(!initialHtml);
@@ -57,6 +65,7 @@ export default function RichFieldEditor({
     const editor = editorRef.current;
     if (!editor) return;
     loadEditorHtml(editor, initialHtml);
+    if (latestEditor) latestEditor.current = editor;
     setIsEmpty(readEditorHtml(editor) === '');
     if (autoFocus) editor.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -89,9 +98,9 @@ export default function RichFieldEditor({
     setPasteError(null);
     onPendingChange?.(true);
     // The editor may unmount while a picture is read (a tab switch in the full
-    // view) and a new one mount in its place. The picture goes into whichever
-    // is current, or into this detached one, which still holds the draft, so
-    // reporting it keeps the picture in the parent's draft (#789 review).
+    // view) and a new one mount in its place, where the user may type. The
+    // picture goes into the newest editor, whose content is the latest draft,
+    // mounted or not, so it never brings back an older snapshot (#789 review).
     let target: HTMLElement = editor;
     try {
       for (const file of images) {
@@ -102,7 +111,7 @@ export default function RichFieldEditor({
         }
         try {
           const src = await fileToDataUrl(file);
-          target = editorRef.current ?? editor;
+          target = latestEditor?.current ?? editorRef.current ?? editor;
           const img = target.ownerDocument.createElement('img');
           img.setAttribute('src', src);
           img.setAttribute('alt', 'Pasted image');
@@ -111,7 +120,11 @@ export default function RichFieldEditor({
           setPasteError('Could not read the pasted picture.');
         }
       }
-      report(editorRef.current ?? target);
+      report(target);
+      // A newer, mounted editor updates its own state (the placeholder) too.
+      if (target !== editorRef.current && target.isConnected) {
+        target.dispatchEvent(new Event('input', { bubbles: true }));
+      }
     } finally {
       onPendingChange?.(false);
     }

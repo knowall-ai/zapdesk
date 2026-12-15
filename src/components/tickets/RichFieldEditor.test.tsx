@@ -79,6 +79,42 @@ describe('RichFieldEditor', () => {
     expect(saved).toMatch(/<img[^>]+src="data:image\/png;base64,/);
   });
 
+  // #789 review: back on the tab, the user types in a new editor while the
+  // old one is still reading a picture. The picture joins the newer text; the
+  // old snapshot must not replace it.
+  it('adds a late picture to the newest editor, not an old snapshot', async () => {
+    const onChange = vi.fn();
+    const latestEditor = { current: null as HTMLElement | null };
+    const first = render(
+      <RichFieldEditor
+        initialHtml="<p>Old</p>"
+        onChange={onChange}
+        latestEditor={latestEditor}
+        label="Resolution"
+      />
+    );
+    paste(screen.getByRole('textbox', { name: 'Resolution' }), {
+      files: [new File(['png'], 'shot.png', { type: 'image/png' })],
+    });
+    first.unmount();
+
+    render(
+      <RichFieldEditor
+        initialHtml="<p>Newer</p>"
+        onChange={onChange}
+        latestEditor={latestEditor}
+        label="Resolution"
+      />
+    );
+    const box = screen.getByRole('textbox', { name: 'Resolution' });
+
+    await waitFor(() => expect(box.querySelector('img')).not.toBeNull());
+    const saved = onChange.mock.calls.at(-1)![0] as string;
+    expect(saved).toContain('Newer');
+    expect(saved).not.toContain('Old');
+    expect(saved).toMatch(/<img[^>]+src="data:image\/png;base64,/);
+  });
+
   // #789 review: nothing may be added while a save is on its way.
   it('takes no paste while read-only', () => {
     const onChange = vi.fn();

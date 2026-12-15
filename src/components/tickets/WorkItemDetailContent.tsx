@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { format } from 'date-fns';
 import { Pencil, Check, X, Loader2 } from 'lucide-react';
 import type { WorkItem, WorkItemEdits, TicketComment, Attachment } from '@/types';
@@ -71,6 +71,7 @@ function ResolutionField({
   // A pasted picture is still being read into the editor (#789 review).
   const [isReadingPaste, setIsReadingPaste] = useState(false);
   const editSession = useEditSession();
+  const latestEditor = useRef<HTMLElement | null>(null);
 
   const handleStartEdit = () => {
     editSession.next();
@@ -156,6 +157,7 @@ function ResolutionField({
           onChange={editSession.bind(setEditValue)}
           onPendingChange={editSession.bind(setIsReadingPaste)}
           readOnly={isSaving}
+          latestEditor={latestEditor}
           label="Resolution"
           placeholder="Enter resolution..."
           autoFocus

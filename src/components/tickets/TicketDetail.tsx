@@ -387,6 +387,7 @@ export default function TicketDetail({
   // A pasted picture is still being read into the editor (#789 review).
   const [isReadingResolutionPaste, setIsReadingResolutionPaste] = useState(false);
   const resolutionSession = useEditSession();
+  const latestResolutionEditor = useRef<HTMLElement | null>(null);
 
   // Mitigation editing state
   const [isEditingMitigation, setIsEditingMitigation] = useState(false);
@@ -1443,6 +1444,7 @@ export default function TicketDetail({
                     onChange={resolutionSession.bind(setEditResolution)}
                     onPendingChange={resolutionSession.bind(setIsReadingResolutionPaste)}
                     readOnly={isSavingResolution}
+                    latestEditor={latestResolutionEditor}
                     label="Resolution"
                     placeholder="Enter resolution..."
                     autoFocus
