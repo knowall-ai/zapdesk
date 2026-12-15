@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, waitFor, act } from '@testing-library/react';
+import { PICTURE_READ_TIMEOUT_MS } from '@/lib/rich-field';
 import RichFieldEditor from './RichFieldEditor';
 
 /**
@@ -272,6 +273,45 @@ describe('RichFieldEditor', () => {
     await waitFor(() => expect(box.querySelector('img')).not.toBeNull());
     expect(box.textContent).toBe('Draft');
     await waitFor(() => expect(box.getAttribute('contenteditable')).toBe('true'));
+  });
+
+  // #789 review: a read that never finishes gives up, says so and unfreezes.
+  it('unfreezes with an error when a picture read hangs', async () => {
+    class HangingReader {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      abort() {}
+      readAsDataURL() {}
+    }
+    vi.stubGlobal('FileReader', HangingReader);
+    vi.useFakeTimers();
+    try {
+      const onPendingChange = vi.fn();
+      render(
+        <RichFieldEditor
+          initialHtml="<p>Draft</p>"
+          onChange={vi.fn()}
+          onPendingChange={onPendingChange}
+          label="Resolution"
+        />
+      );
+      const box = screen.getByRole('textbox', { name: 'Resolution' });
+
+      paste(box, { files: [new File(['png'], 'shot.png', { type: 'image/png' })] });
+      expect(box.getAttribute('contenteditable')).toBe('false');
+
+      await act(async () => {
+        vi.advanceTimersByTime(PICTURE_READ_TIMEOUT_MS);
+      });
+
+      expect(screen.getByRole('alert').textContent).toMatch(/Could not read/);
+      expect(box.getAttribute('contenteditable')).toBe('true');
+      expect(onPendingChange).toHaveBeenLastCalledWith(false);
+      expect(box.textContent).toBe('Draft');
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 
   // #789 review: nothing may be added while a save is on its way.

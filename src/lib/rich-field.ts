@@ -78,11 +78,38 @@ export function pastedImageProblem(file: File): string | null {
 }
 
 /** A file as a `data:` URL. */
-export function fileToDataUrl(file: File): Promise<string> {
+/**
+ * How long reading a pasted picture may take. The editor is frozen while it
+ * reads, so a read that never finishes must not freeze it for good (#789
+ * review).
+ */
+export const PICTURE_READ_TIMEOUT_MS = 15_000;
+
+/** A file as a `data:` URL; rejects if the read fails or takes too long. */
+export function fileToDataUrl(
+  file: File,
+  timeoutMs: number = PICTURE_READ_TIMEOUT_MS
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error ?? new Error('Could not read the picture'));
+    const timer = setTimeout(() => {
+      reader.onload = null;
+      reader.onerror = null;
+      try {
+        reader.abort();
+      } catch {
+        // Already done or never started: nothing to stop.
+      }
+      reject(new Error('Reading the picture took too long'));
+    }, timeoutMs);
+    reader.onload = () => {
+      clearTimeout(timer);
+      resolve(String(reader.result));
+    };
+    reader.onerror = () => {
+      clearTimeout(timer);
+      reject(reader.error ?? new Error('Could not read the picture'));
+    };
     reader.readAsDataURL(file);
   });
 }

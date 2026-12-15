@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   clipboardImages,
+  fileToDataUrl,
+  PICTURE_READ_TIMEOUT_MS,
   loadEditorHtml,
   pastedImageProblem,
   readEditorHtml,
@@ -96,5 +98,32 @@ describe('clipboardImages', () => {
     } as unknown as DataTransfer;
     expect(clipboardImages(fromItems)).toEqual([png]);
     expect(clipboardImages(null)).toEqual([]);
+  });
+});
+
+// #789 review: the editor is frozen while a picture is read, so a read that
+// never finishes must give up rather than freeze it for good.
+describe('fileToDataUrl timeout', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('aborts the read and rejects when it takes too long', async () => {
+    const abort = vi.fn();
+    class HangingReader {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      abort = abort;
+      readAsDataURL() {}
+    }
+    vi.stubGlobal('FileReader', HangingReader);
+    vi.useFakeTimers();
+
+    const read = fileToDataUrl(new File(['x'], 'a.png', { type: 'image/png' }));
+    const outcome = expect(read).rejects.toThrow(/too long/);
+    vi.advanceTimersByTime(PICTURE_READ_TIMEOUT_MS);
+    await outcome;
+    expect(abort).toHaveBeenCalled();
   });
 });
