@@ -186,6 +186,78 @@ describe('RichFieldEditor', () => {
     expect(counts.at(-1)).toBe(2);
   });
 
+  describe('selected text and a picture paste', () => {
+    function selectWord(box: HTMLElement) {
+      // "Start end": select "end".
+      const text = box.querySelector('p')!.firstChild!;
+      const range = document.createRange();
+      range.setStart(text, 6);
+      range.setEnd(text, 9);
+      const selection = document.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+
+    afterEach(() => vi.unstubAllGlobals());
+
+    // #789 review: a refused picture must not delete what was selected.
+    it('keeps the selection when the picture is refused', async () => {
+      const onChange = vi.fn();
+      render(
+        <RichFieldEditor initialHtml="<p>Start end</p>" onChange={onChange} label="Resolution" />
+      );
+      const box = screen.getByRole('textbox', { name: 'Resolution' });
+      selectWord(box);
+
+      paste(box, { files: [new File(['<svg/>'], 'a.svg', { type: 'image/svg+xml' })] });
+
+      await screen.findByRole('alert');
+      expect(box.textContent).toBe('Start end');
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    // #789 review: nor may a picture that cannot be read.
+    it('keeps the selection when the picture cannot be read', async () => {
+      class FailingReader {
+        result: string | null = null;
+        error = new Error('unreadable');
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        readAsDataURL() {
+          setTimeout(() => this.onerror?.(), 0);
+        }
+      }
+      vi.stubGlobal('FileReader', FailingReader);
+      const onChange = vi.fn();
+      render(
+        <RichFieldEditor initialHtml="<p>Start end</p>" onChange={onChange} label="Resolution" />
+      );
+      const box = screen.getByRole('textbox', { name: 'Resolution' });
+      selectWord(box);
+
+      paste(box, { files: [new File(['png'], 'shot.png', { type: 'image/png' })] });
+
+      expect((await screen.findByRole('alert')).textContent).toMatch(/Could not read/);
+      expect(box.textContent).toBe('Start end');
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it('replaces the selection once the picture is in', async () => {
+      const onChange = vi.fn();
+      render(
+        <RichFieldEditor initialHtml="<p>Start end</p>" onChange={onChange} label="Resolution" />
+      );
+      const box = screen.getByRole('textbox', { name: 'Resolution' });
+      selectWord(box);
+
+      paste(box, { files: [new File(['png'], 'shot.png', { type: 'image/png' })] });
+
+      await waitFor(() => expect(box.querySelector('img')).not.toBeNull());
+      expect(box.textContent).toBe('Start ');
+      expect(onChange.mock.calls.at(-1)![0]).toMatch(/^<p>Start <img[^>]+><\/p>$/);
+    });
+  });
+
   // #789 review: nothing may be added while a save is on its way.
   it('takes no paste while read-only', () => {
     const onChange = vi.fn();

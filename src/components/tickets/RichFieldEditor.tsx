@@ -103,12 +103,13 @@ export default function RichFieldEditor({
       return;
     }
     setPasteError(null);
-    // The paste replaces the selection now, as any paste does; the pictures
-    // go where it was. A live range follows later edits around it, so a
-    // picture read after the caret moved still lands where it was pasted,
-    // and deletes nothing the user selected meanwhile (#789 review).
+    // The pictures go where the paste was. The selection then is kept as a
+    // live range that follows later edits, so a picture read after the caret
+    // moved still lands there and deletes nothing selected meanwhile. That
+    // range is replaced only by the first picture that actually goes in, so a
+    // refused or unreadable picture deletes nothing (#789 review).
     const anchor = pasteAnchor(editor);
-    if (anchor) report();
+    let replacedSelection = false;
     onPendingChange?.(true);
     try {
       for (const file of images) {
@@ -136,6 +137,10 @@ export default function RichFieldEditor({
         img.setAttribute('src', src);
         img.setAttribute('alt', 'Pasted image');
         if (target === editor && anchor && editor.contains(anchor.startContainer)) {
+          if (!replacedSelection) {
+            anchor.deleteContents();
+            replacedSelection = true;
+          }
           anchor.insertNode(img);
           anchor.setStartAfter(img);
           anchor.collapse(true);

@@ -111,16 +111,17 @@ export function insertAtCaret(editor: HTMLElement, node: Node): void {
 }
 
 /**
- * Where a paste into `editor` goes: the selection, emptied now, as a live
- * range that later edits move along. Null when the caret is not in `editor`.
+ * Where a paste into `editor` goes: a live copy of the selection at paste
+ * time, which later edits move along. Nothing is deleted here: the selection
+ * is replaced only once a picture is actually in, so a refused or unreadable
+ * picture leaves the text as it was (#789 review). Null when the caret is not
+ * in `editor`.
  */
 export function pasteAnchor(editor: HTMLElement): Range | null {
   const selection = editor.ownerDocument.getSelection();
   if (!selection || selection.rangeCount === 0) return null;
   const range = selection.getRangeAt(0);
   if (!editor.contains(range.commonAncestorContainer)) return null;
-  range.deleteContents();
-  range.collapse(true);
   return range.cloneRange();
 }
 
