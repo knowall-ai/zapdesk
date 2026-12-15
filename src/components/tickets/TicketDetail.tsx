@@ -60,6 +60,7 @@ import ZapDialog from './ZapDialog';
 import AttachmentList from './AttachmentList';
 import EffortHoursField from './EffortHoursField';
 import MissingRequiredFields from './MissingRequiredFields';
+import RichFieldEditor from './RichFieldEditor';
 import ApprovalField, { type ApprovalUpdate } from './ApprovalField';
 import TicketHistory from './TicketHistory';
 import RequiredFieldsDialog from './RequiredFieldsDialog';
@@ -848,7 +849,8 @@ export default function TicketDetail({
   };
 
   const handleStartEditResolution = () => {
-    setEditResolution(htmlToPlainText(ticket.resolution));
+    // The HTML itself: as plain text, its pictures were lost on save (#789).
+    setEditResolution(ticket.resolution ?? '');
     setIsEditingResolution(true);
   };
 
@@ -1425,11 +1427,10 @@ export default function TicketDetail({
                   )}
                 </div>
                 {isEditingResolution ? (
-                  <textarea
-                    value={editResolution}
-                    onChange={(e) => setEditResolution(e.target.value)}
-                    className="input w-full text-sm"
-                    rows={3}
+                  <RichFieldEditor
+                    initialHtml={ticket.resolution}
+                    onChange={setEditResolution}
+                    label="Resolution"
                     placeholder="Enter resolution..."
                     autoFocus
                   />

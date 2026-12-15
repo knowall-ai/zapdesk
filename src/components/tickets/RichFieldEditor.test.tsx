@@ -1,0 +1,70 @@
+// @vitest-environment jsdom
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
+import RichFieldEditor from './RichFieldEditor';
+
+/**
+ * #789: a screenshot pasted into the Resolution editor used to do nothing.
+ * It now goes in as an inline picture, which the save uploads to DevOps.
+ */
+
+afterEach(cleanup);
+
+function paste(target: HTMLElement, data: { files?: File[]; text?: string }) {
+  fireEvent.paste(target, {
+    clipboardData: {
+      files: data.files ?? [],
+      items: [],
+      getData: (kind: string) => (kind === 'text/plain' ? (data.text ?? '') : ''),
+    },
+  });
+}
+
+describe('RichFieldEditor', () => {
+  it('starts with the existing resolution', () => {
+    render(
+      <RichFieldEditor
+        initialHtml="<p>Rebooted the router</p>"
+        onChange={vi.fn()}
+        label="Resolution"
+      />
+    );
+    expect(screen.getByRole('textbox', { name: 'Resolution' }).textContent).toBe(
+      'Rebooted the router'
+    );
+  });
+
+  it('adds a pasted picture as an inline image', async () => {
+    const onChange = vi.fn();
+    render(<RichFieldEditor onChange={onChange} label="Resolution" />);
+    const box = screen.getByRole('textbox', { name: 'Resolution' });
+
+    paste(box, { files: [new File(['png'], 'shot.png', { type: 'image/png' })] });
+
+    await waitFor(() => expect(onChange).toHaveBeenCalled());
+    expect(onChange.mock.calls.at(-1)![0]).toMatch(/<img[^>]+src="data:image\/png;base64,/);
+  });
+
+  it('refuses a picture of a kind DevOps will not store', async () => {
+    const onChange = vi.fn();
+    render(<RichFieldEditor onChange={onChange} label="Resolution" />);
+    const box = screen.getByRole('textbox', { name: 'Resolution' });
+
+    paste(box, { files: [new File(['<svg/>'], 'a.svg', { type: 'image/svg+xml' })] });
+
+    expect((await screen.findByRole('alert')).textContent).toMatch(/PNG, JPEG, GIF or WebP/);
+    expect(box.querySelector('img')).toBeNull();
+  });
+
+  it('pastes text as text, without markup', () => {
+    const onChange = vi.fn();
+    render(<RichFieldEditor onChange={onChange} label="Resolution" />);
+    const box = screen.getByRole('textbox', { name: 'Resolution' });
+
+    paste(box, { text: '<b>bold</b>' });
+
+    expect(box.querySelector('b')).toBeNull();
+    expect(box.textContent).toBe('<b>bold</b>');
+    expect(onChange).toHaveBeenLastCalledWith('&lt;b&gt;bold&lt;/b&gt;');
+  });
+});

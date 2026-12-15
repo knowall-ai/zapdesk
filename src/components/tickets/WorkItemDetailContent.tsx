@@ -17,6 +17,7 @@ import CommentSection from './CommentSection';
 import AttachmentList from './AttachmentList';
 import ZapDialog from './ZapDialog';
 import MissingRequiredFields from './MissingRequiredFields';
+import RichFieldEditor from './RichFieldEditor';
 
 interface WorkItemDetailContentProps {
   workItem: WorkItem;
@@ -68,8 +69,8 @@ function ResolutionField({
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const handleStartEdit = () => {
-    // Strip HTML for editing
-    setEditValue(htmlToPlainText(workItem.resolution));
+    // The HTML itself: as plain text, its pictures were lost on save (#789).
+    setEditValue(workItem.resolution ?? '');
     setIsEditing(true);
   };
 
@@ -141,11 +142,10 @@ function ResolutionField({
         )}
       </div>
       {isEditing ? (
-        <textarea
-          value={editValue}
-          onChange={(e) => setEditValue(e.target.value)}
-          className="input w-full text-sm"
-          rows={3}
+        <RichFieldEditor
+          initialHtml={workItem.resolution}
+          onChange={setEditValue}
+          label="Resolution"
           placeholder="Enter resolution..."
           autoFocus
         />

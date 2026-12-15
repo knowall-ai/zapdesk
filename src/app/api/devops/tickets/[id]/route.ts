@@ -473,6 +473,15 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
         devopsService
       );
     }
+    // A resolution takes pasted screenshots the same way (#789).
+    if (typeof updates.resolution === 'string') {
+      updates.resolution = await uploadInlineImages(
+        updates.resolution,
+        projectName,
+        devopsService,
+        'resolution'
+      );
+    }
 
     // Snapshot what the customer can see before changing it, so they can be
     // told what changed (#7724). Only fetched when one of those fields moves.

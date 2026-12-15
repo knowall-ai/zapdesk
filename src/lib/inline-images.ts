@@ -109,13 +109,15 @@ function fileNameFor(alt: string, kind: string, index: number): string {
 export async function uploadInlineImages(
   html: string,
   project: string,
-  uploader: AttachmentUploader
+  uploader: AttachmentUploader,
+  /** The field the HTML is for, as the limit message names it. */
+  field = 'description'
 ): Promise<string> {
   const images = findInlineImages(html);
   if (images.length === 0) return html;
   if (images.length > MAX_INLINE_IMAGES) {
     throw new InlineImageError(
-      `At most ${MAX_INLINE_IMAGES} pasted images per description; attach the rest as files`,
+      `At most ${MAX_INLINE_IMAGES} pasted images per ${field}; attach the rest as files`,
       400
     );
   }
