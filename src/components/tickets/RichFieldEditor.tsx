@@ -25,6 +25,11 @@ interface RichFieldEditorProps {
    * a save then would send the draft without it (#789 review).
    */
   onPendingChange?: (pending: boolean) => void;
+  /**
+   * Frozen while a save is on its way: a change made then would not be in the
+   * request, and would be lost when the save closed the editor (#789 review).
+   */
+  readOnly?: boolean;
 }
 
 /**
@@ -40,6 +45,7 @@ export default function RichFieldEditor({
   placeholder,
   autoFocus = false,
   onPendingChange,
+  readOnly = false,
 }: RichFieldEditorProps) {
   const editorRef = useRef<HTMLDivElement>(null);
   const [isEmpty, setIsEmpty] = useState(!initialHtml);
@@ -70,6 +76,7 @@ export default function RichFieldEditor({
     // Always handled here: the browser's own paste would bring the
     // clipboard's markup with it.
     e.preventDefault();
+    if (readOnly) return;
     const images = clipboardImages(e.clipboardData);
     if (images.length === 0) {
       const text = e.clipboardData?.getData('text/plain') ?? '';
@@ -127,7 +134,8 @@ export default function RichFieldEditor({
           role="textbox"
           aria-multiline="true"
           aria-label={label}
-          contentEditable
+          contentEditable={!readOnly}
+          aria-readonly={readOnly || undefined}
           suppressContentEditableWarning
           onInput={() => report()}
           onPaste={handlePaste}

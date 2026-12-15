@@ -79,6 +79,18 @@ describe('RichFieldEditor', () => {
     expect(saved).toMatch(/<img[^>]+src="data:image\/png;base64,/);
   });
 
+  // #789 review: nothing may be added while a save is on its way.
+  it('takes no paste while read-only', () => {
+    const onChange = vi.fn();
+    render(<RichFieldEditor onChange={onChange} label="Resolution" readOnly />);
+    const box = screen.getByRole('textbox', { name: 'Resolution' });
+
+    expect(box.getAttribute('contenteditable')).toBe('false');
+    paste(box, { text: 'late' });
+    expect(box.textContent).toBe('');
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it('refuses a picture of a kind DevOps will not store', async () => {
     const onChange = vi.fn();
     render(<RichFieldEditor onChange={onChange} label="Resolution" />);

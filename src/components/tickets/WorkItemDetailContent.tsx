@@ -18,6 +18,7 @@ import AttachmentList from './AttachmentList';
 import ZapDialog from './ZapDialog';
 import MissingRequiredFields from './MissingRequiredFields';
 import RichFieldEditor from './RichFieldEditor';
+import { useEditSession } from '@/hooks/useEditSession';
 
 interface WorkItemDetailContentProps {
   workItem: WorkItem;
@@ -69,8 +70,11 @@ function ResolutionField({
   const [saveError, setSaveError] = useState<string | null>(null);
   // A pasted picture is still being read into the editor (#789 review).
   const [isReadingPaste, setIsReadingPaste] = useState(false);
+  const editSession = useEditSession();
 
   const handleStartEdit = () => {
+    editSession.next();
+    setIsReadingPaste(false);
     // The HTML itself: as plain text, its pictures were lost on save (#789).
     setEditValue(workItem.resolution ?? '');
     setIsEditing(true);
@@ -82,6 +86,7 @@ function ResolutionField({
     try {
       setSaveError(null);
       await onUpdate({ resolution: editValue });
+      editSession.next();
       setIsEditing(false);
     } catch (err) {
       console.error('Failed to save resolution:', err);
@@ -93,6 +98,8 @@ function ResolutionField({
   };
 
   const handleCancel = () => {
+    editSession.next();
+    setIsReadingPaste(false);
     setIsEditing(false);
     setEditValue('');
     setSaveError(null);
@@ -146,8 +153,9 @@ function ResolutionField({
       {isEditing ? (
         <RichFieldEditor
           initialHtml={editValue}
-          onChange={setEditValue}
-          onPendingChange={setIsReadingPaste}
+          onChange={editSession.bind(setEditValue)}
+          onPendingChange={editSession.bind(setIsReadingPaste)}
+          readOnly={isSaving}
           label="Resolution"
           placeholder="Enter resolution..."
           autoFocus

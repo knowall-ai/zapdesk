@@ -61,6 +61,7 @@ import AttachmentList from './AttachmentList';
 import EffortHoursField from './EffortHoursField';
 import MissingRequiredFields from './MissingRequiredFields';
 import RichFieldEditor from './RichFieldEditor';
+import { useEditSession } from '@/hooks/useEditSession';
 import ApprovalField, { type ApprovalUpdate } from './ApprovalField';
 import TicketHistory from './TicketHistory';
 import RequiredFieldsDialog from './RequiredFieldsDialog';
@@ -385,6 +386,7 @@ export default function TicketDetail({
   const [editResolution, setEditResolution] = useState('');
   // A pasted picture is still being read into the editor (#789 review).
   const [isReadingResolutionPaste, setIsReadingResolutionPaste] = useState(false);
+  const resolutionSession = useEditSession();
 
   // Mitigation editing state
   const [isEditingMitigation, setIsEditingMitigation] = useState(false);
@@ -852,6 +854,8 @@ export default function TicketDetail({
 
   const handleStartEditResolution = () => {
     // The HTML itself: as plain text, its pictures were lost on save (#789).
+    resolutionSession.next();
+    setIsReadingResolutionPaste(false);
     setEditResolution(ticket.resolution ?? '');
     setIsEditingResolution(true);
   };
@@ -861,6 +865,7 @@ export default function TicketDetail({
     setIsSavingResolution(true);
     try {
       await onResolutionChange(editResolution);
+      resolutionSession.next();
       setIsEditingResolution(false);
     } catch (error) {
       console.error('Failed to save resolution:', error);
@@ -871,6 +876,8 @@ export default function TicketDetail({
   };
 
   const handleCancelResolution = () => {
+    resolutionSession.next();
+    setIsReadingResolutionPaste(false);
     setIsEditingResolution(false);
     setEditResolution('');
   };
@@ -1433,8 +1440,9 @@ export default function TicketDetail({
                     // The draft, not the stored value: switching tabs remounts
                     // the editor, and the draft must survive it (#789 review).
                     initialHtml={editResolution}
-                    onChange={setEditResolution}
-                    onPendingChange={setIsReadingResolutionPaste}
+                    onChange={resolutionSession.bind(setEditResolution)}
+                    onPendingChange={resolutionSession.bind(setIsReadingResolutionPaste)}
+                    readOnly={isSavingResolution}
                     label="Resolution"
                     placeholder="Enter resolution..."
                     autoFocus
