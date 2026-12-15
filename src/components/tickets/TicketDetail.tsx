@@ -1251,36 +1251,256 @@ export default function TicketDetail({
           </button>
         </div>
 
-        {/* Tab content */}
-        {activeTab === 'details' ? (
-          <div className="min-w-0 flex-1 space-y-4 overflow-auto p-4">
-            {/* Description */}
+        {/* Tab content. Details stays mounted, only hidden, while Timeline is
+            open: an edit in progress (a resolution, a pasted picture still
+            being read) must survive a look at the timeline (#789 review). */}
+        <div
+          className={`min-w-0 flex-1 space-y-4 overflow-auto p-4 ${activeTab === 'details' ? '' : 'hidden'}`}
+          hidden={activeTab !== 'details'}
+        >
+          {/* Description */}
+          <div className="card p-4">
+            <div className="mb-2 flex items-center justify-between">
+              <h3 className="text-xs font-medium uppercase" style={{ color: 'var(--text-muted)' }}>
+                Description
+              </h3>
+              {onDescriptionChange && (
+                <div className="flex items-center gap-2">
+                  {isEditingDescription ? (
+                    <>
+                      <button
+                        onClick={handleCancelEditDescription}
+                        disabled={isSavingDescription}
+                        className="rounded-md px-3 py-1 text-sm transition-colors hover:bg-[var(--surface-hover)]"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        onClick={handleSaveDescription}
+                        disabled={isSavingDescription}
+                        className="btn-primary flex items-center gap-1 px-3 py-1 text-sm"
+                      >
+                        {isSavingDescription ? (
+                          <>
+                            <Loader2 size={14} className="animate-spin" />
+                            Saving...
+                          </>
+                        ) : (
+                          'Save'
+                        )}
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      onClick={handleEditDescription}
+                      className="rounded-md px-3 py-1 text-sm transition-colors hover:bg-[var(--surface-hover)]"
+                      style={{ color: 'var(--color-brand)' }}
+                    >
+                      Edit
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+            {ticket.description || isEditingDescription ? (
+              <div
+                ref={descriptionRef}
+                contentEditable={isEditingDescription}
+                suppressContentEditableWarning
+                className={`prose prose-sm prose-invert user-content max-w-none ${isEditingDescription ? 'rounded-md border p-3 outline-none focus:ring-1' : ''}`}
+                style={{
+                  color: 'var(--text-secondary)',
+                  ...(isEditingDescription
+                    ? {
+                        borderColor: 'var(--border)',
+                        minHeight: '150px',
+                      }
+                    : {}),
+                }}
+                // The one place a raw sink survives: this element is
+                // contentEditable and carries a ref, so it cannot be a
+                // <UserHtml>. The value is sanitised the same way.
+                dangerouslySetInnerHTML={{
+                  // While editing, the DOM is the source of truth for the save
+                  // (handleSaveDescription reads innerHTML back), so it must hold the
+                  // original DevOps URLs — otherwise an unrelated edit would persist
+                  // our relative /api/devops/attachments/... proxy URLs to DevOps,
+                  // where they are meaningless. Rewrite only for read-only display.
+                  __html: sanitizeUserHtml(
+                    isEditingDescription
+                      ? ticket.description || ''
+                      : rewriteAttachmentUrls(ticket.description)
+                  ),
+                }}
+              />
+            ) : (
+              <p className="text-sm italic" style={{ color: 'var(--text-muted)' }}>
+                No description
+              </p>
+            )}
+            {/* System Info */}
+            {ticket.systemInfo && (
+              <div className="mt-4 pt-4" style={{ borderTop: '1px solid var(--border)' }}>
+                <h4
+                  className="mb-2 text-xs font-medium uppercase"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  System Info
+                </h4>
+                <UserHtml
+                  className="prose prose-sm prose-invert user-content max-w-none"
+                  style={{ color: 'var(--text-secondary)' }}
+                  html={ticket.systemInfo}
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Repro Steps */}
+          {ticket.reproSteps && (
+            <div className="card p-4">
+              <h3
+                className="mb-2 text-xs font-medium uppercase"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                Reproduction Steps
+              </h3>
+              <UserHtml
+                className="prose prose-sm prose-invert user-content max-w-none"
+                style={{ color: 'var(--text-secondary)' }}
+                html={ticket.reproSteps}
+              />
+            </div>
+          )}
+
+          {/* Required fields the item is missing, which DevOps refuses every
+                save without (#781). */}
+          {onRequiredFieldsSave && ticket.project && (
+            <MissingRequiredFields
+              workItemId={ticket.id}
+              project={ticket.project}
+              workItemType={ticket.workItemType}
+              checkKey={`${missingFieldsCheck}-${String(ticket.updatedAt)}`}
+              openWhenFound={openMissingFields}
+              onSave={async (fields) => {
+                await onRequiredFieldsSave(fields);
+                setOpenMissingFields(false);
+                setMissingFieldsCheck((n) => n + 1);
+              }}
+            />
+          )}
+
+          {/* Resolution (editable) - only for work item types that support it */}
+          {showResolution && (
             <div className="card p-4">
               <div className="mb-2 flex items-center justify-between">
                 <h3
                   className="text-xs font-medium uppercase"
                   style={{ color: 'var(--text-muted)' }}
                 >
-                  Description
+                  Resolution
                 </h3>
-                {onDescriptionChange && (
+                {onResolutionChange && !isEditingResolution && (
+                  <button
+                    onClick={handleStartEditResolution}
+                    className="rounded-md px-3 py-1 text-sm transition-colors hover:bg-[var(--surface-hover)]"
+                    style={{ color: 'var(--color-brand)' }}
+                  >
+                    Edit
+                  </button>
+                )}
+                {isEditingResolution && (
                   <div className="flex items-center gap-2">
-                    {isEditingDescription ? (
+                    <button
+                      onClick={handleCancelResolution}
+                      disabled={isSavingResolution}
+                      className="rounded-md px-3 py-1 text-sm transition-colors hover:bg-[var(--surface-hover)]"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      onClick={handleSaveResolution}
+                      disabled={isSavingResolution || isReadingResolutionPaste}
+                      className="btn-primary flex items-center gap-1 px-3 py-1 text-sm"
+                    >
+                      {isSavingResolution ? (
+                        <>
+                          <Loader2 size={14} className="animate-spin" />
+                          Saving...
+                        </>
+                      ) : (
+                        'Save'
+                      )}
+                    </button>
+                  </div>
+                )}
+              </div>
+              {isEditingResolution ? (
+                <RichFieldEditor
+                  // The draft, not the stored value: switching tabs remounts
+                  // the editor, and the draft must survive it (#789 review).
+                  initialHtml={editResolution}
+                  onChange={resolutionSession.bind(setEditResolution)}
+                  onPendingChange={resolutionSession.bind(setIsReadingResolutionPaste)}
+                  readOnly={isSavingResolution}
+                  latestEditor={latestResolutionEditor}
+                  isCurrent={resolutionSession.owns}
+                  label="Resolution"
+                  placeholder="Enter resolution..."
+                  autoFocus
+                />
+              ) : ticket.resolution ? (
+                <UserHtml
+                  className="prose prose-sm prose-invert user-content max-w-none"
+                  style={{ color: 'var(--text-secondary)' }}
+                  html={ticket.resolution}
+                />
+              ) : (
+                <button
+                  type="button"
+                  className="text-sm italic"
+                  style={{
+                    color: 'var(--text-muted)',
+                    cursor: onResolutionChange ? 'pointer' : 'default',
+                  }}
+                  onClick={onResolutionChange ? handleStartEditResolution : undefined}
+                >
+                  No resolution
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Mitigation (editable) - only for work item types that support it */}
+          {showMitigation && (
+            <div className="card p-4">
+              <div className="mb-2 flex items-center justify-between">
+                <h3
+                  className="text-xs font-medium uppercase"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  Mitigation
+                </h3>
+                {onMitigationChange && (
+                  <div className="flex items-center gap-2">
+                    {isEditingMitigation ? (
                       <>
                         <button
-                          onClick={handleCancelEditDescription}
-                          disabled={isSavingDescription}
+                          onClick={handleCancelMitigation}
+                          disabled={isSavingMitigation}
                           className="rounded-md px-3 py-1 text-sm transition-colors hover:bg-[var(--surface-hover)]"
                           style={{ color: 'var(--text-muted)' }}
                         >
                           Cancel
                         </button>
                         <button
-                          onClick={handleSaveDescription}
-                          disabled={isSavingDescription}
+                          onClick={handleSaveMitigation}
+                          disabled={isSavingMitigation}
                           className="btn-primary flex items-center gap-1 px-3 py-1 text-sm"
                         >
-                          {isSavingDescription ? (
+                          {isSavingMitigation ? (
                             <>
                               <Loader2 size={14} className="animate-spin" />
                               Saving...
@@ -1292,7 +1512,7 @@ export default function TicketDetail({
                       </>
                     ) : (
                       <button
-                        onClick={handleEditDescription}
+                        onClick={handleStartEditMitigation}
                         className="rounded-md px-3 py-1 text-sm transition-colors hover:bg-[var(--surface-hover)]"
                         style={{ color: 'var(--color-brand)' }}
                       >
@@ -1302,354 +1522,132 @@ export default function TicketDetail({
                   </div>
                 )}
               </div>
-              {ticket.description || isEditingDescription ? (
-                <div
-                  ref={descriptionRef}
-                  contentEditable={isEditingDescription}
-                  suppressContentEditableWarning
-                  className={`prose prose-sm prose-invert user-content max-w-none ${isEditingDescription ? 'rounded-md border p-3 outline-none focus:ring-1' : ''}`}
-                  style={{
-                    color: 'var(--text-secondary)',
-                    ...(isEditingDescription
-                      ? {
-                          borderColor: 'var(--border)',
-                          minHeight: '150px',
-                        }
-                      : {}),
-                  }}
-                  // The one place a raw sink survives: this element is
-                  // contentEditable and carries a ref, so it cannot be a
-                  // <UserHtml>. The value is sanitised the same way.
-                  dangerouslySetInnerHTML={{
-                    // While editing, the DOM is the source of truth for the save
-                    // (handleSaveDescription reads innerHTML back), so it must hold the
-                    // original DevOps URLs — otherwise an unrelated edit would persist
-                    // our relative /api/devops/attachments/... proxy URLs to DevOps,
-                    // where they are meaningless. Rewrite only for read-only display.
-                    __html: sanitizeUserHtml(
-                      isEditingDescription
-                        ? ticket.description || ''
-                        : rewriteAttachmentUrls(ticket.description)
-                    ),
-                  }}
+              {isEditingMitigation ? (
+                <textarea
+                  value={editMitigation}
+                  onChange={(e) => setEditMitigation(e.target.value)}
+                  className="input w-full text-sm"
+                  rows={3}
+                  placeholder="Enter mitigation..."
+                  autoFocus
                 />
-              ) : (
-                <p className="text-sm italic" style={{ color: 'var(--text-muted)' }}>
-                  No description
+              ) : ticket.mitigation ? (
+                <p
+                  className="text-sm whitespace-pre-wrap"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  {ticket.mitigation}
                 </p>
-              )}
-              {/* System Info */}
-              {ticket.systemInfo && (
-                <div className="mt-4 pt-4" style={{ borderTop: '1px solid var(--border)' }}>
-                  <h4
-                    className="mb-2 text-xs font-medium uppercase"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    System Info
-                  </h4>
-                  <UserHtml
-                    className="prose prose-sm prose-invert user-content max-w-none"
-                    style={{ color: 'var(--text-secondary)' }}
-                    html={ticket.systemInfo}
-                  />
-                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="text-sm italic"
+                  style={{
+                    color: 'var(--text-muted)',
+                    cursor: onMitigationChange ? 'pointer' : 'default',
+                  }}
+                  onClick={onMitigationChange ? handleStartEditMitigation : undefined}
+                >
+                  No mitigation — click to add
+                </button>
               )}
             </div>
+          )}
 
-            {/* Repro Steps */}
-            {ticket.reproSteps && (
-              <div className="card p-4">
-                <h3
-                  className="mb-2 text-xs font-medium uppercase"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  Reproduction Steps
-                </h3>
-                <UserHtml
-                  className="prose prose-sm prose-invert user-content max-w-none"
-                  style={{ color: 'var(--text-secondary)' }}
-                  html={ticket.reproSteps}
-                />
-              </div>
-            )}
-
-            {/* Required fields the item is missing, which DevOps refuses every
-                save without (#781). */}
-            {onRequiredFieldsSave && ticket.project && (
-              <MissingRequiredFields
-                workItemId={ticket.id}
-                project={ticket.project}
-                workItemType={ticket.workItemType}
-                checkKey={`${missingFieldsCheck}-${String(ticket.updatedAt)}`}
-                openWhenFound={openMissingFields}
-                onSave={async (fields) => {
-                  await onRequiredFieldsSave(fields);
-                  setOpenMissingFields(false);
-                  setMissingFieldsCheck((n) => n + 1);
-                }}
-              />
-            )}
-
-            {/* Resolution (editable) - only for work item types that support it */}
-            {showResolution && (
-              <div className="card p-4">
-                <div className="mb-2 flex items-center justify-between">
-                  <h3
-                    className="text-xs font-medium uppercase"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    Resolution
-                  </h3>
-                  {onResolutionChange && !isEditingResolution && (
-                    <button
-                      onClick={handleStartEditResolution}
-                      className="rounded-md px-3 py-1 text-sm transition-colors hover:bg-[var(--surface-hover)]"
-                      style={{ color: 'var(--color-brand)' }}
-                    >
-                      Edit
-                    </button>
-                  )}
-                  {isEditingResolution && (
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={handleCancelResolution}
-                        disabled={isSavingResolution}
-                        className="rounded-md px-3 py-1 text-sm transition-colors hover:bg-[var(--surface-hover)]"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        onClick={handleSaveResolution}
-                        disabled={isSavingResolution || isReadingResolutionPaste}
-                        className="btn-primary flex items-center gap-1 px-3 py-1 text-sm"
-                      >
-                        {isSavingResolution ? (
-                          <>
-                            <Loader2 size={14} className="animate-spin" />
-                            Saving...
-                          </>
-                        ) : (
-                          'Save'
-                        )}
-                      </button>
-                    </div>
-                  )}
-                </div>
-                {isEditingResolution ? (
-                  <RichFieldEditor
-                    // The draft, not the stored value: switching tabs remounts
-                    // the editor, and the draft must survive it (#789 review).
-                    initialHtml={editResolution}
-                    onChange={resolutionSession.bind(setEditResolution)}
-                    onPendingChange={resolutionSession.bind(setIsReadingResolutionPaste)}
-                    readOnly={isSavingResolution}
-                    latestEditor={latestResolutionEditor}
-                    isCurrent={resolutionSession.owns}
-                    label="Resolution"
-                    placeholder="Enter resolution..."
-                    autoFocus
-                  />
-                ) : ticket.resolution ? (
-                  <UserHtml
-                    className="prose prose-sm prose-invert user-content max-w-none"
-                    style={{ color: 'var(--text-secondary)' }}
-                    html={ticket.resolution}
-                  />
-                ) : (
-                  <button
-                    type="button"
-                    className="text-sm italic"
-                    style={{
-                      color: 'var(--text-muted)',
-                      cursor: onResolutionChange ? 'pointer' : 'default',
-                    }}
-                    onClick={onResolutionChange ? handleStartEditResolution : undefined}
-                  >
-                    No resolution
-                  </button>
-                )}
-              </div>
-            )}
-
-            {/* Mitigation (editable) - only for work item types that support it */}
-            {showMitigation && (
-              <div className="card p-4">
-                <div className="mb-2 flex items-center justify-between">
-                  <h3
-                    className="text-xs font-medium uppercase"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    Mitigation
-                  </h3>
-                  {onMitigationChange && (
-                    <div className="flex items-center gap-2">
-                      {isEditingMitigation ? (
-                        <>
-                          <button
-                            onClick={handleCancelMitigation}
-                            disabled={isSavingMitigation}
-                            className="rounded-md px-3 py-1 text-sm transition-colors hover:bg-[var(--surface-hover)]"
-                            style={{ color: 'var(--text-muted)' }}
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            onClick={handleSaveMitigation}
-                            disabled={isSavingMitigation}
-                            className="btn-primary flex items-center gap-1 px-3 py-1 text-sm"
-                          >
-                            {isSavingMitigation ? (
-                              <>
-                                <Loader2 size={14} className="animate-spin" />
-                                Saving...
-                              </>
-                            ) : (
-                              'Save'
-                            )}
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          onClick={handleStartEditMitigation}
-                          className="rounded-md px-3 py-1 text-sm transition-colors hover:bg-[var(--surface-hover)]"
-                          style={{ color: 'var(--color-brand)' }}
-                        >
-                          Edit
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-                {isEditingMitigation ? (
-                  <textarea
-                    value={editMitigation}
-                    onChange={(e) => setEditMitigation(e.target.value)}
-                    className="input w-full text-sm"
-                    rows={3}
-                    placeholder="Enter mitigation..."
-                    autoFocus
-                  />
-                ) : ticket.mitigation ? (
-                  <p
-                    className="text-sm whitespace-pre-wrap"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    {ticket.mitigation}
-                  </p>
-                ) : (
-                  <button
-                    type="button"
-                    className="text-sm italic"
-                    style={{
-                      color: 'var(--text-muted)',
-                      cursor: onMitigationChange ? 'pointer' : 'default',
-                    }}
-                    onClick={onMitigationChange ? handleStartEditMitigation : undefined}
-                  >
-                    No mitigation — click to add
-                  </button>
-                )}
-              </div>
-            )}
-
-            {/* Resolved Reason (plain text, e.g. "Fixed", "Approved") */}
-            {ticket.resolvedReason && (
-              <div className="card p-4">
-                <h3
-                  className="mb-2 text-xs font-medium uppercase"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  Resolved Reason
-                </h3>
-                <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                  {ticket.resolvedReason}
-                </p>
-              </div>
-            )}
-
-            {/* Attachments */}
-            {ticket.attachments && ticket.attachments.length > 0 && (
-              <div className="card p-4">
-                <div
-                  className="mb-2 flex items-center gap-1 text-xs font-medium uppercase"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  <Paperclip size={12} />
-                  <span>Attachments ({ticket.attachments.length})</span>
-                </div>
-                <AttachmentList attachments={ticket.attachments} />
-              </div>
-            )}
-
-            {/* Comments */}
+          {/* Resolved Reason (plain text, e.g. "Fixed", "Approved") */}
+          {ticket.resolvedReason && (
             <div className="card p-4">
-              <div className="mb-3 flex items-center justify-between gap-2">
-                <h3
-                  className="text-xs font-medium uppercase"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  Comments ({comments.length})
-                </h3>
-                {comments.length > 1 && <CommentOrderToggle order={commentOrder} />}
+              <h3
+                className="mb-2 text-xs font-medium uppercase"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                Resolved Reason
+              </h3>
+              <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+                {ticket.resolvedReason}
+              </p>
+            </div>
+          )}
+
+          {/* Attachments */}
+          {ticket.attachments && ticket.attachments.length > 0 && (
+            <div className="card p-4">
+              <div
+                className="mb-2 flex items-center gap-1 text-xs font-medium uppercase"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <Paperclip size={12} />
+                <span>Attachments ({ticket.attachments.length})</span>
               </div>
-              {comments.length > 0 ? (
-                <div className="space-y-4">
-                  {orderComments(comments, commentOrder).map((comment) => (
-                    <div
-                      key={comment.id}
-                      className={`rounded-md p-3 ${comment.isInternal ? 'border-l-4' : ''}`}
-                      style={{
-                        backgroundColor: 'var(--surface)',
-                        ...(comment.isInternal ? { borderLeftColor: 'var(--status-pending)' } : {}),
-                      }}
-                    >
-                      <div className="flex items-start gap-3">
-                        <Avatar
-                          name={comment.author.displayName}
-                          image={comment.author.avatarUrl}
-                          size="md"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="mb-2 flex flex-wrap items-center gap-2">
-                            <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                              {comment.author.displayName}
+              <AttachmentList attachments={ticket.attachments} />
+            </div>
+          )}
+
+          {/* Comments */}
+          <div className="card p-4">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h3 className="text-xs font-medium uppercase" style={{ color: 'var(--text-muted)' }}>
+                Comments ({comments.length})
+              </h3>
+              {comments.length > 1 && <CommentOrderToggle order={commentOrder} />}
+            </div>
+            {comments.length > 0 ? (
+              <div className="space-y-4">
+                {orderComments(comments, commentOrder).map((comment) => (
+                  <div
+                    key={comment.id}
+                    className={`rounded-md p-3 ${comment.isInternal ? 'border-l-4' : ''}`}
+                    style={{
+                      backgroundColor: 'var(--surface)',
+                      ...(comment.isInternal ? { borderLeftColor: 'var(--status-pending)' } : {}),
+                    }}
+                  >
+                    <div className="flex items-start gap-3">
+                      <Avatar
+                        name={comment.author.displayName}
+                        image={comment.author.avatarUrl}
+                        size="md"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="mb-2 flex flex-wrap items-center gap-2">
+                          <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                            {comment.author.displayName}
+                          </span>
+                          {comment.isInternal && (
+                            <span
+                              className="rounded px-1.5 py-0.5 text-xs"
+                              style={{
+                                backgroundColor: 'var(--status-pending)',
+                                color: 'white',
+                              }}
+                            >
+                              Internal note
                             </span>
-                            {comment.isInternal && (
-                              <span
-                                className="rounded px-1.5 py-0.5 text-xs"
-                                style={{
-                                  backgroundColor: 'var(--status-pending)',
-                                  color: 'white',
-                                }}
-                              >
-                                Internal note
-                              </span>
-                            )}
-                            <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                              {formatUkTime(comment.createdAt)}
-                            </span>
-                          </div>
-                          <UserHtml
-                            className="user-content text-sm"
-                            style={{ color: 'var(--text-secondary)' }}
-                            html={comment.content}
-                            mentions
-                            mentionNames={mentionNames}
-                          />
+                          )}
+                          <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                            {formatUkTime(comment.createdAt)}
+                          </span>
                         </div>
+                        <UserHtml
+                          className="user-content text-sm"
+                          style={{ color: 'var(--text-secondary)' }}
+                          html={comment.content}
+                          mentions
+                          mentionNames={mentionNames}
+                        />
                       </div>
                     </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-sm italic" style={{ color: 'var(--text-muted)' }}>
-                  No comments
-                </p>
-              )}
-            </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-sm italic" style={{ color: 'var(--text-muted)' }}>
+                No comments
+              </p>
+            )}
           </div>
-        ) : (
+        </div>
+        {activeTab === 'history' && (
           <div className="min-w-0 flex-1 overflow-auto p-4">
             <TicketHistory
               updates={history}

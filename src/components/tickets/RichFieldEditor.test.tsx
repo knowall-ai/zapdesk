@@ -258,6 +258,22 @@ describe('RichFieldEditor', () => {
     });
   });
 
+  // #789 review: nothing can change between a picture paste and the picture
+  // going in, so no late picture can overwrite newer edits.
+  it('is frozen while a pasted picture is read', async () => {
+    const onChange = vi.fn();
+    render(<RichFieldEditor initialHtml="<p>Draft</p>" onChange={onChange} label="Resolution" />);
+    const box = screen.getByRole('textbox', { name: 'Resolution' });
+
+    paste(box, { files: [new File(['png'], 'shot.png', { type: 'image/png' })] });
+    expect(box.getAttribute('contenteditable')).toBe('false');
+    paste(box, { text: 'typed meanwhile' });
+
+    await waitFor(() => expect(box.querySelector('img')).not.toBeNull());
+    expect(box.textContent).toBe('Draft');
+    await waitFor(() => expect(box.getAttribute('contenteditable')).toBe('true'));
+  });
+
   // #789 review: nothing may be added while a save is on its way.
   it('takes no paste while read-only', () => {
     const onChange = vi.fn();

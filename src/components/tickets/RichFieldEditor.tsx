@@ -65,6 +65,10 @@ export default function RichFieldEditor({
   const editorRef = useRef<HTMLDivElement>(null);
   const [isEmpty, setIsEmpty] = useState(!initialHtml);
   const [pasteError, setPasteError] = useState<string | null>(null);
+  // A pasted picture is being read. The editor is frozen meanwhile, so nothing
+  // can change between the paste and the picture going in (#789 review).
+  const [isReading, setIsReading] = useState(false);
+  const frozen = readOnly || isReading;
 
   // Filled once: React re-rendering the content would move the caret and
   // undo the user's edits, so the DOM owns it from here on.
@@ -92,7 +96,7 @@ export default function RichFieldEditor({
     // Always handled here: the browser's own paste would bring the
     // clipboard's markup with it.
     e.preventDefault();
-    if (readOnly) return;
+    if (frozen) return;
     const images = clipboardImages(e.clipboardData);
     if (images.length === 0) {
       const text = e.clipboardData?.getData('text/plain') ?? '';
@@ -110,6 +114,7 @@ export default function RichFieldEditor({
     // refused or unreadable picture deletes nothing (#789 review).
     const anchor = pasteAnchor(editor);
     let replacedSelection = false;
+    setIsReading(true);
     onPendingChange?.(true);
     try {
       for (const file of images) {
@@ -155,6 +160,7 @@ export default function RichFieldEditor({
         }
       }
     } finally {
+      setIsReading(false);
       onPendingChange?.(false);
     }
   };
@@ -176,8 +182,9 @@ export default function RichFieldEditor({
           role="textbox"
           aria-multiline="true"
           aria-label={label}
-          contentEditable={!readOnly}
-          aria-readonly={readOnly || undefined}
+          contentEditable={!frozen}
+          aria-readonly={frozen || undefined}
+          aria-busy={isReading || undefined}
           suppressContentEditableWarning
           onInput={() => report()}
           onPaste={handlePaste}
