@@ -1445,6 +1445,7 @@ export default function TicketDetail({
                     onPendingChange={resolutionSession.bind(setIsReadingResolutionPaste)}
                     readOnly={isSavingResolution}
                     latestEditor={latestResolutionEditor}
+                    isCurrent={resolutionSession.owns}
                     label="Resolution"
                     placeholder="Enter resolution..."
                     autoFocus

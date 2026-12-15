@@ -6,6 +6,7 @@ import {
   fileToDataUrl,
   insertAtCaret,
   loadEditorHtml,
+  pasteAnchor,
   pastedImageProblem,
   readEditorHtml,
   textFragment,
@@ -37,6 +38,11 @@ interface RichFieldEditorProps {
    * editor's content instead of an older snapshot (#789 review).
    */
   latestEditor?: { current: HTMLElement | null };
+  /**
+   * Whether the edit this editor belongs to is still open. A picture read
+   * after Cancel is dropped before it touches any editor (#789 review).
+   */
+  isCurrent?: () => boolean;
 }
 
 /**
@@ -54,6 +60,7 @@ export default function RichFieldEditor({
   onPendingChange,
   readOnly = false,
   latestEditor,
+  isCurrent = () => true,
 }: RichFieldEditorProps) {
   const editorRef = useRef<HTMLDivElement>(null);
   const [isEmpty, setIsEmpty] = useState(!initialHtml);
@@ -96,12 +103,13 @@ export default function RichFieldEditor({
       return;
     }
     setPasteError(null);
+    // The paste replaces the selection now, as any paste does; the pictures
+    // go where it was. A live range follows later edits around it, so a
+    // picture read after the caret moved still lands where it was pasted,
+    // and deletes nothing the user selected meanwhile (#789 review).
+    const anchor = pasteAnchor(editor);
+    if (anchor) report();
     onPendingChange?.(true);
-    // The editor may unmount while a picture is read (a tab switch in the full
-    // view) and a new one mount in its place, where the user may type. The
-    // picture goes into the newest editor, whose content is the latest draft,
-    // mounted or not, so it never brings back an older snapshot (#789 review).
-    let target: HTMLElement = editor;
     try {
       for (const file of images) {
         const problem = pastedImageProblem(file);
@@ -109,21 +117,37 @@ export default function RichFieldEditor({
           setPasteError(problem);
           continue;
         }
+        let src: string;
         try {
-          const src = await fileToDataUrl(file);
-          target = latestEditor?.current ?? editorRef.current ?? editor;
-          const img = target.ownerDocument.createElement('img');
-          img.setAttribute('src', src);
-          img.setAttribute('alt', 'Pasted image');
-          insertAtCaret(target, img);
+          src = await fileToDataUrl(file);
         } catch {
           setPasteError('Could not read the pasted picture.');
+          continue;
         }
-      }
-      report(target);
-      // A newer, mounted editor updates its own state (the placeholder) too.
-      if (target !== editorRef.current && target.isConnected) {
-        target.dispatchEvent(new Event('input', { bubbles: true }));
+        // Cancelled meanwhile: the picture belongs to an edit that is over,
+        // and must not touch the DOM of one opened since (#789 review).
+        if (!isCurrent()) return;
+        // The editor may have unmounted (a tab switch in the full view) and a
+        // new one mounted, where the user may type. The picture goes into
+        // the newest editor, whose content is the latest draft, so an older
+        // snapshot never replaces it.
+        const target: HTMLElement = latestEditor?.current ?? editorRef.current ?? editor;
+        const img = target.ownerDocument.createElement('img');
+        img.setAttribute('src', src);
+        img.setAttribute('alt', 'Pasted image');
+        if (target === editor && anchor && editor.contains(anchor.startContainer)) {
+          anchor.insertNode(img);
+          anchor.setStartAfter(img);
+          anchor.collapse(true);
+        } else {
+          target.appendChild(img);
+        }
+        // Reported per picture, so a switch between two reads loses neither.
+        report(target);
+        // A newer, mounted editor updates its own state (the placeholder) too.
+        if (target !== editorRef.current && target.isConnected) {
+          target.dispatchEvent(new Event('input', { bubbles: true }));
+        }
       }
     } finally {
       onPendingChange?.(false);

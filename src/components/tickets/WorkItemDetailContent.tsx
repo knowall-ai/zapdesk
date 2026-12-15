@@ -158,6 +158,7 @@ function ResolutionField({
           onPendingChange={editSession.bind(setIsReadingPaste)}
           readOnly={isSaving}
           latestEditor={latestEditor}
+          isCurrent={editSession.owns}
           label="Resolution"
           placeholder="Enter resolution..."
           autoFocus

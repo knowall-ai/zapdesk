@@ -110,6 +110,20 @@ export function insertAtCaret(editor: HTMLElement, node: Node): void {
   }
 }
 
+/**
+ * Where a paste into `editor` goes: the selection, emptied now, as a live
+ * range that later edits move along. Null when the caret is not in `editor`.
+ */
+export function pasteAnchor(editor: HTMLElement): Range | null {
+  const selection = editor.ownerDocument.getSelection();
+  if (!selection || selection.rangeCount === 0) return null;
+  const range = selection.getRangeAt(0);
+  if (!editor.contains(range.commonAncestorContainer)) return null;
+  range.deleteContents();
+  range.collapse(true);
+  return range.cloneRange();
+}
+
 /** Plain text as text and line breaks, so a paste brings no markup with it. */
 export function textFragment(doc: Document, text: string): DocumentFragment {
   const fragment = doc.createDocumentFragment();

@@ -115,6 +115,77 @@ describe('RichFieldEditor', () => {
     expect(saved).toMatch(/<img[^>]+src="data:image\/png;base64,/);
   });
 
+  // #789 review: a picture read after Cancel must not reach any editor.
+  it('drops a picture whose edit has ended', async () => {
+    const onChange = vi.fn();
+    let open = true;
+    render(
+      <RichFieldEditor
+        initialHtml="<p>Draft</p>"
+        onChange={onChange}
+        isCurrent={() => open}
+        label="Resolution"
+      />
+    );
+    const box = screen.getByRole('textbox', { name: 'Resolution' });
+
+    paste(box, { files: [new File(['png'], 'shot.png', { type: 'image/png' })] });
+    open = false;
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(box.querySelector('img')).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  // #789 review: the picture goes where it was pasted; text the user selects
+  // while it is read is not deleted by it.
+  it('inserts a late picture where it was pasted, deleting nothing selected since', async () => {
+    const onChange = vi.fn();
+    render(
+      <RichFieldEditor initialHtml="<p>Start end</p>" onChange={onChange} label="Resolution" />
+    );
+    const box = screen.getByRole('textbox', { name: 'Resolution' });
+    const text = box.querySelector('p')!.firstChild!;
+    const selection = document.getSelection()!;
+    const caret = document.createRange();
+    caret.setStart(text, 5);
+    caret.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(caret);
+
+    paste(box, { files: [new File(['png'], 'shot.png', { type: 'image/png' })] });
+
+    // The user selects " end" while the picture is read.
+    const later = document.createRange();
+    later.setStart(text, 5);
+    later.setEnd(text, 9);
+    selection.removeAllRanges();
+    selection.addRange(later);
+
+    await waitFor(() => expect(box.querySelector('img')).not.toBeNull());
+    expect(box.textContent).toBe('Start end');
+    expect(box.querySelector('p')!.innerHTML).toMatch(/^Start<img[^>]+> end$/);
+  });
+
+  // #789 review: each picture reaches the draft as soon as it is in.
+  it('reports each picture of a multi-picture paste', async () => {
+    const onChange = vi.fn();
+    render(<RichFieldEditor onChange={onChange} label="Resolution" />);
+    const box = screen.getByRole('textbox', { name: 'Resolution' });
+
+    paste(box, {
+      files: [
+        new File(['a'], 'a.png', { type: 'image/png' }),
+        new File(['b'], 'b.png', { type: 'image/png' }),
+      ],
+    });
+
+    await waitFor(() => expect(box.querySelectorAll('img')).toHaveLength(2));
+    const counts = onChange.mock.calls.map(([html]) => (String(html).match(/<img/g) ?? []).length);
+    expect(counts).toContain(1);
+    expect(counts.at(-1)).toBe(2);
+  });
+
   // #789 review: nothing may be added while a save is on its way.
   it('takes no paste while read-only', () => {
     const onChange = vi.fn();

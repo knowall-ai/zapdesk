@@ -33,5 +33,8 @@ export function useEditSession() {
     [session]
   );
 
-  return { next, bind };
+  /** Whether the edit current at this render is still the current one. */
+  const owns = useCallback(() => current.current === session, [session]);
+
+  return { next, bind, owns };
 }
