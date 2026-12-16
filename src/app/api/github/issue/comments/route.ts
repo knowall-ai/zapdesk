@@ -52,7 +52,7 @@ export async function POST(request: NextRequest) {
       access.repo,
       access.number,
       access.token,
-      signed(comment, session.user?.name, session.user?.email)
+      signed(comment, session.user?.name)
     );
     return NextResponse.json({ success: true, comment: posted });
   } catch (error) {
@@ -72,9 +72,14 @@ export async function POST(request: NextRequest) {
  * Markdown, because GitHub renders the body as Markdown. The name is escaped
  * so a display name cannot bring its own formatting -- or a link -- into a
  * comment on a public repository.
+ *
+ * Never the email address (#766): readers of the repository, on a public one
+ * anyone, would see it. A name that is itself an address is left out too, as
+ * some sign-ins have the address as their name.
  */
-function signed(comment: string, name?: string | null, email?: string | null): string {
-  const author = (name || email || '').trim();
+function signed(comment: string, name?: string | null): string {
+  const trimmed = (name ?? '').trim();
+  const author = trimmed.includes('@') ? '' : trimmed;
   if (!author) return `${comment}\n\n*via ZapDesk*`;
   return `${comment}\n\n*via ZapDesk, from ${escapeMarkdown(author)}*`;
 }

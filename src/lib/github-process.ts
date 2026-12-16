@@ -177,22 +177,29 @@ export function gitHubWriteForStatus(status: TicketStatus): GitHubStatusWrite {
   };
 }
 
+/** The label changes a status change makes on an issue. */
+export interface GitHubLabelChanges {
+  /** The status label to add, unless the issue already has it. */
+  add?: string;
+  /** ZapDesk's status labels to take off, spelled as the issue has them. */
+  remove: string[];
+}
+
 /**
- * The labels an issue should end up with after a status change.
+ * The labels to add and remove for a status change, given the issue's labels.
  *
- * Returned whole rather than as a patch: GitHub's label endpoint replaces the
- * set, and computing it here keeps the labels a repository uses for its own
- * purposes -- `bug`, `ticket`, a component name -- untouched.
+ * A patch, not a whole new set (#765): only ZapDesk's own status labels are
+ * ever named, so the labels a repository uses for its own purposes -- `bug`,
+ * `ticket`, a component name -- are never written back from an old copy.
  */
-export function gitHubLabelsAfterStatus(
+export function gitHubLabelChanges(
   current: readonly string[],
   status: TicketStatus
-): string[] {
+): GitHubLabelChanges {
   const { addLabel, removeLabels } = gitHubWriteForStatus(status);
   const removed = new Set(removeLabels.map(normalize));
-  const kept = current.filter((label) => !removed.has(normalize(label)));
+  const remove = current.filter((label) => removed.has(normalize(label)));
+  const has = addLabel && current.some((label) => normalize(label) === normalize(addLabel));
 
-  if (!addLabel) return kept;
-  if (kept.some((label) => normalize(label) === normalize(addLabel))) return kept;
-  return [...kept, addLabel];
+  return { ...(addLabel && !has ? { add: addLabel } : {}), remove };
 }

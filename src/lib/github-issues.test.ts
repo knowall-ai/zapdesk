@@ -21,6 +21,7 @@ import {
   isGitHubSupportTicket,
   parseProjectRepos,
   parseUserMap,
+  projectReposForOrg,
   type GitHubIssue,
 } from './github-issues';
 import { CLOSED_WINDOW_DAYS } from './closed-window';
@@ -86,6 +87,68 @@ describe('parseProjectRepos', () => {
     );
     expect(mapping).toEqual({ Internal: ['acme/portal'] });
     expect(console.warn).toHaveBeenCalled();
+  });
+
+  it('keeps organisation/Project keys and drops ones that cannot be a DevOps project', () => {
+    const mapping = parseProjectRepos(
+      JSON.stringify({
+        'contoso/Internal': ['acme/portal'],
+        'contoso/a/b': ['acme/api'],
+        '/Internal': ['acme/web'],
+        'contoso/': ['acme/docs'],
+      })
+    );
+    expect(mapping).toEqual({ 'contoso/Internal': ['acme/portal'] });
+    expect(console.warn).toHaveBeenCalled();
+  });
+});
+
+// The server mapping is read with the server token, so it must not follow a
+// project name into another DevOps organisation (#771).
+describe('projectReposForOrg', () => {
+  const mapping = {
+    Internal: ['acme/portal'],
+    'Fabrikam/Internal': ['acme/fabrikam'],
+    'contoso/Support': ['acme/*'],
+  };
+
+  it('applies plain project names to the default organisation only', () => {
+    expect(projectReposForOrg(mapping, 'Contoso', 'contoso')).toEqual({
+      Internal: ['acme/portal'],
+      Support: ['acme/*'],
+    });
+  });
+
+  it('gives another organisation only the entries named for it', () => {
+    expect(projectReposForOrg(mapping, 'fabrikam', 'contoso')).toEqual({
+      Internal: ['acme/fabrikam'],
+    });
+    expect(projectReposForOrg(mapping, 'northwind', 'contoso')).toEqual({});
+  });
+
+  it('applies plain names nowhere when there is no default organisation', () => {
+    // '' rather than undefined, which would fall back to AZURE_DEVOPS_ORG
+    expect(projectReposForOrg(mapping, 'contoso', '')).toEqual({ Support: ['acme/*'] });
+  });
+
+  it('keeps a project named like an Object member', () => {
+    expect(
+      projectReposForOrg(
+        { constructor: ['acme/portal'], toString: ['acme/api'] },
+        'contoso',
+        'contoso'
+      )
+    ).toEqual({ constructor: ['acme/portal'], toString: ['acme/api'] });
+  });
+
+  it('merges a plain and a named entry for the same project', () => {
+    expect(
+      projectReposForOrg(
+        { Internal: ['acme/portal'], 'contoso/Internal': ['acme/portal', 'acme/api'] },
+        'contoso',
+        'contoso'
+      )
+    ).toEqual({ Internal: ['acme/portal', 'acme/api'] });
   });
 });
 

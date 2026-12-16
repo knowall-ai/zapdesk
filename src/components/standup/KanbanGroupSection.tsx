@@ -552,6 +552,9 @@ export default function KanbanGroupSection({
           targetColumn: targetCol,
         });
         toast.error(`${dragged.workItemType} work items have no "${targetCol}" state`);
+        // Open the item, so the user can deal with what stopped the move
+        // without leaving the board (#780).
+        onItemClick?.(dragged);
         return;
       }
 
@@ -621,6 +624,10 @@ export default function KanbanGroupSection({
           error,
         });
         toast.error(message);
+        // Open the item's edit form, so the user can deal with what stopped
+        // the move without leaving the board (#780). Not on a cancelled move:
+        // closing the required-fields dialog was the user's own choice.
+        if (dragged) onItemClick?.(dragged);
       } finally {
         setPendingMoves((count) => Math.max(0, count - 1));
       }
@@ -628,6 +635,7 @@ export default function KanbanGroupSection({
     [
       onStateChange,
       onStateChangeAbandoned,
+      onItemClick,
       findColumn,
       columnNames,
       columns,
