@@ -40,6 +40,7 @@ import { ALLOWED_ATTACHMENT_TYPES } from '@/types';
 import { ensureActiveState } from '@/types';
 import { sanitizeUserHtml, htmlToPlainText } from '@/lib/sanitize-html';
 import UserHtml from '@/components/common/UserHtml';
+import { useImageViewer } from '@/components/common/ImageViewer';
 import {
   formatFileSize,
   validateFile,
@@ -334,6 +335,9 @@ export default function TicketDetail({
 
   // Description editing state
   const [isEditingDescription, setIsEditingDescription] = useState(false);
+  // The description is a raw editable element rather than a <UserHtml>, so it
+  // opens pictures full screen itself (#796) -- only while it is not being edited.
+  const descriptionImages = useImageViewer(!isEditingDescription);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [isSavingTitle, setIsSavingTitle] = useState(false);
@@ -1308,7 +1312,8 @@ export default function TicketDetail({
                 ref={descriptionRef}
                 contentEditable={isEditingDescription}
                 suppressContentEditableWarning
-                className={`prose prose-sm prose-invert user-content max-w-none ${isEditingDescription ? 'rounded-md border p-3 outline-none focus:ring-1' : ''}`}
+                onClick={descriptionImages.onClick}
+                className={`prose prose-sm prose-invert user-content max-w-none ${isEditingDescription ? 'rounded-md border p-3 outline-none focus:ring-1' : 'user-image-zoom'}`}
                 style={{
                   color: 'var(--text-secondary)',
                   ...(isEditingDescription
@@ -1339,6 +1344,7 @@ export default function TicketDetail({
                 No description
               </p>
             )}
+            {descriptionImages.viewer}
             {/* System Info */}
             {ticket.systemInfo && (
               <div className="mt-4 pt-4" style={{ borderTop: '1px solid var(--border)' }}>

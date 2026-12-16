@@ -2,6 +2,7 @@
 
 import { rewriteAttachmentUrls } from '@/lib/attachment-utils';
 import { sanitizeUserHtml } from '@/lib/sanitize-html';
+import { useImageViewer } from './ImageViewer';
 
 interface UserHtmlProps {
   /** Raw work item HTML straight from Azure DevOps. */
@@ -41,5 +42,17 @@ export default function UserHtml({
 }: UserHtmlProps) {
   const Tag = as;
   const __html = sanitizeUserHtml(rewriteAttachmentUrls(html ?? ''), { mentions, mentionNames });
-  return <Tag className={className} style={style} dangerouslySetInnerHTML={{ __html }} />;
+  // Clicking a picture opens it full screen (#796).
+  const { onClick, viewer } = useImageViewer();
+  return (
+    <>
+      <Tag
+        className={className ? `${className} user-html` : 'user-html'}
+        style={style}
+        onClick={onClick}
+        dangerouslySetInnerHTML={{ __html }}
+      />
+      {viewer}
+    </>
+  );
 }
