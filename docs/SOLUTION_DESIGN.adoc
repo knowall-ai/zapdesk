@@ -292,6 +292,16 @@ against the *text* length. Render the result as a text node, never as HTML.
 |The component every read-only render site uses. Rewrites attachment URLs to
 the proxy, then sanitises.
 
+|`useImageViewer` / `ImageViewer` (`src/components/common/ImageViewer.tsx`)
+|Opens a picture full screen when it is clicked, or focused and opened with
+Enter or Space (#796). `UserHtml` uses it everywhere; the description editor
+uses it only while it is not being edited. Pictures inside links are left to
+the link. The marks that make pictures focusable (`tabindex`, `role`,
+`aria-label`) are added to the DOM after sanitising, so the sanitiser's
+allowlist is unchanged, and are removed while the description is edited so
+they are never saved. The viewer owns Escape and focus while open, and closes
+itself if another dialog takes focus.
+
 |`highlightMentionsIn(root)` (`src/lib/mentions.ts`)
 |Wraps `@mentions` in `<span class="mention">` across the text nodes of the
 already-sanitised DOM.

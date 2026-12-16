@@ -420,6 +420,13 @@ body {
     border: 1px solid var(--border);
   }
 
+  /* A picture opens full screen on click (#796), except inside a link, which
+     still goes where it points. */
+  .user-html img:not(a img),
+  .user-image-zoom img:not(a img) {
+    cursor: zoom-in;
+  }
+
   /* Mention styles */
   .mention {
     background: color-mix(in srgb, var(--color-brand) 15%, transparent);

@@ -1,7 +1,10 @@
 'use client';
 
+import { useMemo } from 'react';
+
 import { rewriteAttachmentUrls } from '@/lib/attachment-utils';
 import { sanitizeUserHtml } from '@/lib/sanitize-html';
+import { useImageViewer } from './ImageViewer';
 
 interface UserHtmlProps {
   /** Raw work item HTML straight from Azure DevOps. */
@@ -41,5 +44,25 @@ export default function UserHtml({
 }: UserHtmlProps) {
   const Tag = as;
   const __html = sanitizeUserHtml(rewriteAttachmentUrls(html ?? ''), { mentions, mentionNames });
-  return <Tag className={className} style={style} dangerouslySetInnerHTML={{ __html }} />;
+  // React rewrites the markup whenever this object is a new one, not only
+  // when the HTML changes, and a rewrite replaces every picture -- including
+  // the one the image viewer should hand focus back to. So the object only
+  // changes with the HTML.
+  const innerHtml = useMemo(() => ({ __html }), [__html]);
+  // Clicking a picture opens it full screen (#796).
+  const { ref, onClick, onKeyDown, viewer } = useImageViewer();
+  return (
+    <>
+      <Tag
+        className={className ? `${className} user-html` : 'user-html'}
+        style={style}
+        // The tag varies, so the ref is widened to the common element type.
+        ref={ref as React.Ref<HTMLDivElement & HTMLParagraphElement & HTMLSpanElement>}
+        onClick={onClick}
+        onKeyDown={onKeyDown}
+        dangerouslySetInnerHTML={innerHtml}
+      />
+      {viewer}
+    </>
+  );
 }

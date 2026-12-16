@@ -40,6 +40,7 @@ import { ALLOWED_ATTACHMENT_TYPES } from '@/types';
 import { ensureActiveState } from '@/types';
 import { sanitizeUserHtml, htmlToPlainText } from '@/lib/sanitize-html';
 import UserHtml from '@/components/common/UserHtml';
+import { useImageViewer } from '@/components/common/ImageViewer';
 import {
   formatFileSize,
   validateFile,
@@ -345,6 +346,21 @@ export default function TicketDetail({
   const [isSavingDescription, setIsSavingDescription] = useState(false);
   const mentionNames = useMentionableUsers();
   const descriptionRef = useRef<HTMLDivElement>(null);
+  // The description is a raw editable element rather than a <UserHtml>, so it
+  // opens pictures full screen itself (#796) -- only while it is not being edited.
+  const descriptionImages = useImageViewer(!isEditingDescription, descriptionRef);
+  // While editing, the DOM is the source of truth for the save
+  // (handleSaveDescription reads innerHTML back), so it must hold the
+  // original DevOps URLs — otherwise an unrelated edit would persist
+  // our relative /api/devops/attachments/... proxy URLs to DevOps,
+  // where they are meaningless. Rewrite only for read-only display.
+  const descriptionMarkup = sanitizeUserHtml(
+    isEditingDescription ? ticket.description || '' : rewriteAttachmentUrls(ticket.description)
+  );
+  // React rewrites the markup whenever this object is a new one, not only when
+  // the HTML changes; a rewrite replaces the picture the image viewer hands
+  // focus back to (#796). So the object only changes with the HTML.
+  const descriptionHtml = useMemo(() => ({ __html: descriptionMarkup }), [descriptionMarkup]);
 
   // Tag editing state
   const [newTagInput, setNewTagInput] = useState('');
@@ -1308,7 +1324,9 @@ export default function TicketDetail({
                 ref={descriptionRef}
                 contentEditable={isEditingDescription}
                 suppressContentEditableWarning
-                className={`prose prose-sm prose-invert user-content max-w-none ${isEditingDescription ? 'rounded-md border p-3 outline-none focus:ring-1' : ''}`}
+                onClick={descriptionImages.onClick}
+                onKeyDown={descriptionImages.onKeyDown}
+                className={`prose prose-sm prose-invert user-content max-w-none ${isEditingDescription ? 'rounded-md border p-3 outline-none focus:ring-1' : 'user-image-zoom'}`}
                 style={{
                   color: 'var(--text-secondary)',
                   ...(isEditingDescription
@@ -1321,24 +1339,14 @@ export default function TicketDetail({
                 // The one place a raw sink survives: this element is
                 // contentEditable and carries a ref, so it cannot be a
                 // <UserHtml>. The value is sanitised the same way.
-                dangerouslySetInnerHTML={{
-                  // While editing, the DOM is the source of truth for the save
-                  // (handleSaveDescription reads innerHTML back), so it must hold the
-                  // original DevOps URLs — otherwise an unrelated edit would persist
-                  // our relative /api/devops/attachments/... proxy URLs to DevOps,
-                  // where they are meaningless. Rewrite only for read-only display.
-                  __html: sanitizeUserHtml(
-                    isEditingDescription
-                      ? ticket.description || ''
-                      : rewriteAttachmentUrls(ticket.description)
-                  ),
-                }}
+                dangerouslySetInnerHTML={descriptionHtml}
               />
             ) : (
               <p className="text-sm italic" style={{ color: 'var(--text-muted)' }}>
                 No description
               </p>
             )}
+            {descriptionImages.viewer}
             {/* System Info */}
             {ticket.systemInfo && (
               <div className="mt-4 pt-4" style={{ borderTop: '1px solid var(--border)' }}>
