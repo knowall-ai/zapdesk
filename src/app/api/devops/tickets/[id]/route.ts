@@ -17,7 +17,13 @@ import {
 import type { TicketFieldChange } from '@/lib/email-templates';
 import { titleProblem } from '@/lib/ticket-title';
 import { updateFailureStatus } from '@/lib/devops-error';
-import { InlineImageError, uploadInlineImages } from '@/lib/inline-images';
+import { InlineImageError, checkInlineImages, uploadInlineImages } from '@/lib/inline-images';
+import {
+  describeMissingFields,
+  parseAdditionalFields,
+  EDIT_RESERVED_FIELDS,
+  type FieldContext,
+} from '@/lib/required-field-values';
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -37,7 +43,19 @@ const PATCH_FIELDS = new Set([
   'remainingWork',
   'approvedBy',
   'approvedDate',
+  'additionalFields',
 ]);
+
+/**
+ * Required fields this route has its own key for, by reference name. Sent in
+ * `additionalFields`, they are moved to that key and checked like it.
+ */
+const DEDICATED_KEYS: Record<string, string> = {
+  'Custom.ApprovedBy': 'approvedBy',
+  'Custom.ApprovedDate': 'approvedDate',
+  'Microsoft.VSTS.Scheduling.CompletedWork': 'completedWork',
+  'Microsoft.VSTS.Scheduling.RemainingWork': 'remainingWork',
+};
 
 /** A calendar day, as a date input gives it. */
 const CALENDAR_DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -196,6 +214,7 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
  * 500 otherwise.
  */
 export async function PATCH(request: NextRequest, { params }: RouteParams) {
+  let refusal: FieldContext | undefined;
   try {
     const session = await getServerSessionWithToken();
 
@@ -223,6 +242,34 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
         { error: `Unknown field: ${unknownFields.join(', ')}` },
         { status: 400 }
       );
+    }
+
+    // Required fields filled in from the edit form (#781). Checked before the
+    // project lookup, so bad input costs no DevOps request.
+    const parsedFields = parseAdditionalFields(body.additionalFields, EDIT_RESERVED_FIELDS);
+    if ('error' in parsedFields) {
+      return NextResponse.json({ error: parsedFields.error }, { status: 400 });
+    }
+    // A required field this route has its own key for goes through that key,
+    // so it gets the same checks and the same normalisation: a person as
+    // "Name <email>", a real day, a non-negative number of hours (#782 review).
+    for (const [field, key] of Object.entries(DEDICATED_KEYS)) {
+      const value = parsedFields.fields[field];
+      if (value === undefined) continue;
+      if (body[key] !== undefined) {
+        return NextResponse.json(
+          { error: `${field} was sent twice, as ${key} and in additionalFields` },
+          { status: 400 }
+        );
+      }
+      const trimmed = value.trim();
+      body[key] =
+        key === 'completedWork' || key === 'remainingWork'
+          ? /^\d+(\.\d+)?$/.test(trimmed)
+            ? Number(trimmed)
+            : trimmed
+          : trimmed;
+      delete parsedFields.fields[field];
     }
 
     // Priority is 1 (urgent) to 4 (low). Anything else would be passed to
@@ -323,6 +370,17 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
       projectName = found.project.name;
     }
 
+    // Enough to describe the fields a refusal names, so the edit form can
+    // draw a control for each (#781).
+    if (typeof workItemType === 'string' && workItemType) {
+      refusal = {
+        accessToken: session.accessToken,
+        organization: devopsService.organizationName,
+        project: projectName,
+        workItemType,
+      };
+    }
+
     // Build updates object
     const updates: {
       assignee?: string | null;
@@ -337,7 +395,12 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
       remainingWork?: number;
       approvedBy?: string | null;
       approvedDate?: string | null;
+      additionalFields?: Record<string, string>;
     } = {};
+
+    if (Object.keys(parsedFields.fields).length > 0) {
+      updates.additionalFields = parsedFields.fields;
+    }
 
     if (approvedBy !== undefined) {
       updates.approvedBy = approvedBy === null ? null : approvedBy.trim();
@@ -402,12 +465,29 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
 
     // Pasted screenshots become DevOps attachments first: DevOps strips an
     // inline data: image, and the picture was lost. Done after every check
-    // above, so a request that is refused uploads nothing (#697 review).
+    // above, so a request that is refused uploads nothing (#697 review). Both
+    // fields are checked before either uploads, so a refused resolution
+    // leaves no orphan description attachment (#789 review).
+    if (typeof updates.description === 'string') {
+      checkInlineImages(updates.description, 'description');
+    }
+    if (typeof updates.resolution === 'string') {
+      checkInlineImages(updates.resolution, 'resolution');
+    }
     if (typeof updates.description === 'string') {
       updates.description = await uploadInlineImages(
         updates.description,
         projectName,
         devopsService
+      );
+    }
+    // A resolution takes pasted screenshots the same way (#789).
+    if (typeof updates.resolution === 'string') {
+      updates.resolution = await uploadInlineImages(
+        updates.resolution,
+        projectName,
+        devopsService,
+        'resolution'
       );
     }
 
@@ -526,8 +606,16 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     // update" toast. DevOpsApiError messages are already written for the
     // user; anything else is unexpected and its text is not.
     if (error instanceof DevOpsApiError) {
+      // A rule that refused an empty field names it. Hand the fields back so
+      // the edit form can ask for them and save again (#781).
+      const missingFields =
+        error.status === 400
+          ? await describeMissingFields(error.missingFields, refusal, EDIT_RESERVED_FIELDS)
+          : [];
       return NextResponse.json(
-        { error: error.message },
+        missingFields.length > 0
+          ? { error: error.message, missingFields }
+          : { error: error.message },
         { status: updateFailureStatus(error.status) }
       );
     }

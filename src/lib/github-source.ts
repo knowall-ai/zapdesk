@@ -10,6 +10,7 @@ import { appProjectRepos, gitHubAppConfig, installationCredential } from '@/lib/
 import {
   gitHubIssuesConfig,
   parseUserMap,
+  projectReposForOrg,
   type GitHubCredential,
   type GitHubIssuesConfig,
 } from '@/lib/github-issues';
@@ -41,12 +42,14 @@ export async function gitHubSourceFor(
   projects: DevOpsProject[],
   accessToken: string
 ): Promise<GitHubSource | null> {
-  const env = gitHubIssuesConfig();
+  const server = gitHubIssuesConfig();
   const app = gitHubAppConfig();
-  if (!env && !app) return null;
+  if (!server && !app) return null;
+  // Only the server mapping's entries for this organisation (#771)
+  const env = server && { ...server, projectRepos: projectReposForOrg(server.projectRepos, org) };
   if (!app) return { ...env!, failed: [] };
 
-  const mapping = await appProjectRepos(app, org, projects, accessToken);
+  const mapping = await appProjectRepos(org, projects, accessToken);
   const projectRepos: Record<string, string[]> = { ...(env?.projectRepos ?? {}) };
   for (const [project, repos] of Object.entries(mapping.projectRepos)) {
     projectRepos[project] = [...(projectRepos[project] ?? []), ...repos];

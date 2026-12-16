@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
   forgetInstallation,
-  gitHubAppConfig,
+  gitHubAppConfigs,
   installationCredential,
   verifyWebhookSignature,
 } from '@/lib/github-app';
@@ -14,15 +14,19 @@ import { forgetCredentialIssues, forgetRepoIssues } from '@/lib/github-issues';
  * cached issues, so boards show it on their next load instead of after the
  * cache expires; installation changes forget the installation's repository
  * list. Nothing is stored. Deliveries without GitHub's signature are refused.
+ * With more than one App, a delivery signed with any of their secrets counts.
  */
 export async function POST(request: NextRequest) {
-  const secret = gitHubAppConfig()?.webhookSecret;
-  if (!secret) {
+  const secrets = gitHubAppConfigs().flatMap((config) =>
+    config.webhookSecret ? [config.webhookSecret] : []
+  );
+  if (secrets.length === 0) {
     return NextResponse.json({ error: 'Webhooks are not configured' }, { status: 404 });
   }
 
   const body = await request.text();
-  if (!verifyWebhookSignature(body, request.headers.get('x-hub-signature-256'), secret)) {
+  const signature = request.headers.get('x-hub-signature-256');
+  if (!secrets.some((secret) => verifyWebhookSignature(body, signature, secret))) {
     return NextResponse.json({ error: 'Invalid signature' }, { status: 401 });
   }
 

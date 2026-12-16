@@ -66,6 +66,7 @@ import type {
   StandupWorkItem,
   Ticket,
   EffortHoursUpdate,
+  WorkItemEdits,
 } from '@/types';
 
 type GroupBy = 'project' | 'person';
@@ -909,10 +910,7 @@ function StandupPageContent() {
   );
 
   const handleDialogUpdate = useCallback(
-    async (
-      workItemId: number,
-      updates: { title?: string; description?: string; resolution?: string }
-    ) => {
+    async (workItemId: number, updates: WorkItemEdits) => {
       if (!selectedTicket || selectedTicket.id !== workItemId) return;
 
       // A GitHub issue's title is written back to GitHub. Its body is not:

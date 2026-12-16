@@ -81,6 +81,8 @@ describe('GitHub issue routes', () => {
     vi.stubGlobal('fetch', fetchMock);
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.stubEnv('GITHUB_TOKEN', 'secret-token');
+    // A plain project name in the mapping applies to the default organisation
+    vi.stubEnv('AZURE_DEVOPS_ORG', 'KnowAll');
     vi.stubEnv(
       'GITHUB_PROJECT_REPOS',
       JSON.stringify({ Internal: ['acme/portal'], Confidential: ['acme/secret'] })
@@ -130,6 +132,21 @@ describe('GitHub issue routes', () => {
       const { status } = await getIssues();
       expect(status).toBe(403);
       expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('does not read the server mapping for a project of the same name in another organisation (#771)', async () => {
+      const { status, body } = await getIssues({}, 'Fabrikam');
+
+      expect(status).toBe(200);
+      expect(body.total).toBe(0);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('reads an entry named for another organisation there (#771)', async () => {
+      vi.stubEnv('GITHUB_PROJECT_REPOS', JSON.stringify({ 'Fabrikam/Internal': ['acme/portal'] }));
+      const { body } = await getIssues({}, 'Fabrikam');
+      expect(body.total).toBe(1);
+      expect(body.tickets[0]).toMatchObject({ sourceRef: 'acme/portal#1', project: 'Internal' });
     });
 
     it('returns open issues as tickets for the default view', async () => {

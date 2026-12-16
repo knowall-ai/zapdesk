@@ -498,6 +498,9 @@ export default function KanbanBoard({
         toast.error(
           `${type} in ${originalItem.project ?? 'this project'} has no "${targetState}" state`
         );
+        // Open the item, so the user can deal with what stopped the move
+        // without leaving the board (#780).
+        onItemClick?.(originalItem);
         return;
       }
       const stateToWrite = drop.state;
@@ -557,6 +560,10 @@ export default function KanbanBoard({
             error,
           });
           toast.error(message);
+          // Open the item's edit form, so the user can deal with what stopped
+          // the move without leaving the board (#780). Not on a cancelled
+          // move: closing the required-fields dialog was the user's choice.
+          onItemClick?.(originalItem);
         } finally {
           setPendingMoves((count) => Math.max(0, count - 1));
         }
@@ -569,6 +576,7 @@ export default function KanbanBoard({
       localItems,
       onTicketStateChange,
       onStateChangeAbandoned,
+      onItemClick,
       restoreCard,
       putBackDragged,
       stateNames,
