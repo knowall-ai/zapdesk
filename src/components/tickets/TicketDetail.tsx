@@ -335,9 +335,6 @@ export default function TicketDetail({
 
   // Description editing state
   const [isEditingDescription, setIsEditingDescription] = useState(false);
-  // The description is a raw editable element rather than a <UserHtml>, so it
-  // opens pictures full screen itself (#796) -- only while it is not being edited.
-  const descriptionImages = useImageViewer(!isEditingDescription);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [isSavingTitle, setIsSavingTitle] = useState(false);
@@ -349,6 +346,9 @@ export default function TicketDetail({
   const [isSavingDescription, setIsSavingDescription] = useState(false);
   const mentionNames = useMentionableUsers();
   const descriptionRef = useRef<HTMLDivElement>(null);
+  // The description is a raw editable element rather than a <UserHtml>, so it
+  // opens pictures full screen itself (#796) -- only while it is not being edited.
+  const descriptionImages = useImageViewer(!isEditingDescription, descriptionRef);
 
   // Tag editing state
   const [newTagInput, setNewTagInput] = useState('');
@@ -1313,6 +1313,7 @@ export default function TicketDetail({
                 contentEditable={isEditingDescription}
                 suppressContentEditableWarning
                 onClick={descriptionImages.onClick}
+                onKeyDown={descriptionImages.onKeyDown}
                 className={`prose prose-sm prose-invert user-content max-w-none ${isEditingDescription ? 'rounded-md border p-3 outline-none focus:ring-1' : 'user-image-zoom'}`}
                 style={{
                   color: 'var(--text-secondary)',

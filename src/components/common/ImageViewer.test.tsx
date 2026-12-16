@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { render, screen, cleanup, fireEvent } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, within } from '@testing-library/react';
 import UserHtml from './UserHtml';
+import { useImageViewer } from './ImageViewer';
 
 /**
  * Clicking a picture in ticket content opens it full screen, and closing it
@@ -9,29 +10,40 @@ import UserHtml from './UserHtml';
  */
 afterEach(cleanup);
 
-const IMG = 'https://example.com/screenshot.png';
+const FIRST = 'https://example.com/first.png';
+const SECOND = 'https://example.com/second.png';
 
 const viewer = () => screen.queryByRole('dialog', { name: /image/i });
 
-describe('UserHtml full-screen images', () => {
-  it('opens the clicked picture full screen', () => {
-    const { container } = render(
-      <UserHtml html={`<p>Before</p><img src="${IMG}" alt="Error dialog">`} />
-    );
-    fireEvent.click(container.querySelector('img')!);
+/** Ticket content in its own test ID, so each test finds its pictures there. */
+const showContent = (html: string) =>
+  render(
+    <div data-testid="content">
+      <UserHtml html={html} />
+    </div>
+  );
 
-    const dialog = viewer();
-    expect(dialog).not.toBeNull();
-    const shown = dialog!.querySelector('img')!;
-    expect(shown.getAttribute('src')).toBe(IMG);
+/** A picture in the content, by its alt text. */
+const picture = (alt: string) =>
+  within(screen.getByTestId('content')).getByAltText(alt) as HTMLImageElement;
+
+describe('UserHtml full-screen images', () => {
+  it('opens the picture that was clicked, not the first one', () => {
+    showContent(
+      `<p>Before</p><img src="${FIRST}" alt="Login page"><img src="${SECOND}" alt="Error dialog">`
+    );
+    fireEvent.click(picture('Error dialog'));
+
+    const shown = within(viewer()!).getByRole('img');
+    expect(shown.getAttribute('src')).toBe(SECOND);
     expect(shown.getAttribute('alt')).toBe('Error dialog');
     // The content behind is still there.
     expect(screen.getByText('Before')).not.toBeNull();
   });
 
   it('closes on the close button, and focus goes back', () => {
-    const { container } = render(<UserHtml html={`<img src="${IMG}" alt="">`} />);
-    fireEvent.click(container.querySelector('img')!);
+    showContent(`<img src="${FIRST}" alt="Login page">`);
+    fireEvent.click(picture('Login page'));
     const close = screen.getByRole('button', { name: 'Close image' });
     expect(document.activeElement).toBe(close);
     fireEvent.click(close);
@@ -42,8 +54,8 @@ describe('UserHtml full-screen images', () => {
     const underneath = vi.fn();
     document.addEventListener('keydown', underneath);
     try {
-      const { container } = render(<UserHtml html={`<img src="${IMG}" alt="">`} />);
-      fireEvent.click(container.querySelector('img')!);
+      showContent(`<img src="${FIRST}" alt="Login page">`);
+      fireEvent.click(picture('Login page'));
       fireEvent.keyDown(document, { key: 'Escape' });
       expect(viewer()).toBeNull();
       expect(underneath).not.toHaveBeenCalled();
@@ -53,8 +65,8 @@ describe('UserHtml full-screen images', () => {
   });
 
   it('closes on a click beside the picture', () => {
-    const { container } = render(<UserHtml html={`<img src="${IMG}" alt="">`} />);
-    fireEvent.click(container.querySelector('img')!);
+    showContent(`<img src="${FIRST}" alt="Login page">`);
+    fireEvent.click(picture('Login page'));
     fireEvent.click(viewer()!);
     expect(viewer()).toBeNull();
   });
@@ -72,10 +84,60 @@ describe('UserHtml full-screen images', () => {
   });
 
   it('leaves a picture inside a link to the link', () => {
-    const { container } = render(
-      <UserHtml html={`<a href="https://example.com/page"><img src="${IMG}" alt=""></a>`} />
-    );
-    fireEvent.click(container.querySelector('img')!);
+    showContent(`<a href="https://example.com/page"><img src="${FIRST}" alt="Linked"></a>`);
+    const linked = picture('Linked');
+    expect(linked.hasAttribute('tabindex')).toBe(false);
+    fireEvent.click(linked);
+    expect(viewer()).toBeNull();
+  });
+
+  it('lets a keyboard user reach a picture and open it with Enter or Space', () => {
+    showContent(`<img src="${FIRST}" alt="Login page"><img src="${SECOND}" alt="Error dialog">`);
+    const second = picture('Error dialog');
+    expect(second.getAttribute('tabindex')).toBe('0');
+    expect(second.getAttribute('role')).toBe('button');
+    expect(second.getAttribute('aria-label')).toBe('View image full screen: Error dialog');
+
+    fireEvent.keyDown(second, { key: 'Enter' });
+    expect(within(viewer()!).getByRole('img').getAttribute('src')).toBe(SECOND);
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    fireEvent.keyDown(picture('Login page'), { key: ' ' });
+    expect(within(viewer()!).getByRole('img').getAttribute('src')).toBe(FIRST);
+  });
+});
+
+/** Editable content, like the Tickets page description, using the hook directly. */
+function Editable({ editing }: { editing: boolean }) {
+  const { ref, onClick, onKeyDown, viewer: shown } = useImageViewer(!editing);
+  return (
+    <div data-testid="content">
+      <div
+        ref={ref as React.Ref<HTMLDivElement>}
+        contentEditable={editing}
+        suppressContentEditableWarning
+        onClick={onClick}
+        onKeyDown={onKeyDown}
+        dangerouslySetInnerHTML={{ __html: `<img src="${FIRST}" alt="Login page">` }}
+      />
+      {shown}
+    </div>
+  );
+}
+
+describe('useImageViewer while editing', () => {
+  it('does nothing while editing, and takes its marks off the markup', () => {
+    const { rerender } = render(<Editable editing={false} />);
+    expect(picture('Login page').getAttribute('tabindex')).toBe('0');
+
+    rerender(<Editable editing />);
+    const img = picture('Login page');
+    // The description is saved from its own markup, so nothing of ours stays.
+    for (const name of ['data-zoomable', 'tabindex', 'role', 'aria-label']) {
+      expect(img.hasAttribute(name)).toBe(false);
+    }
+    fireEvent.click(img);
+    fireEvent.keyDown(img, { key: 'Enter' });
     expect(viewer()).toBeNull();
   });
 });

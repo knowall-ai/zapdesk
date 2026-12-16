@@ -43,13 +43,16 @@ export default function UserHtml({
   const Tag = as;
   const __html = sanitizeUserHtml(rewriteAttachmentUrls(html ?? ''), { mentions, mentionNames });
   // Clicking a picture opens it full screen (#796).
-  const { onClick, viewer } = useImageViewer();
+  const { ref, onClick, onKeyDown, viewer } = useImageViewer();
   return (
     <>
       <Tag
         className={className ? `${className} user-html` : 'user-html'}
         style={style}
+        // The tag varies, so the ref is widened to the common element type.
+        ref={ref as React.Ref<HTMLDivElement & HTMLParagraphElement & HTMLSpanElement>}
         onClick={onClick}
+        onKeyDown={onKeyDown}
         dangerouslySetInnerHTML={{ __html }}
       />
       {viewer}

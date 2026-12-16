@@ -93,32 +93,80 @@ export default function ImageViewer({ image, onClose }: ImageViewerProps) {
   );
 }
 
+/** Marks the pictures this hook made keyboard-reachable, so it can undo it. */
+const ZOOMABLE = 'data-zoomable';
+
+/** A picture that opens full screen: an image that is not inside a link. */
+function zoomableImage(target: EventTarget | null): HTMLImageElement | null {
+  if (!(target instanceof HTMLImageElement)) return null;
+  if (target.closest('a')) return null;
+  return target.currentSrc || target.src ? target : null;
+}
+
 /**
- * Opens a picture full screen when one inside the given content is clicked.
+ * Opens a picture full screen when one inside the given content is clicked,
+ * or focused and opened with Enter or Space.
  *
- * Spread `onClick` on the element that holds the HTML and render `viewer`
- * next to it. A picture inside a link is left alone so the link still works,
- * and nothing happens while the content is being edited.
+ * Put `ref`, `onClick` and `onKeyDown` on the element that holds the HTML
+ * and render `viewer` next to it. A picture inside a link is left alone so the
+ * link still works, and nothing happens while the content is being edited.
+ *
+ * The sanitiser does not let ticket HTML carry `tabindex` or `role`, and that
+ * contract stays as it is: the pictures are made focusable here, after the
+ * HTML is in the page, and the marks are taken off again when editing starts
+ * -- an editable description is saved from its own markup, and they must not
+ * go with it.
  */
-export function useImageViewer(enabled = true) {
+export function useImageViewer(
+  enabled = true,
+  /** The content's own ref, when it already has one. */
+  contentRef?: React.RefObject<HTMLElement | null>
+) {
   const [image, setImage] = useState<ViewedImage | null>(null);
   const close = useCallback(() => setImage(null), []);
+  const ownRef = useRef<HTMLElement | null>(null);
+  const ref = contentRef ?? ownRef;
 
-  const onClick = useCallback(
-    (event: React.MouseEvent<HTMLElement>) => {
+  // Runs after every render: the HTML is replaced whenever its content
+  // changes, and the new pictures need marking too.
+  useEffect(() => {
+    const root = ref.current;
+    if (!root) return;
+    for (const img of root.querySelectorAll('img')) {
+      if (enabled && zoomableImage(img)) {
+        if (img.hasAttribute(ZOOMABLE)) continue;
+        img.setAttribute(ZOOMABLE, '');
+        img.setAttribute('tabindex', '0');
+        img.setAttribute('role', 'button');
+        img.setAttribute(
+          'aria-label',
+          img.alt ? `View image full screen: ${img.alt}` : 'View image full screen'
+        );
+      } else if (img.hasAttribute(ZOOMABLE)) {
+        for (const name of [ZOOMABLE, 'tabindex', 'role', 'aria-label']) img.removeAttribute(name);
+      }
+    }
+  });
+
+  const open = useCallback(
+    (event: React.SyntheticEvent<HTMLElement>) => {
       if (!enabled) return;
-      const target = event.target;
-      if (!(target instanceof HTMLImageElement)) return;
-      if (target.closest('a')) return;
-      const src = target.currentSrc || target.src;
-      if (!src) return;
+      const img = zoomableImage(event.target);
+      if (!img) return;
       event.preventDefault();
       event.stopPropagation();
-      setImage({ src, alt: target.alt });
+      setImage({ src: img.currentSrc || img.src, alt: img.alt });
     },
     [enabled]
   );
 
+  const onKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLElement>) => {
+      if (event.key === 'Enter' || event.key === ' ') open(event);
+    },
+    [open]
+  );
+
   const viewer = image ? <ImageViewer image={image} onClose={close} /> : null;
-  return { onClick, viewer };
+  return { ref, onClick: open, onKeyDown, viewer };
 }
