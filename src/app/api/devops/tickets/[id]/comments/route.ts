@@ -6,6 +6,7 @@ import {
   isEmailTicket,
   extractRequesterEmail,
   sendAgentReply,
+  onBehalfSender,
   assigneeEmailFrom,
   sendInternalNoteNotification,
 } from '@/lib/email';
@@ -213,7 +214,9 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           priorHistory,
           assigneeEmail,
           // The customer's organisation, so their manager is copied if set.
-          String(workItem.fields?.['System.TeamProject'] ?? '')
+          String(workItem.fields?.['System.TeamProject'] ?? ''),
+          // Someone listed in MAIL_SEND_ON_BEHALF sends through their own mailbox
+          onBehalfSender(session.user?.email)
         ).catch(() => {});
       }
     }

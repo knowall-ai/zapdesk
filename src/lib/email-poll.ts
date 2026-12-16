@@ -52,6 +52,8 @@ interface GraphMessage {
   id: string;
   subject?: string;
   from?: { emailAddress?: { address?: string; name?: string } };
+  /** Who actually sent it; differs from `from` when sent on behalf of it. */
+  sender?: { emailAddress?: { address?: string } };
   /** Only the new content of the message, with quoted thread stripped by Graph. */
   uniqueBody?: { contentType: string; content: string };
   receivedDateTime?: string;
@@ -159,6 +161,7 @@ export async function pollMailbox(mailbox: string): Promise<PollSummary> {
 
     const result = await ingestEmail({
       from,
+      sender: message.sender?.emailAddress?.address,
       subject: message.subject || '(no subject)',
       body: message.uniqueBody?.content || '',
       bodyType: message.uniqueBody?.contentType === 'html' ? 'html' : 'text',
@@ -195,7 +198,7 @@ async function listUnread(token: string, mailbox: string): Promise<GraphMessage[
   const url =
     `${GRAPH_BASE_URL}/users/${encodeURIComponent(mailbox)}/mailFolders('Inbox')/messages` +
     `?$filter=isRead eq false` +
-    `&$select=id,subject,from,uniqueBody,receivedDateTime` +
+    `&$select=id,subject,from,sender,uniqueBody,receivedDateTime` +
     `&$orderby=receivedDateTime desc` +
     `&$top=${MAX_PER_POLL}`;
 

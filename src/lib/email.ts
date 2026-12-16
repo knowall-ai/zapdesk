@@ -48,6 +48,27 @@ const GRAPH_TIMEOUT_MS = 15_000;
 const MAIL_FROM = () => process.env.MAIL_FROM || '';
 const MAIL_FROM_NAME = () => process.env.MAIL_FROM_NAME || 'ZapDesk Support';
 
+/**
+ * Who sends their replies *on behalf of* the support mailbox rather than as it.
+ *
+ * Comma-separated addresses (`MAIL_SEND_ON_BEHALF`). A reply written by one of
+ * them goes out through their own mailbox with the support address as From, so
+ * the customer sees "<them> on behalf of <support>" and Exchange knows who
+ * actually wrote it: a mail flow rule can then hold that person's mail for
+ * approval (an AI agent's, say) without ZapDesk deciding anything. Each one
+ * needs Send on Behalf on the support mailbox, and the mail app needs Mail.Send
+ * for their mailbox. Everyone else is unchanged: sent as the support mailbox.
+ */
+export function onBehalfSender(authorEmail: string | null | undefined): string | undefined {
+  const author = authorEmail?.trim().toLowerCase();
+  if (!author) return undefined;
+  const allowed = (process.env.MAIL_SEND_ON_BEHALF || '')
+    .split(',')
+    .map((a) => a.trim().toLowerCase())
+    .filter(Boolean);
+  return allowed.includes(author) ? author : undefined;
+}
+
 function mailClientId(): string {
   return process.env.MAIL_CLIENT_ID || process.env.AZURE_AD_CLIENT_ID || '';
 }
@@ -189,6 +210,12 @@ function threadedSubject(ticketId: number, subject: string): string {
 interface GraphSendMailOptions {
   /** One address, or several separated by commas or semicolons. */
   to: string;
+  /**
+   * Send through this person's mailbox, on behalf of the support mailbox
+   * (`onBehalfSender`). Never falls back to sending as the support mailbox:
+   * that would slip past any approval Exchange applies to this sender.
+   */
+  onBehalfOf?: string;
   /** Blind copies. Blind so an internal address is never shown to a customer. */
   bcc?: string[];
   /**
@@ -272,15 +299,18 @@ async function sendViaGraph(options: GraphSendMailOptions): Promise<void> {
     message.internetMessageHeaders = headers;
   }
 
-  const response = await fetch(`${GRAPH_BASE_URL}/users/${encodeURIComponent(from)}/sendMail`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
-    body: JSON.stringify({ message, saveToSentItems: false }),
-  });
+  const response = await fetch(
+    `${GRAPH_BASE_URL}/users/${encodeURIComponent(options.onBehalfOf || from)}/sendMail`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
+      body: JSON.stringify({ message, saveToSentItems: false }),
+    }
+  );
 
   if (!response.ok) {
     const errorBody = await response.text();
@@ -442,6 +472,18 @@ export function assigneeEmailFrom(assignedTo: unknown): string | undefined {
  * would send them the same mail twice; and the mailbox ZapDesk polls, which
  * would ingest its own reply and loop.
  */
+/**
+ * A reply sent on behalf of the support mailbox is also blind-copied to the
+ * polled mailbox, as a receipt. Exchange holds a moderated message whole, so
+ * this copy arrives only once the reply has actually gone out; ingest then
+ * adds an internal note to the ticket saying so (`isSentReceipt`). Mail sent
+ * as the support mailbox needs no receipt and gets none.
+ */
+function receiptCopy(onBehalfOf: string | undefined): string[] {
+  const polled = (process.env.MAIL_POLL_MAILBOX || '').trim();
+  return onBehalfOf && polled.includes('@') ? [polled] : [];
+}
+
 function copyRecipients(assigneeEmail: string | undefined, requesterEmail: string): string[] {
   const assignee = (assigneeEmail || '').trim();
   if (!assignee || !assignee.includes('@')) return [];
@@ -572,7 +614,12 @@ export async function sendAgentReply(
    * The ticket's project -- the customer's organisation -- so their manager is
    * copied, if one is configured for it.
    */
-  project?: string
+  project?: string,
+  /**
+   * Sent through this author's mailbox on behalf of the support mailbox
+   * (`onBehalfSender`), so Exchange can tell who wrote it.
+   */
+  onBehalfOf?: string
 ): Promise<void> {
   if (!isEmailConfigured()) return;
   try {
@@ -604,11 +651,14 @@ export async function sendAgentReply(
       html,
       messageId,
       cc: managerEmailsFor(project, requesterEmail),
-      bcc: copyRecipients(assigneeEmail, requesterEmail),
+      bcc: [...copyRecipients(assigneeEmail, requesterEmail), ...receiptCopy(onBehalfOf)],
       attachments,
       inReplyTo: originalMessageId,
+      ...(onBehalfOf ? { onBehalfOf } : {}),
     });
-    console.log(`[Email] Agent reply sent for ticket #${ticketId} to ${requesterEmail}`);
+    console.log(
+      `[Email] Agent reply sent for ticket #${ticketId} to ${requesterEmail}${onBehalfOf ? ' (on behalf of the support mailbox)' : ''}`
+    );
   } catch (error) {
     console.error(`[Email] Failed to send agent reply for ticket #${ticketId}:`, error);
   }
