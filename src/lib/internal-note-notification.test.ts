@@ -77,6 +77,10 @@ const post = async (body: unknown) => {
 
 const ORIGINAL = { ...process.env };
 
+// The customer reply is sent after the response, so let it run before
+// asserting on it.
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
 describe('internal note tells the support team (7767)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -144,6 +148,7 @@ describe('internal note tells the support team (7767)', () => {
     // The same ticket does reach the customer for a public reply, so the
     // assertion above is not passing for want of an email ticket.
     await post({ comment: 'Thanks, looking now', isInternal: false });
+    await settle();
     expect(sendAgentReply).toHaveBeenCalledTimes(1);
   });
 
@@ -167,6 +172,7 @@ describe('internal note tells the support team (7767)', () => {
     getOriginalTitle.mockResolvedValueOnce('Cannot print');
 
     await post({ comment: 'Thanks, looking now', isInternal: false });
+    await settle();
 
     expect(getOriginalTitle).toHaveBeenCalledWith('Internal', 7);
     expect(sendAgentReply.mock.calls[0][1]).toBe('Cannot print');
@@ -182,6 +188,7 @@ describe('internal note tells the support team (7767)', () => {
     getOriginalTitle.mockRejectedValueOnce(new Error('x'));
 
     const { status, body } = await post({ comment: 'Thanks, looking now', isInternal: false });
+    await settle();
 
     expect(status).toBe(200);
     expect(body).toEqual({ success: true });
@@ -212,7 +219,32 @@ describe('internal note tells the support team (7767)', () => {
     });
 
     await post({ comment: 'Thanks, looking now', isInternal: false });
+    await settle();
 
     expect(sendAgentReply.mock.calls[0][1]).toBe('Printer offline');
+  });
+
+  // The Zap dialog waits on this response, so a slow history read must not
+  // hold it up: the reply goes out once the lookup finishes.
+  it('answers once the comment is saved, without waiting for the subject lookup', async () => {
+    findProjectForWorkItem.mockResolvedValue({
+      project: { name: 'Internal' },
+      workItem: workItem('ticket; email; email-from:customer@example.test'),
+    });
+    let release: (title: string | null) => void = () => {};
+    getOriginalTitle.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
+
+    const { status, body } = await post({ comment: 'Thanks, looking now', isInternal: false });
+
+    expect(status).toBe(200);
+    expect(body).toEqual({ success: true });
+    expect(addComment).toHaveBeenCalledTimes(1);
+    expect(sendAgentReply).not.toHaveBeenCalled();
+
+    release('Cannot print');
+    await settle();
+
+    expect(sendAgentReply).toHaveBeenCalledTimes(1);
+    expect(sendAgentReply.mock.calls[0][1]).toBe('Cannot print');
   });
 });

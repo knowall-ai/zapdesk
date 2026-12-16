@@ -197,33 +197,37 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     if (isEmail) {
       const requesterEmail = extractRequesterEmail(tags);
       if (requesterEmail) {
-        // The title the ticket was created with, as for every other mail to
-        // the customer, so a reply after a rename stays in their thread
-        // (https://github.com/knowall-ai/zapdesk/issues/726). The comment is
-        // already saved, so a failed lookup falls back to the current title;
-        // with outbound mail off nothing is sent, so the lookup is skipped.
-        const original = isEmailConfigured()
-          ? await devopsService.getOriginalTitle(project.name, ticketId).catch(() => null)
-          : null;
-        const subject = original ?? (workItem.fields?.['System.Title'] || 'Your ticket');
         const agentName = session.user?.name || 'Support Agent';
-        // Fire-and-forget — never block the response on outbound mail.
         // Blind-copy the assigned engineer so the thread reaches the
         // person who owns the ticket, not only the customer (#7384).
         const assigneeEmail = assigneeEmailFrom(workItem.fields?.['System.AssignedTo']);
 
-        sendAgentReply(
-          ticketId,
-          subject,
-          requesterEmail,
-          agentName,
-          comment,
-          undefined,
-          priorHistory,
-          assigneeEmail,
-          // The customer's organisation, so their manager is copied if set.
-          String(workItem.fields?.['System.TeamProject'] ?? '')
-        ).catch(() => {});
+        // Fire-and-forget — never block the response on outbound mail, and
+        // that includes the subject lookup below: the comment is already
+        // saved, and callers such as the Zap dialog wait on this response.
+        void (async () => {
+          // The title the ticket was created with, as for every other mail
+          // to the customer, so a reply after a rename stays in their thread
+          // (https://github.com/knowall-ai/zapdesk/issues/726). A failed
+          // lookup falls back to the current title; with outbound mail off
+          // nothing is sent, so the lookup is skipped.
+          const original = isEmailConfigured()
+            ? await devopsService.getOriginalTitle(project.name, ticketId).catch(() => null)
+            : null;
+          const subject = original ?? (workItem.fields?.['System.Title'] || 'Your ticket');
+          await sendAgentReply(
+            ticketId,
+            subject,
+            requesterEmail,
+            agentName,
+            comment,
+            undefined,
+            priorHistory,
+            assigneeEmail,
+            // The customer's organisation, so their manager is copied if set.
+            String(workItem.fields?.['System.TeamProject'] ?? '')
+          );
+        })().catch(() => {});
       }
     }
 
