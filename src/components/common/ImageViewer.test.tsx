@@ -2,7 +2,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent, within, act } from '@testing-library/react';
 import UserHtml from './UserHtml';
-import { useImageViewer } from './ImageViewer';
+import { focusReturnTarget, useImageViewer } from './ImageViewer';
 
 /**
  * Clicking a picture in ticket content opens it full screen, and closing it
@@ -48,6 +48,30 @@ describe('UserHtml full-screen images', () => {
     expect(document.activeElement).toBe(close);
     fireEvent.click(close);
     expect(viewer()).toBeNull();
+  });
+
+  it('sends focus back to the picture it was opened from', () => {
+    showContent(`<img src="${FIRST}" alt="Login page"><img src="${SECOND}" alt="Error dialog">`);
+    const opened = picture('Error dialog');
+    act(() => opened.focus());
+    fireEvent.keyDown(opened, { key: 'Enter' });
+    expect(viewer()).not.toBeNull();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(viewer()).toBeNull();
+    // The same element: opening the viewer did not rewrite the content.
+    expect(document.activeElement).toBe(opened);
+    expect(picture('Error dialog')).toBe(opened);
+  });
+
+  it('gives a dialog opening over the viewer the picture as its return target', () => {
+    showContent(`<img src="${FIRST}" alt="Login page">`);
+    const opened = picture('Login page');
+    fireEvent.click(opened);
+    // The close button has focus; it will be gone once the viewer closes.
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Close image');
+    expect(focusReturnTarget()).toBe(opened);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(focusReturnTarget()).toBe(document.activeElement);
   });
 
   it('closes on Escape without letting the key reach a dialog underneath', () => {

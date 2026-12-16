@@ -8,6 +8,26 @@ import { X } from 'lucide-react';
 export interface ViewedImage {
   src: string;
   alt: string;
+  /** The picture in the page it was opened from; focus goes back there. */
+  opener?: HTMLElement;
+}
+
+/** The picture the open viewer came from, while one is open. */
+let openViewerOpener: HTMLElement | null = null;
+
+/**
+ * Where a dialog opening now should send focus when it closes.
+ *
+ * Normally that is whatever has focus. But a dialog can open over the image
+ * viewer -- the required-fields prompt arrives when a status lookup started
+ * earlier comes back -- and the viewer then closes itself, taking its close
+ * button with it. Handing back the picture the viewer was opened from gives
+ * that dialog a return target that is still in the page afterwards.
+ */
+export function focusReturnTarget(): HTMLElement | null {
+  const active = document.activeElement as HTMLElement | null;
+  if (openViewerOpener && active?.closest('[data-image-viewer]')) return openViewerOpener;
+  return active;
 }
 
 interface ImageViewerProps {
@@ -70,19 +90,23 @@ export default function ImageViewer({ image, onClose }: ImageViewerProps) {
     };
   }, [onClose]);
 
-  // Focus moves in on open and goes back where it came from on close --
-  // unless another dialog took it, in which case it stays with that dialog.
+  // Focus moves in on open and goes back to the picture on close -- unless
+  // another dialog took it, in which case it stays with that dialog.
+  const opener = image.opener;
   useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
+    const previous = opener ?? (document.activeElement as HTMLElement | null);
+    openViewerOpener = previous;
     closeRef.current?.focus();
     return () => {
+      if (openViewerOpener === previous) openViewerOpener = null;
       if (!focusTaken.current && previous?.isConnected) previous.focus();
     };
-  }, []);
+  }, [opener]);
 
   return createPortal(
     <div
       ref={rootRef}
+      data-image-viewer=""
       role="dialog"
       aria-modal="true"
       aria-label={image.alt ? `Image: ${image.alt}` : 'Image'}
@@ -179,7 +203,7 @@ export function useImageViewer(
       if (!img) return;
       event.preventDefault();
       event.stopPropagation();
-      setImage({ src: img.currentSrc || img.src, alt: img.alt });
+      setImage({ src: img.currentSrc || img.src, alt: img.alt, opener: img });
     },
     [enabled]
   );

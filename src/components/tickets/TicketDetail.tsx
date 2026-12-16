@@ -349,6 +349,18 @@ export default function TicketDetail({
   // The description is a raw editable element rather than a <UserHtml>, so it
   // opens pictures full screen itself (#796) -- only while it is not being edited.
   const descriptionImages = useImageViewer(!isEditingDescription, descriptionRef);
+  // While editing, the DOM is the source of truth for the save
+  // (handleSaveDescription reads innerHTML back), so it must hold the
+  // original DevOps URLs — otherwise an unrelated edit would persist
+  // our relative /api/devops/attachments/... proxy URLs to DevOps,
+  // where they are meaningless. Rewrite only for read-only display.
+  const descriptionMarkup = sanitizeUserHtml(
+    isEditingDescription ? ticket.description || '' : rewriteAttachmentUrls(ticket.description)
+  );
+  // React rewrites the markup whenever this object is a new one, not only when
+  // the HTML changes; a rewrite replaces the picture the image viewer hands
+  // focus back to (#796). So the object only changes with the HTML.
+  const descriptionHtml = useMemo(() => ({ __html: descriptionMarkup }), [descriptionMarkup]);
 
   // Tag editing state
   const [newTagInput, setNewTagInput] = useState('');
@@ -1327,18 +1339,7 @@ export default function TicketDetail({
                 // The one place a raw sink survives: this element is
                 // contentEditable and carries a ref, so it cannot be a
                 // <UserHtml>. The value is sanitised the same way.
-                dangerouslySetInnerHTML={{
-                  // While editing, the DOM is the source of truth for the save
-                  // (handleSaveDescription reads innerHTML back), so it must hold the
-                  // original DevOps URLs — otherwise an unrelated edit would persist
-                  // our relative /api/devops/attachments/... proxy URLs to DevOps,
-                  // where they are meaningless. Rewrite only for read-only display.
-                  __html: sanitizeUserHtml(
-                    isEditingDescription
-                      ? ticket.description || ''
-                      : rewriteAttachmentUrls(ticket.description)
-                  ),
-                }}
+                dangerouslySetInnerHTML={descriptionHtml}
               />
             ) : (
               <p className="text-sm italic" style={{ color: 'var(--text-muted)' }}>
