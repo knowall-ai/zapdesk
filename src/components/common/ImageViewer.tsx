@@ -23,17 +23,28 @@ interface ImageViewerProps {
  * window allows, over everything else, and closing it leaves the page -- or
  * the ticket dialog it was opened from -- exactly as it was.
  *
- * Escape closes this viewer and only this viewer. The ticket dialog listens
- * for Escape on `document` too, so the key is caught in the capture phase and
- * stopped there, the same way `RequiredFieldsDialog` does it.
+ * The viewer is the top layer while it is open, and it owns the keyboard:
+ *
+ * - Escape closes this viewer and only this viewer. The ticket dialog, and
+ *   the required-fields prompt, listen for Escape on `document` too, so the
+ *   key is caught in the capture phase and stopped there -- immediately, so a
+ *   prompt that registered on `document` after the viewer opened never sees
+ *   it either.
+ * - If another dialog takes focus while the viewer is open -- the
+ *   required-fields prompt can appear when a status lookup the user started
+ *   earlier comes back -- the viewer closes and leaves focus where that dialog
+ *   put it, so the layer that is visible is the one that has the keyboard.
  */
 export default function ImageViewer({ image, onClose }: ImageViewerProps) {
+  const rootRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  // Set when focus was taken by something else; it is left there on close.
+  const focusTaken = useRef(false);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        event.stopPropagation();
+        event.stopImmediatePropagation();
         onClose();
         return;
       }
@@ -41,24 +52,37 @@ export default function ImageViewer({ image, onClose }: ImageViewerProps) {
       // walking out to the page behind.
       if (event.key === 'Tab') {
         event.preventDefault();
+        event.stopImmediatePropagation();
         closeRef.current?.focus();
       }
     };
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target;
+      if (target instanceof Node && rootRef.current?.contains(target)) return;
+      focusTaken.current = true;
+      onClose();
+    };
     document.addEventListener('keydown', onKeyDown, true);
-    return () => document.removeEventListener('keydown', onKeyDown, true);
+    document.addEventListener('focusin', onFocusIn, true);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('focusin', onFocusIn, true);
+    };
   }, [onClose]);
 
-  // Focus moves in on open and goes back where it came from on close.
+  // Focus moves in on open and goes back where it came from on close --
+  // unless another dialog took it, in which case it stays with that dialog.
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     closeRef.current?.focus();
     return () => {
-      if (previous?.isConnected) previous.focus();
+      if (!focusTaken.current && previous?.isConnected) previous.focus();
     };
   }, []);
 
   return createPortal(
     <div
+      ref={rootRef}
       role="dialog"
       aria-modal="true"
       aria-label={image.alt ? `Image: ${image.alt}` : 'Image'}

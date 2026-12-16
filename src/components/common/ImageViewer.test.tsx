@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { render, screen, cleanup, fireEvent, within } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, within, act } from '@testing-library/react';
 import UserHtml from './UserHtml';
 import { useImageViewer } from './ImageViewer';
 
@@ -62,6 +62,37 @@ describe('UserHtml full-screen images', () => {
     } finally {
       document.removeEventListener('keydown', underneath);
     }
+  });
+
+  it('takes Escape before a dialog that started listening after it opened', () => {
+    showContent(`<img src="${FIRST}" alt="Login page">`);
+    fireEvent.click(picture('Login page'));
+    // Like the required-fields prompt arriving while the picture is open.
+    const prompt = vi.fn();
+    document.addEventListener('keydown', prompt, true);
+    try {
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(viewer()).toBeNull();
+      expect(prompt).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener('keydown', prompt, true);
+    }
+  });
+
+  it('closes, and leaves focus alone, when another dialog takes focus', () => {
+    render(
+      <div>
+        <div data-testid="content">
+          <UserHtml html={`<img src="${FIRST}" alt="Login page">`} />
+        </div>
+        <button type="button">Prompt field</button>
+      </div>
+    );
+    fireEvent.click(picture('Login page'));
+    const field = screen.getByRole('button', { name: 'Prompt field' });
+    act(() => field.focus());
+    expect(viewer()).toBeNull();
+    expect(document.activeElement).toBe(field);
   });
 
   it('closes on a click beside the picture', () => {
