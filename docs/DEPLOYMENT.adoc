@@ -229,14 +229,13 @@ bun pm version patch --no-git-tag-version   # or minor / major
 git commit -am "chore: release vX.Y.Z"
 git push -u origin HEAD                      # open the PR and merge it
 
-# 2. Wait for that merge to pass on the test site: the "Deploy to Azure"
-#    run for the release commit must be green, with nothing newer on main.
-git checkout main && git pull
-gh run list --workflow deploy.yml --branch main --limit 3
+# 2. Wait for that merge to pass on the test site, then copy the SHA of the
+#    green "Deploy to Azure" run for the release commit
+gh run list --workflow deploy.yml --branch main --limit 5 --json headSha,conclusion,displayTitle
 
-# 3. Tag that exact commit and push the tag: this deploys production
-git tag vX.Y.Z
-git push origin vX.Y.Z
+# 3. Tag exactly that SHA, not whatever main points to now, and push the
+#    tag: this deploys production
+SHA=<headSha of the green run> && git fetch origin && git tag vX.Y.Z "$SHA" && git push origin vX.Y.Z
 ----
 
 Production deploys only the tagged commit, so tag the release commit only

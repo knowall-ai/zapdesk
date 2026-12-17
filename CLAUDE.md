@@ -265,12 +265,11 @@ Every merge to `main` deploys to the test site; a `v*` tag deploys production. R
 # 1. Bump the version in a PR and merge it
 bun pm version patch --no-git-tag-version   # or minor / major
 
-# 2. Wait until the Deploy to Azure run for that merge is green on the test site
-gh run list --workflow deploy.yml --branch main --limit 3
+# 2. Find the green Deploy to Azure run for the release commit and copy its SHA
+gh run list --workflow deploy.yml --branch main --limit 5 --json headSha,conclusion,displayTitle
 
-# 3. Tag that commit on main and push the tag to deploy production
-git checkout main && git pull
-git tag vX.Y.Z && git push origin vX.Y.Z
+# 3. Tag exactly that SHA and push the tag to deploy production
+SHA=<headSha of the green run> && git fetch origin && git tag vX.Y.Z "$SHA" && git push origin vX.Y.Z
 ```
 
 Don't use `git push --follow-tags`: it starts production before the test site has run the release commit.
