@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useId, useRef } from 'react';
+import { focusReturnTarget } from '@/components/common/ImageViewer';
 import { X, Loader2, Search } from 'lucide-react';
 import type { RequiredField } from '@/hooks/useWorkItemActions';
 import type { User } from '@/types';
@@ -130,7 +131,9 @@ export default function RequiredFieldsDialog({
    * inside while it is open: see the trap below.
    */
   useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
+    // Not simply the focused element: if this opened over the image viewer,
+    // that closes itself, and focus goes back to the picture it came from.
+    const previous = focusReturnTarget();
     dialogRef.current?.focus();
     return () => {
       // The trigger can be gone by now -- a card that moved column, say -- so
