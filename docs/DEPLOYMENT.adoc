@@ -280,12 +280,10 @@ ran on test, so rolling back to one is a maintainer decision: first check no
 other release run is in progress (`gh run list --workflow deploy.yml`), and
 don't tag a new release until the rollback run has finished.
 
-Dispatching the same tag again behaves differently by age. For tags whose
-workflow has the `deploy-production` group, a second dispatch while a run is
-waiting replaces the waiting run: follow the run that remains (`gh run watch`)
-rather than assuming the redeploy you asked for completed. For v0.30.5 and
-earlier, each dispatch runs separately and both can deploy, so dispatch one of
-those tags once and wait for it to finish.
+Dispatch a tag once and wait for that run to finish (`gh run watch`) before
+dispatching it, or any other tag, again. Repeated dispatches of one tag can
+queue behind each other and each can deploy, and for v0.30.5 and earlier they
+do not queue at all.
 
 On the test site, `test-deploy` deploys only the newest commit on `main`: a
 re-run of an older run fails before deploying. To redeploy the test site,
