@@ -81,6 +81,9 @@ jobs:
       contents: read
     outputs:
       build-id: ${{ steps.build-id.outputs.id }}
+      # The address the package was built with, so test-deploy can refuse to
+      # deploy it if TEST_APP_URL changed in between.
+      app-url: ${{ vars.TEST_APP_URL }}
 
     steps:
       - name: Check required configuration
@@ -187,7 +190,12 @@ jobs:
           APP_URL: ${{ vars.TEST_APP_URL }}
           AZURE_WEBAPP_NAME: ${{ vars.TEST_WEBAPP_NAME }}
           AZURE_RESOURCE_GROUP: ${{ vars.TEST_RESOURCE_GROUP }}
+          BUILT_URL: ${{ needs.test-build.outputs.app-url }}
         run: |
+          if [ "$BUILT_URL" != "$APP_URL" ]; then
+            echo "::error::The package was built for $BUILT_URL but TEST_APP_URL is now $APP_URL. Dispatch the workflow on main to rebuild."
+            exit 1
+          fi
           APP_URL="${APP_URL%/}"
           host="${APP_URL#https://}"; host="${host%%/*}"
           # Read the App Service itself: the deploy identity's role is scoped

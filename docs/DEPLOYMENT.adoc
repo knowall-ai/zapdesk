@@ -181,8 +181,11 @@ never deploy at the same time. Only one release can wait: a newer tag replaces
 a release that is still waiting, so the newest tag is the one that deploys.
 The queue does not order releases by tag, though: an older tag whose build is
 slower can still deploy after a newer one. Wait for one release's run to
-finish before tagging the next; whoever tags checks `gh run list --workflow
-deploy.yml` first, since the queue alone does not protect a waiting release.
+finish before tagging the next; whoever tags first lists every unfinished run
+(in progress, queued or waiting) with
+`gh run list --workflow deploy.yml --limit 100 --json status,headBranch,displayTitle --jq '.[] | select(.status != "completed")'`
+and tags only when it prints nothing, since the queue alone does not protect a
+waiting release.
 
 === Trigger Deployment
 
@@ -283,7 +286,7 @@ gh workflow run deploy.yml --ref vX.Y.Z
 A dispatched tag runs the workflow as it was at that tag. Tags made before
 the test site existed (v0.30.5 and earlier) have no production queue and never
 ran on test, so rolling back to one is a maintainer decision: first check no
-other release run is in progress (`gh run list --workflow deploy.yml`), and
+other run is unfinished (the command above prints nothing), and
 don't tag a new release until the rollback run has finished.
 
 Dispatch a tag once and wait for that run to finish (`gh run watch`) before
