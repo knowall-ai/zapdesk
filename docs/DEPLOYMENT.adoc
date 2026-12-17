@@ -159,8 +159,10 @@ on `main`; the revert deploys like any other merge.
 
 Before the `qa` environment gets an Azure sign-in, limit it to the `main`
 branch (Settings > Environments > qa > Deployment branches and tags), so no
-other branch or workflow can use that sign-in. Only then add the federated
-credential and role below.
+other branch can use that sign-in. Only then add the federated credential
+and role below. Any workflow on `main` that names the `qa` environment could
+still sign in, so keep `qa` to this workflow: review any new workflow that
+uses it.
 
 The `qa` environment needs its own variables. They have `TEST_` names that no
 repository variable uses, because GitHub falls back to a repository variable of
@@ -179,7 +181,8 @@ never deploy at the same time. Only one release can wait: a newer tag replaces
 a release that is still waiting, so the newest tag is the one that deploys.
 The queue does not order releases by tag, though: an older tag whose build is
 slower can still deploy after a newer one. Wait for one release's run to
-finish before tagging the next.
+finish before tagging the next; whoever tags checks `gh run list --workflow
+deploy.yml` first, since the queue alone does not protect a waiting release.
 
 === Trigger Deployment
 
