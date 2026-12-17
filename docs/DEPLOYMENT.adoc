@@ -142,17 +142,27 @@ The workflow at `.github/workflows/deploy.yml` handles:
 === Test Site
 
 Every merge to `main` builds and deploys to the test site, through the
-`test-deploy` job and the `qa` environment. Production does not move until a
-release is tagged, so a release is a commit that has already run on test.
+`test-build` and `test-deploy` jobs and the `qa` environment. Production does
+not move until a release is tagged. The workflow does not check that the
+tagged commit passed on test, so check it before tagging (see
+<<Creating a Release>>).
+
+`test-build` runs `bun install` and the build without permission to sign in
+to Azure; `test-deploy` signs in, deploys the built package and then waits
+until the site serves that build: `APP_URL` must be a host name of the App
+Service it deployed, and `/_next/static/<build id>/_buildManifest.js` must
+answer 200. Only that build serves that file.
 
 The `qa` environment needs its own variables, which the job reads instead of
 the repository's production values:
 
-* `APP_URL` - the test site's address, e.g. `https://zapdesk-test.azurewebsites.net`
+* `APP_URL` - the test site's address, e.g. `https://zapdesk-test.example.com`; the job refuses one without `test` or `qa` in it
 * `AZURE_WEBAPP_NAME` - the test App Service; the job refuses a name without `test` or `qa` in it
 * `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` - the deploy identity, which needs a federated credential for `repo:knowall-ai@50064085/zapdesk@1127234707:environment:qa` and *Website Contributor* on the test App Service
 
-The job does not write app settings: the test site keeps its own, set in Azure.
+The jobs do not write app settings: the test site keeps its own, set in Azure.
+Limit the `qa` environment to the `main` branch (Settings > Environments > qa
+> Deployment branches), so no other branch can use its Azure sign-in.
 
 === Trigger Deployment
 
@@ -199,12 +209,16 @@ ZapDesk uses `bun pm version` to manage releases, which keeps `package.json` and
 git checkout main
 git pull
 
-# 2. Bump version (choose one based on changes)
+# 2. Check the commit you are releasing passed on the test site: the latest
+#    "Deploy to Azure" run for it must be green, and nothing newer pending.
+gh run list --workflow deploy.yml --branch main --limit 3
+
+# 3. Bump version (choose one based on changes)
 bun pm version patch   # Bug fixes (0.3.1 -> 0.3.2)
 bun pm version minor   # New features (0.3.2 -> 0.4.0)
 bun pm version major   # Breaking changes (0.4.0 -> 1.0.0)
 
-# 3. Push with tags to trigger deployment
+# 4. Push with tags to trigger deployment
 git push --follow-tags
 ----
 
@@ -220,21 +234,24 @@ The app version is displayed in the sidebar footer and is read from `package.jso
 
 === Manual Workflow Dispatch
 
-Dispatching the workflow against a *branch* does not release, and does not
-quietly half-succeed either. The build job runs; the deploy job is then
-refused by the `production` environment, which accepts only `v*` tags, and
-`notify` turns that into a failure. **The run goes red**, and the deploy
-job's log names the environment rule that stopped it.
+What a manual run does depends on the ref it runs on:
 
-So a branch dispatch is a build check that reports failure at the end. If
-you want to know only whether a branch builds, read the build job rather
-than the run.
+* `main` -- builds and redeploys the test site, like a merge. It changes the
+  test site.
+* Any other branch -- no job runs. To check that a branch builds, open a pull
+  request: CI builds it.
+* A `v*` tag -- builds and redeploys production, through the `production`
+  environment.
 
-1. Go to Actions > Deploy to Azure
-2. Click "Run workflow"
-3. Select a branch and run -- builds, then fails at the deploy job
+To redeploy the test site:
 
-To release without pushing a new tag, dispatch an existing one:
+[source,bash]
+----
+gh workflow run deploy.yml --ref main
+----
+
+To release without pushing a new tag, dispatch an existing one, after
+checking that commit passed on test:
 
 [source,bash]
 ----

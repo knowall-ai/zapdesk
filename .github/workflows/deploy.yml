@@ -23,15 +23,18 @@ name: Deploy to Azure App Service
 
 # Two paths, one per environment:
 #
-#   push to main  -> test-deploy: build with the test site's address and
-#                    deploy it to the test App Service (the `qa` environment).
+#   push to main  -> test-build, test-deploy: build with the test site's
+#                    address and deploy it to the test App Service (the `qa`
+#                    environment), then check the site serves that build.
 #   push a v* tag -> build, deploy: production, exactly as before.
 #
 # So every merge lands on the test site, and production only moves when a
-# maintainer tags a release of a commit that has already been on test. The
-# `qa` environment holds its own APP_URL, AZURE_WEBAPP_NAME and Azure sign-in
-# variables; test-deploy reads only those. It does not write app settings:
-# the test site keeps its own, set once in Azure.
+# maintainer tags a release. The workflow does not check that the tagged
+# commit passed on test: the maintainer does, before tagging (see
+# docs/DEPLOYMENT.adoc). The `qa` environment holds its own APP_URL,
+# AZURE_WEBAPP_NAME and Azure sign-in variables; the test jobs read only
+# those. They do not write app settings: the test site keeps its own, set
+# once in Azure.
 on:
   push:
     branches:
@@ -46,11 +49,12 @@ concurrency:
   group: deploy-${{ github.ref }}
   cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
 
-# Read-only by default, for every job. build compiles and uploads an
-# artifact and notify echoes; neither writes to the repository, and
-# build runs repository code -- bun install and bun run build -- so a
-# wider token than it needs is a token that code could use. deploy
-# raises its own, below, because OIDC needs id-token: write.
+# Read-only by default, for every job. build and test-build compile and
+# upload an artifact and notify echoes; none writes to the repository, and
+# the build jobs run repository code -- bun install and bun run build -- so
+# a wider token than they need is a token that code could use. deploy and
+# test-deploy raise their own, below, because OIDC needs id-token: write;
+# neither runs repository code.
 permissions:
   contents: read
 
@@ -59,17 +63,20 @@ env:
   BUN_VERSION: '1.2'
 
 jobs:
-  # Every merge to main goes to the test site.
-  test-deploy:
+  # Every merge to main goes to the test site, in two jobs: test-build runs
+  # repository code (bun install, bun run build) with no Azure sign-in
+  # permission, and test-deploy signs in and deploys what it built.
+  test-build:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    # For the qa environment's own variables. No id-token: write, so nothing
+    # this job installs or builds can get an Azure token.
     environment:
       name: qa
-      url: ${{ vars.APP_URL }}
-    # OIDC needs id-token: write; nothing here writes to the repository.
     permissions:
       contents: read
-      id-token: write
+    outputs:
+      build-id: ${{ steps.build-id.outputs.id }}
 
     steps:
       - name: Check required configuration
@@ -79,11 +86,15 @@ jobs:
           APP_URL: ${{ vars.APP_URL }}
           AZURE_WEBAPP_NAME: ${{ vars.AZURE_WEBAPP_NAME }}
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
         run: |
           missing=""
           [ -n "$APP_URL" ] || missing="$missing APP_URL"
           [ -n "$AZURE_WEBAPP_NAME" ] || missing="$missing AZURE_WEBAPP_NAME"
           [ -n "$AZURE_CLIENT_ID" ] || missing="$missing AZURE_CLIENT_ID"
+          [ -n "$AZURE_TENANT_ID" ] || missing="$missing AZURE_TENANT_ID"
+          [ -n "$AZURE_SUBSCRIPTION_ID" ] || missing="$missing AZURE_SUBSCRIPTION_ID"
           if [ -n "$missing" ]; then
             echo "::error::Missing qa environment variables:$missing"
             exit 1
@@ -91,6 +102,10 @@ jobs:
           case "$AZURE_WEBAPP_NAME" in
             *test*|*qa*) ;;
             *) echo "::error::AZURE_WEBAPP_NAME '$AZURE_WEBAPP_NAME' does not look like a test site"; exit 1 ;;
+          esac
+          case "$APP_URL" in
+            https://*test*|https://*qa*) ;;
+            *) echo "::error::APP_URL '$APP_URL' does not look like the test site"; exit 1 ;;
           esac
 
       - name: Checkout code
@@ -114,10 +129,42 @@ jobs:
           NEXTAUTH_URL: ${{ vars.APP_URL }}
           APP_URL: ${{ vars.APP_URL }}
 
+      - name: Record the build ID
+        # Next serves /_next/static/<build id>/_buildManifest.js only for the
+        # build it is running, so test-deploy can tell this build is live.
+        id: build-id
+        run: echo "id=$(cat .next/BUILD_ID)" >> "$GITHUB_OUTPUT"
+
       - name: Prepare standalone deployment
         run: |
           cp -r public .next/standalone/
           cp -r .next/static .next/standalone/.next/
+
+      - name: Upload artifact for deployment
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nextjs-app-test
+          include-hidden-files: true
+          path: .next/standalone
+          retention-days: 1
+
+  test-deploy:
+    runs-on: ubuntu-latest
+    needs: test-build
+    environment:
+      name: qa
+      url: ${{ vars.APP_URL }}
+    # OIDC needs id-token: write. This job runs no repository code: it
+    # downloads the built package, signs in and deploys it.
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Download artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nextjs-app-test
 
       - name: Login to Azure
         uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2.3.1
@@ -126,23 +173,44 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
+      - name: Check APP_URL belongs to the test App Service
+        # The health check below reads APP_URL, so it must be an address of
+        # the App Service being deployed, not any site that answers 200.
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+          AZURE_WEBAPP_NAME: ${{ vars.AZURE_WEBAPP_NAME }}
+        run: |
+          host="${APP_URL#https://}"; host="${host%%/*}"
+          hosts=$(az webapp list --query "[?name=='$AZURE_WEBAPP_NAME'].hostNames[]" -o tsv)
+          if ! printf '%s\n' $hosts | grep -qxF "$host"; then
+            echo "::error::$host is not a host name of the App Service $AZURE_WEBAPP_NAME"
+            exit 1
+          fi
+
       - name: Deploy to the test site
         uses: azure/webapps-deploy@02a81bead70021f5284939794bcec79c271ab383 # v3.0.8
         with:
           app-name: ${{ vars.AZURE_WEBAPP_NAME }}
-          package: .next/standalone
+          package: .
           startup-command: 'node server.js'
 
-      - name: Check the site answers
+      - name: Check the test site serves this build
         env:
           APP_URL: ${{ vars.APP_URL }}
+          BUILD_ID: ${{ needs.test-build.outputs.build-id }}
         run: |
+          url="$APP_URL/_next/static/$BUILD_ID/_buildManifest.js"
+          code=""
           for i in $(seq 1 18); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' "$APP_URL/" || true)
-            if [ "$code" = "200" ]; then echo "Test site is up: $APP_URL"; exit 0; fi
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$url" || true)
+            home=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$APP_URL/" || true)
+            if [ "$code" = "200" ] && [ "$home" = "200" ]; then
+              echo "Test site is serving build $BUILD_ID: $APP_URL"
+              exit 0
+            fi
             sleep 10
           done
-          echo "::error::$APP_URL did not answer 200 after deploy (last: $code)"
+          echo "::error::$APP_URL is not serving build $BUILD_ID after deploy (manifest: $code, home: $home)"
           exit 1
 
   build:
