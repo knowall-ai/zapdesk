@@ -44,10 +44,14 @@ on:
   # Manual run: on main it redeploys test, on a v* tag it redeploys production.
   workflow_dispatch:
 
-# Concurrency is set per job, below: the test jobs share one group where a
-# newer merge replaces a deploy still in progress, and every production
-# deploy shares another, so two releases never deploy to production at the
-# same time.
+# Runs on main share one group for the whole run, build and deploy, so a
+# newer merge replaces an older run at any point and an older deploy can
+# never cancel a newer build. Each tag run has its own group here; the
+# deploy job also joins a single production group, below, so two releases
+# never deploy to production at the same time.
+concurrency:
+  group: ${{ github.ref == 'refs/heads/main' && 'deploy-test' || format('deploy-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
 
 # Read-only by default, for every job. build and test-build compile and
 # upload an artifact and notify echoes; none writes to the repository, and
@@ -69,9 +73,6 @@ jobs:
   test-build:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    concurrency:
-      group: deploy-test
-      cancel-in-progress: true
     # For the qa environment's own variables. No id-token: write, so nothing
     # this job installs or builds can get an Azure token.
     environment:
@@ -157,9 +158,6 @@ jobs:
   test-deploy:
     runs-on: ubuntu-latest
     needs: test-build
-    concurrency:
-      group: deploy-test
-      cancel-in-progress: true
     environment:
       name: qa
       url: ${{ vars.TEST_APP_URL }}
@@ -190,6 +188,7 @@ jobs:
           AZURE_WEBAPP_NAME: ${{ vars.TEST_WEBAPP_NAME }}
           AZURE_RESOURCE_GROUP: ${{ vars.TEST_RESOURCE_GROUP }}
         run: |
+          APP_URL="${APP_URL%/}"
           host="${APP_URL#https://}"; host="${host%%/*}"
           # Read the App Service itself: the deploy identity's role is scoped
           # to the test resource group, not the subscription.
@@ -211,6 +210,7 @@ jobs:
           APP_URL: ${{ vars.TEST_APP_URL }}
           BUILD_ID: ${{ needs.test-build.outputs.build-id }}
         run: |
+          APP_URL="${APP_URL%/}"
           url="$APP_URL/_next/static/$BUILD_ID/_buildManifest.js"
           code=""
           for i in $(seq 1 18); do
@@ -371,4 +371,12 @@ jobs:
         if: ${{ needs.deploy.result == 'failure' }}
         run: |
           echo "Deployment failed!"
+          exit 1
+
+      - name: Notify on cancellation
+        # A release waiting for the production group is replaced when another
+        # tag arrives. Say so, so nobody takes this release as deployed.
+        if: ${{ needs.deploy.result == 'cancelled' }}
+        run: |
+          echo "::error::The production deploy of ${GITHUB_REF_NAME} was cancelled, usually because another release replaced it in the queue. Check which release is live; re-run this one only if it should be."
           exit 1

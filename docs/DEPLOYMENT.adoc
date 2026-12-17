@@ -222,28 +222,27 @@ ZapDesk uses `bun pm version` to manage releases, which keeps `package.json` and
 
 [source,bash]
 ----
-# 1. Ensure you're on main with latest changes
-git checkout main
-git pull
+# 1. Bump the version on a branch and merge it through a pull request
+git checkout main && git pull
+git checkout -b chore/release-vX.Y.Z
+bun pm version patch --no-git-tag-version   # or minor / major
+git commit -am "chore: release vX.Y.Z"
+git push -u origin HEAD                      # open the PR and merge it
 
-# 2. Check the commit you are releasing passed on the test site: the latest
-#    "Deploy to Azure" run for it must be green, and nothing newer pending.
+# 2. Wait for that merge to pass on the test site: the "Deploy to Azure"
+#    run for the release commit must be green, with nothing newer on main.
+git checkout main && git pull
 gh run list --workflow deploy.yml --branch main --limit 3
 
-# 3. Bump version (choose one based on changes)
-bun pm version patch   # Bug fixes (0.3.1 -> 0.3.2)
-bun pm version minor   # New features (0.3.2 -> 0.4.0)
-bun pm version major   # Breaking changes (0.4.0 -> 1.0.0)
-
-# 4. Push with tags to trigger deployment
-git push --follow-tags
+# 3. Tag that exact commit and push the tag: this deploys production
+git tag vX.Y.Z
+git push origin vX.Y.Z
 ----
 
-The `bun pm version` command automatically:
-
-* Updates `package.json` version
-* Creates a git commit with message "v0.3.2"
-* Creates a git tag `v0.3.2`
+Production deploys only the tagged commit, so tag the release commit only
+after its test deploy is green. Pushing the version commit and its tag
+together (`git push --follow-tags`) would start production before the test
+site has run that commit.
 
 === Version Display
 
