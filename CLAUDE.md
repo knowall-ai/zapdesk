@@ -269,6 +269,7 @@ bun pm version patch --no-git-tag-version   # or minor / major
 gh run list --workflow deploy.yml --branch main --limit 3
 
 # 3. Tag that commit on main and push the tag to deploy production
+git checkout main && git pull
 git tag vX.Y.Z && git push origin vX.Y.Z
 ```
 

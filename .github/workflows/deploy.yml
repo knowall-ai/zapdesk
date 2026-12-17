@@ -228,8 +228,10 @@ jobs:
           url="$APP_URL/_next/static/$BUILD_ID/_buildManifest.js"
           code=""
           for i in $(seq 1 18); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$url" || true)
-            home=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$APP_URL/" || true)
+            # A status only counts if the whole response arrived: curl exits
+            # non-zero on a timeout or a cut-off body.
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$url") || code="incomplete($code)"
+            home=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$APP_URL/") || home="incomplete($home)"
             if [ "$code" = "200" ] && [ "$home" = "200" ]; then
               echo "Test site is serving build $BUILD_ID: $APP_URL"
               exit 0

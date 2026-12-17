@@ -244,6 +244,10 @@ after its test deploy is green. Pushing the version commit and its tag
 together (`git push --follow-tags`) would start production before the test
 site has run that commit.
 
+If the release commit never went green on test (for example a later merge
+replaced its run), don't tag it: wait for the current tip of `main` to go
+green and release that instead, or merge a fix and release that.
+
 === Version Display
 
 The app version is displayed in the sidebar footer and is read from `package.json` at build time via `next.config.ts`.
