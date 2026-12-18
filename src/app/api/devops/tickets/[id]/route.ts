@@ -128,7 +128,10 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     // The lookup fetched the work item with its relations, so the attachments
     // are already in hand; fetching it again only for them doubled the wait.
     const comments = await devopsService.getWorkItemComments(found.project.name, ticketId);
-    const attachments = attachmentsFromRelations(found.workItem);
+    const attachments = attachmentsFromRelations(
+      found.workItem,
+      comments.map((c) => c.content)
+    );
 
     return NextResponse.json({
       ticket: { ...ticket, attachments },
