@@ -2,8 +2,15 @@
  * Microsoft Graph mailbox polling for inbound email.
  *
  * Replaces the more brittle change-notification subscription approach: every
- * call lists unread Inbox messages, ingests each one, then marks it read so it
- * isn't re-processed. Wire this up to a 1-minute cron (GitHub Actions, Azure
+ * call lists unread Inbox messages, ingests each one, then marks it read and
+ * tags it with the `ZapDesk` category so it isn't re-processed.
+ *
+ * The category, not the read flag, is the record of what ZapDesk has logged
+ * (#804). People open the shared mailbox in Outlook, which marks mail read: a
+ * reply read before the next poll was never logged. With `MAIL_POLL_SINCE` set,
+ * read mail received after it (at most `CATCH_UP_DAYS` back) that has no
+ * category is logged too; a categorised email is never logged twice, even if
+ * someone marks it unread again. Wire this up to a 1-minute cron (GitHub Actions, Azure
  * WebJob, ...) and customers raising tickets by email get a confirmation
  * within ~60 seconds of sending.
  *
@@ -21,6 +28,20 @@ const GRAPH_BASE_URL = 'https://graph.microsoft.com/v1.0';
 // Cap per poll so a backlog can't time out the cron call. With a 1-minute
 // schedule even 25 / minute = 1500 / hour which is plenty for B2B support.
 const MAX_PER_POLL = 25;
+
+/** The Outlook category ZapDesk puts on every email it has dealt with. */
+export const HANDLED_CATEGORY = 'ZapDesk';
+
+/** How far back read, uncategorised mail is still picked up. */
+export const CATCH_UP_DAYS = 7;
+
+/**
+ * Read mail fetched per poll for the catch-up. A week of support mail fits
+ * well within it; the newest come first, so a fresh reply is never crowded out.
+ */
+const CATCH_UP_PAGE = 100;
+
+const SELECT = 'id,subject,from,uniqueBody,receivedDateTime,categories';
 
 /**
  * Every outbound request here gets a deadline.
@@ -55,6 +76,7 @@ interface GraphMessage {
   /** Only the new content of the message, with quoted thread stripped by Graph. */
   uniqueBody?: { contentType: string; content: string };
   receivedDateTime?: string;
+  categories?: string[];
 }
 
 interface GraphAttachment {
@@ -91,9 +113,40 @@ export function pollMailboxFromEnv(): string | null {
   return process.env.MAIL_POLL_MAILBOX || null;
 }
 
+/**
+ * Where read mail starts to be picked up: `MAIL_POLL_SINCE`, but no more than
+ * `CATCH_UP_DAYS` ago. Null when it is unset or unreadable, so only unread
+ * mail is polled, as before #804.
+ */
+export function catchUpStart(
+  since: string | undefined = process.env.MAIL_POLL_SINCE,
+  now: Date = new Date()
+): Date | null {
+  if (!since?.trim()) return null;
+  const start = new Date(since.trim());
+  if (Number.isNaN(start.getTime())) {
+    console.warn('[Poll] MAIL_POLL_SINCE is not a date; polling unread mail only');
+    return null;
+  }
+  const floor = new Date(now.getTime() - CATCH_UP_DAYS * 24 * 60 * 60 * 1000);
+  return start > floor ? start : floor;
+}
+
+const isHandled = (m: GraphMessage) => (m.categories ?? []).includes(HANDLED_CATEGORY);
+
 export async function pollMailbox(mailbox: string): Promise<PollSummary> {
   const token = await getMailGraphToken();
-  const messages = await listUnread(token, mailbox);
+  const start = catchUpStart();
+  const [unread, recent] = await Promise.all([
+    listUnread(token, mailbox),
+    start ? listReceivedSince(token, mailbox, start) : Promise.resolve([]),
+  ]);
+  // Newest first, once each, and never one ZapDesk has already dealt with.
+  const seen = new Set<string>();
+  const messages = [...unread, ...recent]
+    .filter((m) => !isHandled(m) && !seen.has(m.id) && seen.add(m.id))
+    .sort((a, b) => (b.receivedDateTime ?? '').localeCompare(a.receivedDateTime ?? ''))
+    .slice(0, MAX_PER_POLL);
 
   const summary: PollSummary = {
     mailbox,
@@ -107,7 +160,7 @@ export async function pollMailbox(mailbox: string): Promise<PollSummary> {
     const fromAddress = message.from?.emailAddress?.address;
     if (!fromAddress) {
       console.warn(`[Poll] message ${message.id} has no from address — marking read`);
-      await markRead(token, mailbox, message.id);
+      await markHandled(token, mailbox, message);
       summary.failed += 1;
       summary.results.push({
         messageId: message.id,
@@ -166,8 +219,8 @@ export async function pollMailbox(mailbox: string): Promise<PollSummary> {
     });
 
     if (result.success) {
-      // Only mark read on success so retries pick the message up next poll.
-      await markRead(token, mailbox, message.id);
+      // Only mark it handled on success so retries pick it up next poll.
+      await markHandled(token, mailbox, message);
       summary.ingested += 1;
     } else {
       summary.failed += 1;
@@ -195,10 +248,33 @@ async function listUnread(token: string, mailbox: string): Promise<GraphMessage[
   const url =
     `${GRAPH_BASE_URL}/users/${encodeURIComponent(mailbox)}/mailFolders('Inbox')/messages` +
     `?$filter=isRead eq false` +
-    `&$select=id,subject,from,uniqueBody,receivedDateTime` +
+    `&$select=${SELECT}` +
     `&$orderby=receivedDateTime desc` +
     `&$top=${MAX_PER_POLL}`;
+  return listMessages(token, url);
+}
 
+/**
+ * Inbox mail received since `start`, read or not. Read mail with no category
+ * is mail someone opened before ZapDesk logged it (#804). Filtering on the
+ * category is done here rather than in the query, which keeps the query to
+ * the one filter-and-order pair Graph handles reliably.
+ */
+async function listReceivedSince(
+  token: string,
+  mailbox: string,
+  start: Date
+): Promise<GraphMessage[]> {
+  const url =
+    `${GRAPH_BASE_URL}/users/${encodeURIComponent(mailbox)}/mailFolders('Inbox')/messages` +
+    `?$filter=receivedDateTime ge ${start.toISOString()}` +
+    `&$select=${SELECT}` +
+    `&$orderby=receivedDateTime desc` +
+    `&$top=${CATCH_UP_PAGE}`;
+  return listMessages(token, url);
+}
+
+async function listMessages(token: string, url: string): Promise<GraphMessage[]> {
   const res = await fetch(url, {
     signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
     headers: {
@@ -384,7 +460,13 @@ async function fetchAttachments(
   return result;
 }
 
-async function markRead(token: string, mailbox: string, messageId: string): Promise<void> {
+/**
+ * Mark a message read and tag it `ZapDesk`, keeping any categories people gave
+ * it. The tag is what stops it being logged again (#804).
+ */
+async function markHandled(token: string, mailbox: string, message: GraphMessage): Promise<void> {
+  const messageId = message.id;
+  const categories = [...new Set([...(message.categories ?? []), HANDLED_CATEGORY])];
   const res = await fetch(
     `${GRAPH_BASE_URL}/users/${encodeURIComponent(mailbox)}/messages/${encodeURIComponent(messageId)}`,
     {
@@ -394,7 +476,7 @@ async function markRead(token: string, mailbox: string, messageId: string): Prom
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ isRead: true }),
+      body: JSON.stringify({ isRead: true, categories }),
     }
   );
   if (!res.ok) {

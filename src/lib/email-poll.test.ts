@@ -15,7 +15,7 @@ const ingestEmail = vi.fn(async (_email: IngestedEmail) => ({
 vi.mock('./email', () => ({ getMailGraphToken: async () => 'token' }));
 vi.mock('./email-ingest', () => ({ ingestEmail: (email: IngestedEmail) => ingestEmail(email) }));
 
-const { pollMailbox } = await import('./email-poll');
+const { pollMailbox, catchUpStart, HANDLED_CATEGORY } = await import('./email-poll');
 
 const MAILBOX = 'support@example.com';
 
@@ -263,5 +263,112 @@ describe('pollMailbox — reference attachment size cap', () => {
       filename: 'contract.pdf',
       unavailable: true,
     });
+  });
+});
+
+describe('pollMailbox — what counts as already logged (#804)', () => {
+  interface Patch {
+    url: string;
+    body: { isRead?: boolean; categories?: string[] };
+  }
+
+  function stubLists(unread: unknown[], recent: unknown[]) {
+    const lists: string[] = [];
+    const patches: Patch[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const u = String(url);
+        if (init?.method === 'PATCH') {
+          patches.push({ url: u, body: JSON.parse(String(init.body)) });
+          return { ok: true, status: 200, json: async () => ({}) } as Response;
+        }
+        if (u.includes('/attachments')) {
+          return { ok: true, status: 200, json: async () => ({ value: [] }) } as Response;
+        }
+        lists.push(u);
+        const value = u.includes('isRead eq false') ? unread : recent;
+        return { ok: true, status: 200, json: async () => ({ value }) } as Response;
+      })
+    );
+    return { lists, patches };
+  }
+
+  beforeEach(() => {
+    ingestEmail.mockClear();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it('tags a logged email ZapDesk and keeps the categories people gave it', async () => {
+    vi.stubEnv('MAIL_POLL_SINCE', '');
+    const { patches } = stubLists([message({ categories: ['Follow up'] })], []);
+
+    await pollMailbox(MAILBOX);
+
+    expect(patches).toHaveLength(1);
+    expect(patches[0].body).toEqual({ isRead: true, categories: ['Follow up', HANDLED_CATEGORY] });
+  });
+
+  it('never logs an email twice, even if someone marked it unread again', async () => {
+    vi.stubEnv('MAIL_POLL_SINCE', '');
+    const { patches } = stubLists([message({ categories: [HANDLED_CATEGORY] })], []);
+
+    const summary = await pollMailbox(MAILBOX);
+
+    expect(ingestEmail).not.toHaveBeenCalled();
+    expect(summary.fetched).toBe(0);
+    expect(patches).toHaveLength(0);
+  });
+
+  it('polls only unread mail while MAIL_POLL_SINCE is unset, as before', async () => {
+    vi.stubEnv('MAIL_POLL_SINCE', '');
+    const { lists } = stubLists([], [message({ isRead: true })]);
+
+    await pollMailbox(MAILBOX);
+
+    expect(lists).toHaveLength(1);
+    expect(ingestEmail).not.toHaveBeenCalled();
+  });
+
+  it('logs a read email nobody logged once MAIL_POLL_SINCE is set', async () => {
+    vi.stubEnv('MAIL_POLL_SINCE', new Date(Date.now() - 60 * 60 * 1000).toISOString());
+    const read = message({
+      id: 'read-1',
+      isRead: true,
+      receivedDateTime: new Date().toISOString(),
+    });
+    const { lists, patches } = stubLists([], [read]);
+
+    const summary = await pollMailbox(MAILBOX);
+
+    expect(lists.some((u) => u.includes('receivedDateTime ge '))).toBe(true);
+    expect(summary.ingested).toBe(1);
+    expect(patches[0].url).toContain('read-1');
+  });
+
+  it('logs an email both lists return only once', async () => {
+    vi.stubEnv('MAIL_POLL_SINCE', new Date(Date.now() - 60 * 60 * 1000).toISOString());
+    const m = message({ receivedDateTime: new Date().toISOString() });
+    stubLists([m], [m]);
+
+    await pollMailbox(MAILBOX);
+
+    expect(ingestEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('looks back no further than a week, and ignores an unreadable setting', () => {
+    const now = new Date('2026-12-18T12:00:00Z');
+    expect(catchUpStart('2026-12-17T09:00:00Z', now)?.toISOString()).toBe(
+      '2026-12-17T09:00:00.000Z'
+    );
+    expect(catchUpStart('2026-01-01T00:00:00Z', now)?.toISOString()).toBe(
+      '2026-12-11T12:00:00.000Z'
+    );
+    expect(catchUpStart('', now)).toBeNull();
+    expect(catchUpStart('next tuesday', now)).toBeNull();
   });
 });
