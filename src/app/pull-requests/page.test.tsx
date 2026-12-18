@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, within } from '@testing-library/react';
-import type { OpenPullRequest } from '@/types';
+import { fireEvent, render, screen, cleanup, within } from '@testing-library/react';
+import { activityHref } from '@/lib/pull-request-filters';
+import type { PullRequestActivity, OpenPullRequest } from '@/types';
 
 const params = vi.hoisted(() => ({ value: new URLSearchParams() }));
 const replace = vi.fn();
@@ -149,5 +150,83 @@ describe('Pull requests page', () => {
     expect(screen.getByRole('link', { name: 'Open in GitHub' }).getAttribute('href')).toBe(
       'https://github.com/fabrikam/app/pull/7'
     );
+  });
+});
+
+describe('Kanban activity links', () => {
+  const since = '2026-10-16T10:30:00.000Z';
+  const row: PullRequestActivity = {
+    id: 42,
+    title: 'Export invoices',
+    repository: 'portal',
+    project: 'A & B',
+    url: 'https://example.test/pr/42',
+    author: { id: 'sam', displayName: 'Sam T.', email: 'sam@example.test' },
+    createdAt: since,
+    activity: ['created', 'merged'],
+    workItemIds: [],
+  };
+
+  it('keeps the board author alias, project and activity window and clears stale aliases', async () => {
+    const href = activityHref(
+      { since, project: row.project, person: 'Sam Taylor' },
+      [row],
+      'merged'
+    );
+    params.value = new URL(href, 'https://example.test').searchParams;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          since,
+          pullRequests: [
+            row,
+            { ...row, id: 43, title: 'Still open', activity: ['created'] },
+            { ...row, id: 44, title: 'Another project', project: 'Other' },
+            {
+              ...row,
+              id: 45,
+              title: 'Another author',
+              author: { id: 'alex', displayName: 'Alex Morgan' },
+            },
+          ],
+        })
+      )
+    );
+    render(<PullRequestsPage />);
+    expect(await screen.findByRole('link', { name: row.title })).toBeTruthy();
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/devops/pr-activity?since=' + encodeURIComponent(since),
+      expect.anything()
+    );
+    expect(screen.queryByText(/Still open|Another author|Another project/)).toBeNull();
+    expect(screen.getByDisplayValue('Sam Taylor')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Person'), { target: { value: '' } });
+    const cleared = new URL(replace.mock.lastCall![0], 'https://example.test');
+    expect(Object.fromEntries(cleared.searchParams)).toEqual({
+      view: 'all',
+      project: row.project,
+      activity: 'merged',
+      since,
+    });
+    fireEvent.change(screen.getByLabelText('State'), { target: { value: '' } });
+    const open = new URL(replace.mock.lastCall![0], 'https://example.test');
+    expect(Object.fromEntries(open.searchParams)).toEqual({
+      view: 'all',
+      project: row.project,
+      person: 'Sam Taylor',
+      authorId: 'sam',
+    });
+  });
+
+  it('filters open rows and tab counts by author', async () => {
+    params.value = new URLSearchParams({ view: 'all', person: 'Alex Morgan' });
+    render(<PullRequestsPage />);
+    expect(await screen.findByText('No open pull requests match.')).toBeTruthy();
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+      'Needs my attention0',
+      'Mine0',
+      'All open0',
+    ]);
   });
 });

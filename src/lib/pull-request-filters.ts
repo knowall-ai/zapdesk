@@ -1,4 +1,9 @@
-import type { OpenPullRequest, PullRequestAttention } from '@/types';
+import type {
+  OpenPullRequest,
+  PullRequestActivity,
+  PullRequestActivityKind,
+  PullRequestAttention,
+} from '@/types';
 
 /** The Pull requests page's tabs. */
 export type PullRequestView = 'attention' | 'mine' | 'all';
@@ -17,6 +22,8 @@ export interface PullRequestFilters {
   /** Free text: title, repository, author or `#number`. */
   query: string;
   showDrafts: boolean;
+  person?: string;
+  authorIds?: string[];
   /** One GitHub repository, from its row on the Projects page. */
   repository?: RepositoryFilter;
 }
@@ -47,7 +54,10 @@ export function parseRepositoryFilter(
   };
 }
 
-function matchesRepository(pr: OpenPullRequest, filter: RepositoryFilter): boolean {
+function matchesRepository(
+  pr: OpenPullRequest | PullRequestActivity,
+  filter: RepositoryFilter
+): boolean {
   if (pr.source !== 'github') return false;
   const repo = pr.repository.toLowerCase();
   const wanted = filter.repo.toLowerCase();
@@ -69,7 +79,7 @@ function inView(pr: OpenPullRequest, view: PullRequestView): boolean {
   return true;
 }
 
-function matchesText(pr: OpenPullRequest, query: string): boolean {
+function matchesText(pr: OpenPullRequest | PullRequestActivity, query: string): boolean {
   const text = query.trim().toLowerCase();
   if (!text) return true;
   const number = /^#?(\d+)$/.exec(text);
@@ -80,9 +90,18 @@ function matchesText(pr: OpenPullRequest, query: string): boolean {
 }
 
 /** Everything but the tab, so the tab counts follow the other filters. */
-function matchesFilters(pr: OpenPullRequest, filters: Omit<PullRequestFilters, 'view'>): boolean {
+function matchesFilters(
+  pr: OpenPullRequest | PullRequestActivity,
+  filters: Omit<PullRequestFilters, 'view'>
+): boolean {
   if (filters.project && pr.project.toLowerCase() !== filters.project.toLowerCase()) return false;
-  if (!filters.showDrafts && pr.isDraft) return false;
+  if (
+    filters.person &&
+    pr.author.displayName.trim().toLowerCase() !== filters.person.trim().toLowerCase() &&
+    !filters.authorIds?.includes(pr.author.id)
+  )
+    return false;
+  if (!filters.showDrafts && 'isDraft' in pr && pr.isDraft) return false;
   if (filters.repository && !matchesRepository(pr, filters.repository)) return false;
   return matchesText(pr, filters.query);
 }
@@ -119,4 +138,42 @@ export function countPullRequestViews(
     mine: matching.filter((pr) => inView(pr, 'mine')).length,
     all: matching.length,
   };
+}
+
+export function parseActivity(value: string | null): PullRequestActivityKind | null {
+  return value === 'created' || value === 'updated' || value === 'merged' ? value : null;
+}
+
+export function filterActivity(
+  rows: PullRequestActivity[],
+  kind: PullRequestActivityKind,
+  filters: Omit<PullRequestFilters, 'view'>
+) {
+  return rows
+    .filter((pr) => pr.activity.includes(kind) && matchesFilters(pr, filters))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+export interface ActivityScope {
+  since: string;
+  project?: string | null;
+  person?: string;
+}
+
+export function activityHref(
+  scope: ActivityScope,
+  rows: PullRequestActivity[],
+  kind: PullRequestActivityKind
+) {
+  const params = new URLSearchParams({ view: 'all', activity: kind, since: scope.since });
+  if (scope.project) params.set('project', scope.project);
+  if (scope.person) {
+    params.set('person', scope.person);
+    // Kanban can also match by email. Retain those authors across display-name differences.
+    const aliases = rows
+      .filter((pr) => pr.author.displayName !== scope.person)
+      .map((pr) => pr.author.id);
+    for (const id of new Set(aliases)) params.append('authorId', id);
+  }
+  return '/pull-requests?' + params.toString();
 }

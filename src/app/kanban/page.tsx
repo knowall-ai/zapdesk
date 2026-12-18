@@ -1054,6 +1054,11 @@ function StandupPageContent() {
         groupBy === 'person' ? assigneeEmails(group.columns) : undefined
       );
       map.set(group.groupName, {
+        scope: {
+          since: prActivity?.since ?? new Date(since).toISOString(),
+          project: groupBy === 'project' ? group.groupName : projectFilter,
+          person: groupBy === 'person' ? group.groupName : undefined,
+        },
         summary: summariseGroupActivity(group.columns, pullRequests, since, recentSince),
         since,
         pullRequests,

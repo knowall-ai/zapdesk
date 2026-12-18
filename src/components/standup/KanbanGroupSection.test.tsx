@@ -163,6 +163,7 @@ describe('Highlight mode in To Do and Active', () => {
     },
     since: Date.parse('2026-10-15T12:00:00Z'),
     pullRequests: [],
+    scope: { project: 'Internal', since: '2026-10-15T12:00:00Z' },
     pullRequestState: 'ready',
   };
 
@@ -185,6 +186,23 @@ describe('Highlight mode in To Do and Active', () => {
     if (!(element instanceof HTMLElement)) throw new Error(`No card for ${title}`);
     return element;
   }
+
+  it('links each PR count to the project and window, including zero counts', () => {
+    board_();
+    for (const kind of ['created', 'updated', 'merged']) {
+      const link = screen.getByRole('link', {
+        name: new RegExp(kind + ' pull requests for Internal'),
+      });
+      const url = new URL(link.getAttribute('href')!, 'https://example.test');
+      expect(url.pathname).toBe('/pull-requests');
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        view: 'all',
+        activity: kind,
+        project: 'Internal',
+        since: activity.scope.since,
+      });
+    }
+  });
 
   it('rings and badges a card that moved, in hand as anywhere else', () => {
     board_();
