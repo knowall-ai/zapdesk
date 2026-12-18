@@ -48,11 +48,12 @@ on:
 # newer merge replaces an older run at any point and an older deploy can
 # never cancel a newer build. Each tag run has its own group here; the
 # deploy job also joins a single production group, below, so two releases
-# never deploy to production at the same time. Only a first attempt
-# cancels: a re-run of an older main run waits for the current one instead
-# of cancelling it, then fails the tip check without deploying.
+# never deploy to production at the same time. A re-run on main goes in a
+# separate group that never cancels, so it cannot cancel or replace the
+# current run, running or waiting; an older one then fails the tip check
+# without deploying.
 concurrency:
-  group: ${{ github.ref == 'refs/heads/main' && 'deploy-test' || format('deploy-{0}', github.ref) }}
+  group: ${{ github.ref == 'refs/heads/main' && (github.run_attempt == 1 && 'deploy-test' || 'deploy-test-rerun') || format('deploy-{0}', github.ref) }}
   cancel-in-progress: ${{ github.ref == 'refs/heads/main' && github.run_attempt == 1 }}
 
 # Read-only by default, for every job. build and test-build compile and
