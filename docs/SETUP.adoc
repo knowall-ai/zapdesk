@@ -690,7 +690,7 @@ organization's user list.
 The GitHub Actions workflow deploys:
 
 * A push to `main` -- to the test site, through the `test-build` and
-  `test-deploy` jobs and the `qa` environment. It builds with the test site's
+  `test-deploy` jobs and the `test` environment. It builds with the test site's
   address, deploys, and checks the site serves the new build. It does not
   change the test site's app settings.
 * A `v*` release tag -- to production: builds, uploads the artifact, deploys

@@ -142,7 +142,7 @@ The workflow at `.github/workflows/deploy.yml` handles:
 === Test Site
 
 Every merge to `main` builds and deploys to the test site, through the
-`test-build` and `test-deploy` jobs and the `qa` environment. Production does
+`test-build` and `test-deploy` jobs and the `test` environment. Production does
 not move until a release is tagged. The workflow does not check that the
 tagged commit passed on test, so check it before tagging (see
 <<Creating a Release>>).
@@ -157,21 +157,21 @@ The check runs after the deploy, so if it fails the new build is already
 serving on the test site and the run goes red. To go back, revert the change
 on `main`; the revert deploys like any other merge.
 
-Before the `qa` environment gets an Azure sign-in, limit it to the `main`
-branch (Settings > Environments > qa > Deployment branches and tags), so no
+Before the `test` environment gets an Azure sign-in, limit it to the `main`
+branch (Settings > Environments > test > Deployment branches and tags), so no
 other branch can use that sign-in. Only then add the federated credential
-and role below. Any workflow on `main` that names the `qa` environment could
-still sign in, so keep `qa` to this workflow: review any new workflow that
+and role below. Any workflow on `main` that names the `test` environment could
+still sign in, so keep `test` to this workflow: review any new workflow that
 uses it.
 
-The `qa` environment needs its own variables. They have `TEST_` names that no
+The `test` environment needs its own variables. They have `TEST_` names that no
 repository variable uses, because GitHub falls back to a repository variable of
 the same name, so a missing one can never pick up a production value:
 
 * `TEST_APP_URL` - the test site's address, e.g. `https://zapdesk-test.example.com`; the job refuses one without `test` or `qa` in it
 * `TEST_WEBAPP_NAME` - the test App Service; the job refuses a name without `test` or `qa` in it
 * `TEST_RESOURCE_GROUP` - the test App Service's resource group, so the job reads that App Service directly
-* `TEST_AZURE_CLIENT_ID`, `TEST_AZURE_TENANT_ID`, `TEST_AZURE_SUBSCRIPTION_ID` - the deploy identity, which needs a federated credential for `repo:knowall-ai@50064085/zapdesk@1127234707:environment:qa` and *Website Contributor* on the test App Service
+* `TEST_AZURE_CLIENT_ID`, `TEST_AZURE_TENANT_ID`, `TEST_AZURE_SUBSCRIPTION_ID` - the deploy identity, which needs a federated credential for `repo:knowall-ai@50064085/zapdesk@1127234707:environment:test` and *Website Contributor* on the test App Service
 
 The jobs do not write app settings: the test site keeps its own, set in Azure.
 
