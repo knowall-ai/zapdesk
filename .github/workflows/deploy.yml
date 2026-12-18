@@ -21,19 +21,47 @@ name: Deploy to Azure App Service
 # hardcoded in this file, which is what the variables exist to remove. No
 # deployment-specific value is written into this workflow any more.
 
+# Two paths, one per environment:
+#
+#   push to main  -> test-build, test-deploy: build with the test site's
+#                    address and deploy it to the test App Service (the `test`
+#                    environment), then check the site serves that build.
+#   push a v* tag -> build, deploy: production, exactly as before.
+#
+# So every merge lands on the test site, and production only moves when a
+# maintainer tags a release. The workflow does not check that the tagged
+# commit passed on test: the maintainer does, before tagging (see
+# docs/DEPLOYMENT.adoc). The `test` environment holds its own TEST_*
+# variables (address, App Service, resource group, Azure sign-in); the test
+# jobs read only those. They do not write app settings: the test site
+# keeps its own, set once in Azure.
 on:
-  # Deploy when a release tag is created (e.g., v1.0.0)
   push:
+    branches:
+      - main
     tags:
       - 'v*'
-  # Allow manual deployment
+  # Manual run: on main it redeploys test, on a v* tag it redeploys production.
   workflow_dispatch:
 
-# Read-only by default, for every job. build compiles and uploads an
-# artifact and notify echoes; neither writes to the repository, and
-# build runs repository code -- bun install and bun run build -- so a
-# wider token than it needs is a token that code could use. deploy
-# raises its own, below, because OIDC needs id-token: write.
+# Runs on main share one group for the whole run, build and deploy, so a
+# newer merge replaces an older run at any point and an older deploy can
+# never cancel a newer build. Each tag run has its own group here; the
+# deploy job also joins a single production group, below, so two releases
+# never deploy to production at the same time. A re-run on main goes in a
+# separate group that never cancels, so it cannot cancel or replace the
+# current run, running or waiting; an older one then fails the tip check
+# without deploying.
+concurrency:
+  group: ${{ github.ref == 'refs/heads/main' && (github.run_attempt == 1 && 'deploy-test' || 'deploy-test-rerun') || format('deploy-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' && github.run_attempt == 1 }}
+
+# Read-only by default, for every job. build and test-build compile and
+# upload an artifact and notify echoes; none writes to the repository, and
+# the build jobs run repository code -- bun install and bun run build -- so
+# a wider token than they need is a token that code could use. deploy and
+# test-deploy raise their own, below, because OIDC needs id-token: write;
+# neither runs repository code.
 permissions:
   contents: read
 
@@ -42,7 +70,190 @@ env:
   BUN_VERSION: '1.2'
 
 jobs:
+  # Every merge to main goes to the test site, in two jobs: test-build runs
+  # repository code (bun install, bun run build) with no Azure sign-in
+  # permission, and test-deploy signs in and deploys what it built.
+  test-build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # For the test environment's own variables. No id-token: write, so nothing
+    # this job installs or builds can get an Azure token.
+    environment:
+      name: test
+    permissions:
+      contents: read
+    outputs:
+      build-id: ${{ steps.build-id.outputs.id }}
+      # The address the package was built with, so test-deploy can refuse to
+      # deploy it if TEST_APP_URL changed in between.
+      app-url: ${{ vars.TEST_APP_URL }}
+
+    steps:
+      - name: Check required configuration
+        # The test environment's own values, under TEST_ names no repository
+        # variable uses: GitHub falls back to a repository variable of the
+        # same name, so a missing one could otherwise pick up production's.
+        env:
+          APP_URL: ${{ vars.TEST_APP_URL }}
+          AZURE_WEBAPP_NAME: ${{ vars.TEST_WEBAPP_NAME }}
+          AZURE_CLIENT_ID: ${{ vars.TEST_AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.TEST_AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.TEST_AZURE_SUBSCRIPTION_ID }}
+          AZURE_RESOURCE_GROUP: ${{ vars.TEST_RESOURCE_GROUP }}
+        run: |
+          missing=""
+          [ -n "$APP_URL" ] || missing="$missing TEST_APP_URL"
+          [ -n "$AZURE_WEBAPP_NAME" ] || missing="$missing TEST_WEBAPP_NAME"
+          [ -n "$AZURE_CLIENT_ID" ] || missing="$missing TEST_AZURE_CLIENT_ID"
+          [ -n "$AZURE_TENANT_ID" ] || missing="$missing TEST_AZURE_TENANT_ID"
+          [ -n "$AZURE_SUBSCRIPTION_ID" ] || missing="$missing TEST_AZURE_SUBSCRIPTION_ID"
+          [ -n "$AZURE_RESOURCE_GROUP" ] || missing="$missing TEST_RESOURCE_GROUP"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing test environment variables:$missing"
+            exit 1
+          fi
+          case "$AZURE_WEBAPP_NAME" in
+            *test*|*qa*) ;;
+            *) echo "::error::TEST_WEBAPP_NAME '$AZURE_WEBAPP_NAME' does not look like a test site"; exit 1 ;;
+          esac
+          case "$APP_URL" in
+            https://*test*|https://*qa*) ;;
+            *) echo "::error::TEST_APP_URL '$APP_URL' does not look like the test site"; exit 1 ;;
+          esac
+
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build application
+        run: bun run build
+        env:
+          NEXT_TELEMETRY_DISABLED: 1
+          # The test site's own address: the page metadata is built from it.
+          NEXTAUTH_URL: ${{ vars.TEST_APP_URL }}
+          APP_URL: ${{ vars.TEST_APP_URL }}
+
+      - name: Record the build ID
+        # Next serves /_next/static/<build id>/_buildManifest.js only for the
+        # build it is running, so test-deploy can tell this build is live.
+        id: build-id
+        run: echo "id=$(cat .next/BUILD_ID)" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare standalone deployment
+        run: |
+          cp -r public .next/standalone/
+          cp -r .next/static .next/standalone/.next/
+
+      - name: Upload artifact for deployment
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nextjs-app-test
+          include-hidden-files: true
+          path: .next/standalone
+          retention-days: 1
+
+  test-deploy:
+    runs-on: ubuntu-latest
+    needs: test-build
+    environment:
+      name: test
+      url: ${{ vars.TEST_APP_URL }}
+    # OIDC needs id-token: write. This job runs no repository code: it
+    # downloads the built package, signs in and deploys it.
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Download artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nextjs-app-test
+
+      - name: Login to Azure
+        uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2.3.1
+        with:
+          client-id: ${{ vars.TEST_AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.TEST_AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.TEST_AZURE_SUBSCRIPTION_ID }}
+
+      - name: Check APP_URL belongs to the test App Service
+        # The health check below reads APP_URL, so it must be an address of
+        # the App Service being deployed, not any site that answers 200.
+        env:
+          APP_URL: ${{ vars.TEST_APP_URL }}
+          AZURE_WEBAPP_NAME: ${{ vars.TEST_WEBAPP_NAME }}
+          AZURE_RESOURCE_GROUP: ${{ vars.TEST_RESOURCE_GROUP }}
+          BUILT_URL: ${{ needs.test-build.outputs.app-url }}
+        run: |
+          if [ "$BUILT_URL" != "$APP_URL" ]; then
+            echo "::error::The package was built for $BUILT_URL but TEST_APP_URL is now $APP_URL. Dispatch the workflow on main to rebuild."
+            exit 1
+          fi
+          APP_URL="${APP_URL%/}"
+          host="${APP_URL#https://}"; host="${host%%/*}"
+          # Read the App Service itself: the deploy identity's role is scoped
+          # to the test resource group, not the subscription.
+          hosts=$(az webapp show -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_WEBAPP_NAME" --query "hostNames[]" -o tsv)
+          if ! printf '%s\n' $hosts | grep -qxF "$host"; then
+            echo "::error::$host is not a host name of the App Service $AZURE_WEBAPP_NAME"
+            exit 1
+          fi
+
+      - name: Check this run is still the tip of main
+        # A re-run of an older run keeps its old commit. Deploy only the
+        # newest commit on main, so the test site never goes backwards; a
+        # fresh dispatch on main deploys the current tip.
+        env:
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          tip=$(git ls-remote "https://github.com/$REPO.git" refs/heads/main | cut -f1)
+          if [ "$tip" != "$SHA" ]; then
+            echo "::error::This run is for $SHA but main is now at $tip. Not deploying an older commit; dispatch the workflow on main to deploy the tip."
+            exit 1
+          fi
+
+      - name: Deploy to the test site
+        uses: azure/webapps-deploy@02a81bead70021f5284939794bcec79c271ab383 # v3.0.8
+        with:
+          app-name: ${{ vars.TEST_WEBAPP_NAME }}
+          package: .
+          startup-command: 'node server.js'
+
+      - name: Check the test site serves this build
+        env:
+          APP_URL: ${{ vars.TEST_APP_URL }}
+          BUILD_ID: ${{ needs.test-build.outputs.build-id }}
+        run: |
+          APP_URL="${APP_URL%/}"
+          url="$APP_URL/_next/static/$BUILD_ID/_buildManifest.js"
+          code=""
+          for i in $(seq 1 18); do
+            # A status only counts if the whole response arrived: curl exits
+            # non-zero on a timeout or a cut-off body.
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$url") || code="incomplete($code)"
+            home=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$APP_URL/") || home="incomplete($home)"
+            if [ "$code" = "200" ] && [ "$home" = "200" ]; then
+              echo "Test site is serving build $BUILD_ID: $APP_URL"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::$APP_URL is not serving build $BUILD_ID after deploy (manifest: $code, home: $home)"
+          exit 1
+
   build:
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
 
     steps:
@@ -111,6 +322,12 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     needs: build
+    # One production deploy at a time. A running deploy is never cancelled,
+    # but a release still waiting is replaced by a newer one, so the newest
+    # tag deploys.
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
     environment:
       name: production
       url: ${{ vars.APP_URL }}
@@ -167,7 +384,8 @@ jobs:
   notify:
     runs-on: ubuntu-latest
     needs: deploy
-    if: always()
+    # Production releases only; a test deploy reports in its own job.
+    if: always() && startsWith(github.ref, 'refs/tags/v')
 
     steps:
       - name: Notify on success
@@ -180,4 +398,12 @@ jobs:
         if: ${{ needs.deploy.result == 'failure' }}
         run: |
           echo "Deployment failed!"
+          exit 1
+
+      - name: Notify on cancellation
+        # A release waiting for the production group is replaced when another
+        # tag arrives. Say so, so nobody takes this release as deployed.
+        if: ${{ needs.deploy.result == 'cancelled' }}
+        run: |
+          echo "::error::The production deploy of ${GITHUB_REF_NAME} was cancelled, usually because another release replaced it in the queue. Check which release is live; re-run this one only if it should be."
           exit 1
