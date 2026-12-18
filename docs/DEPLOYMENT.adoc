@@ -121,7 +121,7 @@ Set the following environment variables in Azure App Service > Configuration:
 
 === Configure Azure Sign-in
 
-The deploy signs in to Azure with GitHub's OIDC token, so no Azure password is stored. Create an app registration with a federated credential for `repo:knowall-ai@50064085/zapdesk@1127234707:environment:production` and *Website Contributor* on the App Service only. Then, in **Settings > Environments > production**, add these variables:
+The deploy signs in to Azure with GitHub's OIDC token, so no Azure password is stored. Create an app registration with a federated credential for `repo:knowall-ai/zapdesk:environment:production` and *Website Contributor* on the App Service only. Then, in **Settings > Environments > production**, add these variables:
 
 * `AZURE_CLIENT_ID` - the app registration's client ID
 * `AZURE_TENANT_ID` - its Entra tenant
@@ -171,7 +171,7 @@ the same name, so a missing one can never pick up a production value:
 * `TEST_APP_URL` - the test site's address, e.g. `https://zapdesk-test.example.com`; the job refuses one without `test` or `qa` in it
 * `TEST_WEBAPP_NAME` - the test App Service; the job refuses a name without `test` or `qa` in it
 * `TEST_RESOURCE_GROUP` - the test App Service's resource group, so the job reads that App Service directly
-* `TEST_AZURE_CLIENT_ID`, `TEST_AZURE_TENANT_ID`, `TEST_AZURE_SUBSCRIPTION_ID` - the deploy identity, which needs a federated credential for `repo:knowall-ai@50064085/zapdesk@1127234707:environment:test` and *Website Contributor* on the test App Service
+* `TEST_AZURE_CLIENT_ID`, `TEST_AZURE_TENANT_ID`, `TEST_AZURE_SUBSCRIPTION_ID` - the deploy identity, which needs a federated credential for `repo:knowall-ai/zapdesk:environment:test` and *Website Contributor* on the test App Service
 
 The jobs do not write app settings: the test site keeps its own, set in Azure.
 
