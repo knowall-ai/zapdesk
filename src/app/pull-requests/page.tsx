@@ -1,6 +1,7 @@
 'use client';
 
 import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useSession } from 'next-auth/react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { formatDistanceToNow } from 'date-fns';
@@ -120,6 +121,15 @@ function PullRequestsPageContent() {
   const { sourceFilter, sourceReady } = useSourceFilter();
 
   const activity = parseActivity(searchParams.get('activity'));
+  // URL values describe the count. Only the current providers may choose the API scope.
+  const linkedOrg = searchParams.get('org');
+  const linkedSources = searchParams.get('sources');
+  const scopeMismatch =
+    !!activity &&
+    sourceReady &&
+    !!selectedOrganization &&
+    ((linkedOrg !== null && linkedOrg !== selectedOrganization.accountName) ||
+      (linkedSources !== null && linkedSources !== sourceFilter));
   const person = searchParams.get('person') ?? '';
   const [defaultSince] = useState(() => activityWindowStart(new Date()).toISOString());
   const since = activity ? searchParams.get('since') || defaultSince : '';
@@ -154,7 +164,7 @@ function PullRequestsPageContent() {
   }, [status, router]);
 
   useEffect(() => {
-    if (!session?.hasDevOpsToken || !selectedOrganization || !sourceReady) return;
+    if (!session?.hasDevOpsToken || !selectedOrganization || !sourceReady || scopeMismatch) return;
     const controller = new AbortController();
     const key = requestKey;
     fetch(endpoint, {
@@ -171,7 +181,14 @@ function PullRequestsPageContent() {
         setLoaded({ key, error: 'Could not load pull requests. Try again in a moment.' });
       });
     return () => controller.abort();
-  }, [session?.hasDevOpsToken, selectedOrganization, endpoint, requestKey, sourceReady]);
+  }, [
+    session?.hasDevOpsToken,
+    selectedOrganization,
+    endpoint,
+    requestKey,
+    sourceReady,
+    scopeMismatch,
+  ]);
 
   /** Change one search parameter, keeping the rest, without a new history entry. */
   const setParam = useCallback(
@@ -180,8 +197,11 @@ function PullRequestsPageContent() {
       if (key === 'person') params.delete('authorId');
       if (key === 'activity') {
         params.set('view', 'all');
-        if (!value) params.delete('since');
-        else if (!params.get('since'))
+        if (!value) {
+          params.delete('since');
+          params.delete('org');
+          params.delete('sources');
+        } else if (!params.get('since'))
           params.set('since', activityWindowStart(new Date()).toISOString());
       }
       if (value) params.set(key, value);
@@ -234,6 +254,27 @@ function PullRequestsPageContent() {
     );
   }
 
+  // The activity API substitutes a rolling day for invalid or expired timestamps.
+  const replacedWindow =
+    activity && data && 'since' in data && Date.parse(data.since) !== Date.parse(since);
+  if (scopeMismatch || replacedWindow) {
+    return (
+      <MainLayout>
+        <div className="p-6">
+          <h1 className="mb-2 text-2xl font-bold">Pull requests</h1>
+          <p role="alert" className="mb-4">
+            {scopeMismatch
+              ? 'This Kanban link uses a different organisation or source selection. Restore the original selection or open the current board.'
+              : 'This activity window has expired or is invalid. Open the current board to see recent activity.'}
+          </p>
+          <Link href="/kanban" className="underline">
+            Open Kanban board
+          </Link>
+        </div>
+      </MainLayout>
+    );
+  }
+
   return (
     <MainLayout>
       <div className="p-6">
@@ -266,6 +307,7 @@ function PullRequestsPageContent() {
                 key={key}
                 type="button"
                 role="tab"
+                data-testid={`pr-tab-${key}`}
                 aria-selected={view === key}
                 onClick={() => setParam('view', key === 'attention' ? '' : key)}
                 className="-mb-px flex items-center gap-2 border-b-2 px-3 py-2 text-sm font-medium"

@@ -163,7 +163,12 @@ describe('Highlight mode in To Do and Active', () => {
     },
     since: Date.parse('2026-10-15T12:00:00Z'),
     pullRequests: [],
-    scope: { project: 'Internal', since: '2026-10-15T12:00:00Z' },
+    scope: {
+      org: 'contoso',
+      sources: 'github',
+      project: 'Internal',
+      since: '2026-10-15T12:00:00Z',
+    },
     pullRequestState: 'ready',
   };
 
@@ -197,6 +202,8 @@ describe('Highlight mode in To Do and Active', () => {
       expect(url.pathname).toBe('/pull-requests');
       expect(Object.fromEntries(url.searchParams)).toEqual({
         view: 'all',
+        org: 'contoso',
+        sources: 'github',
         activity: kind,
         project: 'Internal',
         since: activity.scope.since,

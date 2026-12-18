@@ -1,4 +1,5 @@
 import type {
+  SourceFilter,
   OpenPullRequest,
   PullRequestActivity,
   PullRequestActivityKind,
@@ -155,6 +156,8 @@ export function filterActivity(
 }
 
 export interface ActivityScope {
+  org: string;
+  sources: SourceFilter;
   since: string;
   project?: string | null;
   person?: string;
@@ -165,7 +168,13 @@ export function activityHref(
   rows: PullRequestActivity[],
   kind: PullRequestActivityKind
 ) {
-  const params = new URLSearchParams({ view: 'all', activity: kind, since: scope.since });
+  const params = new URLSearchParams({
+    view: 'all',
+    activity: kind,
+    org: scope.org,
+    sources: scope.sources,
+    since: scope.since,
+  });
   if (scope.project) params.set('project', scope.project);
   if (scope.person) {
     params.set('person', scope.person);

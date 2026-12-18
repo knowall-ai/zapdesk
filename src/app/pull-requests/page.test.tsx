@@ -94,13 +94,9 @@ describe('Pull requests page', () => {
     expect(screen.getByText('Review requested')).toBeTruthy();
     expect(screen.queryByText('Fix login')).toBeNull();
 
-    const tabs = screen.getAllByRole('tab');
-    expect(tabs.map((tab) => tab.textContent)).toEqual([
-      'Needs my attention1',
-      'Mine0',
-      'All open2',
-    ]);
-    expect(within(tabs[0]).getByText('1')).toBeTruthy();
+    expect(within(screen.getByTestId('pr-tab-attention')).getByText('1')).toBeTruthy();
+    expect(within(screen.getByTestId('pr-tab-mine')).getByText('0')).toBeTruthy();
+    expect(within(screen.getByTestId('pr-tab-all')).getByText('2')).toBeTruthy();
   });
 
   it('says when reviews could not be read, so an empty list is not taken as certain', async () => {
@@ -169,7 +165,7 @@ describe('Kanban activity links', () => {
 
   it('keeps the board author alias, project and activity window and clears stale aliases', async () => {
     const href = activityHref(
-      { since, project: row.project, person: 'Sam Taylor' },
+      { since, org: 'contoso', sources: 'both', project: row.project, person: 'Sam Taylor' },
       [row],
       'merged'
     );
@@ -207,6 +203,8 @@ describe('Kanban activity links', () => {
       view: 'all',
       project: row.project,
       activity: 'merged',
+      org: 'contoso',
+      sources: 'both',
       since,
     });
     fireEvent.change(screen.getByLabelText('State'), { target: { value: '' } });
@@ -217,6 +215,31 @@ describe('Kanban activity links', () => {
       person: 'Sam Taylor',
       authorId: 'sam',
     });
+  });
+
+  it.each([
+    ['other', 'both'],
+    ['contoso', 'github'],
+  ])('blocks a saved count outside its scope (%s, %s)', (org, sources) => {
+    params.value = new URLSearchParams({ activity: 'merged', since, org, sources });
+    render(<PullRequestsPage />);
+    expect(screen.getByRole('alert').textContent).toContain('different organisation or source');
+    expect(fetch).not.toHaveBeenCalled();
+    expect(screen.queryByRole('table')).toBeNull();
+  });
+
+  it('hides substitute results when the API rejects the saved window', async () => {
+    params.value = new URLSearchParams({ activity: 'merged', since });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ since: '2026-11-16T10:30:00Z', pullRequests: [row] }))
+    );
+    render(<PullRequestsPage />);
+    expect((await screen.findByRole('alert')).textContent).toContain('expired');
+    expect(screen.queryByText(row.title)).toBeNull();
+    expect(screen.getByRole('link', { name: 'Open Kanban board' }).getAttribute('href')).toBe(
+      '/kanban'
+    );
   });
 
   it('starts the working-day window when activity is selected after a long idle period', async () => {
@@ -238,10 +261,8 @@ describe('Kanban activity links', () => {
     params.value = new URLSearchParams({ view: 'all', person: 'Alex Morgan' });
     render(<PullRequestsPage />);
     expect(await screen.findByText('No open pull requests match.')).toBeTruthy();
-    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
-      'Needs my attention0',
-      'Mine0',
-      'All open0',
-    ]);
+    expect(within(screen.getByTestId('pr-tab-attention')).getByText('0')).toBeTruthy();
+    expect(within(screen.getByTestId('pr-tab-mine')).getByText('0')).toBeTruthy();
+    expect(within(screen.getByTestId('pr-tab-all')).getByText('0')).toBeTruthy();
   });
 });
