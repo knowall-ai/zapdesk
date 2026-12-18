@@ -1,8 +1,10 @@
-import { sendStatusChangeNotification, assigneeEmailFrom } from '@/lib/email';
+import type { AzureDevOpsService } from '@/lib/devops';
+import { sendStatusChangeNotification, assigneeEmailFrom, isEmailConfigured } from '@/lib/email';
 import { notifiesCustomer, stateMoved, statusChangeRecipient } from '@/lib/status-notification';
 
 /**
- * Fire-and-forget email to the customer about a state change.
+ * Email the customer about a state change. Only the lookup of the ticket's
+ * original title is awaited; the send itself is fire-and-forget.
  *
  * Shared by every route that changes a ticket's state -- the ticket page
  * (`/state`) and the bulk actions on the tickets list (`/status`) -- so the
@@ -19,7 +21,9 @@ import { notifiesCustomer, stateMoved, statusChangeRecipient } from '@/lib/statu
  *   whoever created the work item -- usually a colleague, not a customer.
  * - The new state is one customers are told about.
  */
-export function notifyStateChange(
+export async function notifyStateChange(
+  devopsService: AzureDevOpsService,
+  projectName: string,
   workItem: { fields?: Record<string, unknown> },
   ticketId: number,
   oldState: string | undefined,
@@ -53,13 +57,24 @@ export function notifyStateChange(
     return;
   }
 
-  const subject = String(workItem.fields?.['System.Title'] || 'Your ticket');
+  const current = String(workItem.fields?.['System.Title'] || 'Your ticket');
+  // The mail subject is the title the ticket was created with, as for the
+  // title and priority mails, so a status change after a rename stays in the
+  // customer's thread (https://github.com/knowall-ai/zapdesk/issues/726).
+  // The current title is the fallback when the history can't be read, and is
+  // what the body shows either way. The state is already saved, so a failed
+  // lookup must not reach the response; and with outbound mail off nothing
+  // is sent, so the lookup is skipped.
+  const original = isEmailConfigured()
+    ? await devopsService.getOriginalTitle(projectName, ticketId).catch(() => null)
+    : null;
+  const thread = original ?? current;
   // Blind-copy the assigned engineer: this message is part of the customer's
   // thread, and until now only the agent's own replies reached them (#7384).
   const assigneeEmail = assigneeEmailFrom(workItem.fields?.['System.AssignedTo']);
   sendStatusChangeNotification(
     ticketId,
-    subject,
+    { thread, current },
     requesterEmail,
     oldState,
     newState,

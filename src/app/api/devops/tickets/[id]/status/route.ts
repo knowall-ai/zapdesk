@@ -156,7 +156,14 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     // The same email, under the same rules, as a change made on the ticket
     // page: the bulk actions on the tickets list come through here
     // (https://github.com/knowall-ai/zapdesk/issues/728).
-    notifyStateChange(updatedWorkItem, ticketId, currentState, devOpsState);
+    await notifyStateChange(
+      devopsService,
+      projectName,
+      updatedWorkItem,
+      ticketId,
+      currentState,
+      devOpsState
+    );
 
     const ticket = workItemToTicket(updatedWorkItem);
     return NextResponse.json({ ticket, state: devOpsState });
