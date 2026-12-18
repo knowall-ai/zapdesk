@@ -219,6 +219,21 @@ describe('Kanban activity links', () => {
     });
   });
 
+  it('starts the working-day window when activity is selected after a long idle period', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(2026, 9, 14, 9));
+      render(<PullRequestsPage />);
+      await screen.findByText('Add invoice export');
+      vi.setSystemTime(new Date(2026, 9, 14, 17));
+      fireEvent.change(screen.getByLabelText('State'), { target: { value: 'created' } });
+      const activity = new URL(replace.mock.lastCall![0], 'https://example.test');
+      expect(activity.searchParams.get('since')).toBe(new Date(2026, 9, 13, 17).toISOString());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('filters open rows and tab counts by author', async () => {
     params.value = new URLSearchParams({ view: 'all', person: 'Alex Morgan' });
     render(<PullRequestsPage />);

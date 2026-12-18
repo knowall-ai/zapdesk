@@ -181,14 +181,15 @@ function PullRequestsPageContent() {
       if (key === 'activity') {
         params.set('view', 'all');
         if (!value) params.delete('since');
-        else if (!params.has('since')) params.set('since', defaultSince);
+        else if (!params.get('since'))
+          params.set('since', activityWindowStart(new Date()).toISOString());
       }
       if (value) params.set(key, value);
       else params.delete(key);
       const search = params.toString();
       router.replace(`/pull-requests${search ? `?${search}` : ''}`, { scroll: false });
     },
-    [router, searchParams, defaultSince]
+    [router, searchParams]
   );
 
   const pullRequests = useMemo(() => data?.pullRequests ?? [], [data]);
