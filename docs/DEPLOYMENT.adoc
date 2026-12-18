@@ -171,7 +171,7 @@ the same name, so a missing one can never pick up a production value:
 * `TEST_APP_URL` - the test site's address, e.g. `https://zapdesk-test.example.com`; the job refuses one without `test` or `qa` in it
 * `TEST_WEBAPP_NAME` - the test App Service; the job refuses a name without `test` or `qa` in it
 * `TEST_RESOURCE_GROUP` - the test App Service's resource group, so the job reads that App Service directly
-* `TEST_AZURE_CLIENT_ID`, `TEST_AZURE_TENANT_ID`, `TEST_AZURE_SUBSCRIPTION_ID` - the deploy identity, which needs a federated credential for `repo:knowall-ai/zapdesk:environment:test` and *Website Contributor* on the test App Service
+* `TEST_AZURE_CLIENT_ID`, `TEST_AZURE_TENANT_ID`, `TEST_AZURE_SUBSCRIPTION_ID` - the deploy identity, which needs a federated credential for `repo:knowall-ai/zapdesk:environment:test` and *Website Contributor* on the test App Service. Use a separate app registration from production's. Azure grants rights to the app registration, not to the GitHub environment, so a test sign-in through the production registration could also write to production without a release tag. The test registration must have no role on the production App Service
 
 The jobs do not write app settings: the test site keeps its own, set in Azure.
 
