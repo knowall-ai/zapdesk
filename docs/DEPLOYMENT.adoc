@@ -294,9 +294,10 @@ dispatching it, or any other tag, again. Repeated dispatches of one tag can
 queue behind each other and each can deploy, and for v0.30.5 and earlier they
 do not queue at all.
 
-On the test site, `test-deploy` deploys only the newest commit on `main`: a
-re-run of an older run fails before deploying. To redeploy the test site,
-dispatch the workflow on `main` rather than re-running an old run.
+On the test site, `test-deploy` deploys only the newest commit on `main`, and
+only from a run's first attempt: a re-run of any run, old or current, fails
+before deploying. To redeploy the test site, dispatch the workflow on `main`
+rather than re-running a run.
 
 == Support Ticket Process
 

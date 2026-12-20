@@ -50,8 +50,8 @@ on:
 # deploy job also joins a single production group, below, so two releases
 # never deploy to production at the same time. A re-run on main goes in a
 # separate group that never cancels, so it cannot cancel or replace the
-# current run, running or waiting; an older one then fails the tip check
-# without deploying.
+# current run, running or waiting, and it never deploys (see the tip check
+# in test-deploy), so it cannot overwrite a newer build either.
 concurrency:
   group: ${{ github.ref == 'refs/heads/main' && (github.run_attempt == 1 && 'deploy-test' || 'deploy-test-rerun') || format('deploy-{0}', github.ref) }}
   cancel-in-progress: ${{ github.ref == 'refs/heads/main' && github.run_attempt == 1 }}
@@ -210,13 +210,19 @@ jobs:
           fi
 
       - name: Check this run is still the tip of main
-        # A re-run of an older run keeps its old commit. Deploy only the
-        # newest commit on main, so the test site never goes backwards; a
-        # fresh dispatch on main deploys the current tip.
+        # A re-run keeps its old commit and runs outside the deploy-test
+        # group, so it never deploys: a late re-run could otherwise overwrite
+        # a newer build. Deploy only the newest commit on main, so the test
+        # site never goes backwards; a fresh dispatch on main deploys the tip.
         env:
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
+          if [ "$RUN_ATTEMPT" != "1" ]; then
+            echo "::error::Re-runs do not deploy to the test site. Dispatch the workflow on main to redeploy it."
+            exit 1
+          fi
           tip=$(git ls-remote "https://github.com/$REPO.git" refs/heads/main | cut -f1)
           if [ "$tip" != "$SHA" ]; then
             echo "::error::This run is for $SHA but main is now at $tip. Not deploying an older commit; dispatch the workflow on main to deploy the tip."
