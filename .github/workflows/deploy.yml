@@ -214,6 +214,9 @@ jobs:
         # group, so it never deploys: a late re-run could otherwise overwrite
         # a newer build. Deploy only the newest commit on main, so the test
         # site never goes backwards; a fresh dispatch on main deploys the tip.
+        # Runs outside the workspace, so no git config in the downloaded
+        # artefact can change where ls-remote looks.
+        working-directory: ${{ runner.temp }}
         env:
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
