@@ -180,12 +180,13 @@ one queue, and a running production deploy is never cancelled, so two releases
 never deploy at the same time. Only one release can wait: a newer tag replaces
 a release that is still waiting, so the newest tag is the one that deploys.
 The queue does not order releases by tag, though: an older tag whose build is
-slower can still deploy after a newer one. Wait for one release's run to
-finish before tagging the next; whoever tags first lists every unfinished run
-(in progress, queued or waiting) with
+slower can still deploy after a newer one. So one person, the release
+coordinator (the repository admin), makes every release and rollback, one at a
+time: an idle check by two people at once does not reserve the queue. Before
+each tag or rollback dispatch, the coordinator lists every unfinished run (in
+progress, queued or waiting) with
 `gh run list --workflow deploy.yml --limit 100 --json status,headBranch,displayTitle --jq '.[] | select(.status != "completed")'`
-and tags only when it prints nothing, since the queue alone does not protect a
-waiting release.
+and goes ahead only when it prints nothing.
 
 === Trigger Deployment
 
