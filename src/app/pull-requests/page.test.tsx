@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, within } from '@testing-library/react';
-import type { OpenPullRequest } from '@/types';
+import { fireEvent, render, screen, cleanup, within } from '@testing-library/react';
+import { activityHref } from '@/lib/pull-request-filters';
+import type { PullRequestActivity, OpenPullRequest } from '@/types';
 
 const params = vi.hoisted(() => ({ value: new URLSearchParams() }));
 const replace = vi.fn();
@@ -93,13 +94,9 @@ describe('Pull requests page', () => {
     expect(screen.getByText('Review requested')).toBeTruthy();
     expect(screen.queryByText('Fix login')).toBeNull();
 
-    const tabs = screen.getAllByRole('tab');
-    expect(tabs.map((tab) => tab.textContent)).toEqual([
-      'Needs my attention1',
-      'Mine0',
-      'All open2',
-    ]);
-    expect(within(tabs[0]).getByText('1')).toBeTruthy();
+    expect(within(screen.getByTestId('pr-tab-attention')).getByText('1')).toBeTruthy();
+    expect(within(screen.getByTestId('pr-tab-mine')).getByText('0')).toBeTruthy();
+    expect(within(screen.getByTestId('pr-tab-all')).getByText('2')).toBeTruthy();
   });
 
   it('says when reviews could not be read, so an empty list is not taken as certain', async () => {
@@ -149,5 +146,123 @@ describe('Pull requests page', () => {
     expect(screen.getByRole('link', { name: 'Open in GitHub' }).getAttribute('href')).toBe(
       'https://github.com/fabrikam/app/pull/7'
     );
+  });
+});
+
+describe('Kanban activity links', () => {
+  const since = '2026-10-16T10:30:00.000Z';
+  const row: PullRequestActivity = {
+    id: 42,
+    title: 'Export invoices',
+    repository: 'portal',
+    project: 'A & B',
+    url: 'https://example.test/pr/42',
+    author: { id: 'sam', displayName: 'Sam T.', email: 'sam@example.test' },
+    createdAt: since,
+    activity: ['created', 'merged'],
+    workItemIds: [],
+  };
+
+  it('keeps the board author alias, project and activity window and clears stale aliases', async () => {
+    const href = activityHref(
+      { since, org: 'contoso', sources: 'both', project: row.project, person: 'Sam Taylor' },
+      [row],
+      'merged'
+    );
+    params.value = new URL(href, 'https://example.test').searchParams;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          since,
+          pullRequests: [
+            row,
+            { ...row, id: 43, title: 'Still open', activity: ['created'] },
+            { ...row, id: 44, title: 'Another project', project: 'Other' },
+            {
+              ...row,
+              id: 45,
+              title: 'Another author',
+              author: { id: 'alex', displayName: 'Alex Morgan' },
+            },
+          ],
+        })
+      )
+    );
+    render(<PullRequestsPage />);
+    expect(await screen.findByRole('link', { name: row.title })).toBeTruthy();
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/devops/pr-activity?since=' + encodeURIComponent(since),
+      expect.anything()
+    );
+    expect(screen.queryByText(/Still open|Another author|Another project/)).toBeNull();
+    expect(screen.getByDisplayValue('Sam Taylor')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Person'), { target: { value: '' } });
+    const cleared = new URL(replace.mock.lastCall![0], 'https://example.test');
+    expect(Object.fromEntries(cleared.searchParams)).toEqual({
+      view: 'all',
+      project: row.project,
+      activity: 'merged',
+      org: 'contoso',
+      sources: 'both',
+      since,
+    });
+    fireEvent.change(screen.getByLabelText('State'), { target: { value: '' } });
+    const open = new URL(replace.mock.lastCall![0], 'https://example.test');
+    expect(Object.fromEntries(open.searchParams)).toEqual({
+      view: 'all',
+      project: row.project,
+      person: 'Sam Taylor',
+      authorId: 'sam',
+    });
+  });
+
+  it.each([
+    ['other', 'both'],
+    ['contoso', 'github'],
+  ])('blocks a saved count outside its scope (%s, %s)', (org, sources) => {
+    params.value = new URLSearchParams({ activity: 'merged', since, org, sources });
+    render(<PullRequestsPage />);
+    expect(screen.getByRole('alert').textContent).toContain('different organisation or source');
+    expect(fetch).not.toHaveBeenCalled();
+    expect(screen.queryByRole('table')).toBeNull();
+  });
+
+  it('hides substitute results when the API rejects the saved window', async () => {
+    params.value = new URLSearchParams({ activity: 'merged', since });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ since: '2026-11-16T10:30:00Z', pullRequests: [row] }))
+    );
+    render(<PullRequestsPage />);
+    expect((await screen.findByRole('alert')).textContent).toContain('expired');
+    expect(screen.queryByText(row.title)).toBeNull();
+    expect(screen.getByRole('link', { name: 'Open Kanban board' }).getAttribute('href')).toBe(
+      '/kanban'
+    );
+  });
+
+  it('starts the working-day window when activity is selected after a long idle period', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(2026, 9, 14, 9));
+      render(<PullRequestsPage />);
+      await screen.findByText('Add invoice export');
+      vi.setSystemTime(new Date(2026, 9, 14, 17));
+      fireEvent.change(screen.getByLabelText('State'), { target: { value: 'created' } });
+      const activity = new URL(replace.mock.lastCall![0], 'https://example.test');
+      expect(activity.searchParams.get('since')).toBe(new Date(2026, 9, 13, 17).toISOString());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('filters open rows and tab counts by author', async () => {
+    params.value = new URLSearchParams({ view: 'all', person: 'Alex Morgan' });
+    render(<PullRequestsPage />);
+    expect(await screen.findByText('No open pull requests match.')).toBeTruthy();
+    expect(within(screen.getByTestId('pr-tab-attention')).getByText('0')).toBeTruthy();
+    expect(within(screen.getByTestId('pr-tab-mine')).getByText('0')).toBeTruthy();
+    expect(within(screen.getByTestId('pr-tab-all')).getByText('0')).toBeTruthy();
   });
 });

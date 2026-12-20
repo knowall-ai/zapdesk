@@ -194,6 +194,9 @@
 |**"GitHub did not accept ZapDesk's credentials"**
 |GitHub answered 401: the token is expired, revoked or wrong. Reconnect GitHub from the project page, or replace `GITHUB_TOKEN` in the App Service configuration and restart.
 
+|**"Reviews could not be read" on Pull requests**
+|Some GitHub reviewer lists are incomplete. Check Pull requests read access on the affected repositories and any GitHub rate limits. For large lists ZapDesk batches review lookups and retries up to 100 incomplete results individually. If GitHub denies the batch requests or many histories are unusually long, older reviews can remain unknown. Check those PRs directly in GitHub before relying on *Needs my attention*.
+
 |**"GitHub is limiting how often ZapDesk can call it"**
 |GitHub's rate limit was reached (a 429, or a 403 with `x-ratelimit-remaining: 0`, a `retry-after` header, or a secondary-rate-limit message). Nothing is wrong with the permissions. Wait the time shown and try again.
 |===
