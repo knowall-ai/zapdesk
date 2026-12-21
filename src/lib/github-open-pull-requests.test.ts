@@ -321,4 +321,115 @@ describe('getGitHubOpenPullRequests', () => {
     );
     expect(result.pullRequests[0].reviewsUnknown).toBeUndefined();
   });
+  const listed = (number: number) => ({
+    number,
+    node_id: 'pr-' + number,
+    title: 'Change ' + number,
+    html_url: 'https://github.com/contoso/site/pull/' + number,
+    repository_url: 'https://api.github.com/repos/contoso/site',
+    user: user('sam-t'),
+    created_at: new Date(Date.UTC(2026, 0, number)).toISOString(),
+  });
+  const fullPage = Array.from({ length: 100 }, (_, i) => listed(101 - i));
+  const source = { token: 'token', projectRepos: { Contoso: ['contoso/*'] } };
+  function graphNode(id: string) {
+    return {
+      id,
+      isDraft: false,
+      reviewRequests: {
+        pageInfo: { hasNextPage: false },
+        nodes:
+          id === 'pr-1'
+            ? [
+                { requestedReviewer: { __typename: 'User', ...user('alex-m') } },
+                {
+                  requestedReviewer: {
+                    __typename: 'Team',
+                    id: 23,
+                    name: 'Platform',
+                    slug: 'platform',
+                  },
+                },
+              ]
+            : [],
+      },
+      reviews: {
+        pageInfo: { hasNextPage: false },
+        nodes: [review('jo-k', 'CHANGES_REQUESTED', '2026-05-01T12:00:00Z')],
+      },
+    };
+  }
+
+  it('finds pending reviews past 100 search results without a REST call per PR', async () => {
+    fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+      if (url.includes('/search/issues'))
+        return answer({ items: url.endsWith('&page=1') ? fullPage : [listed(1)] });
+      const ids: string[] = JSON.parse(String(init.body)).variables.ids;
+      return answer({ data: { nodes: ids.map(graphNode) } });
+    });
+    const result = await getGitHubOpenPullRequests(projects, source, people);
+    expect(fetchMock).toHaveBeenCalledTimes(7);
+    expect(result.pullRequests).toHaveLength(101);
+    expect(result.pullRequests.some((pr) => pr.reviewsUnknown)).toBe(false);
+    expect(result.pullRequests.find((pr) => pr.id === 1)?.reviewers).toMatchObject([
+      { state: 'changes-requested' },
+      { state: 'requested', person: { displayName: 'Alex Morgan' } },
+      { state: 'requested', isGroup: true, person: { displayName: 'Platform' } },
+    ]);
+  });
+
+  it('isolates credentials and retries only partial or errored nodes, even on HTTP 200', async () => {
+    const batches: Array<{ token: string; ids: string[] }> = [];
+    fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+      if (url.includes('pulls?state=open')) {
+        if (url.includes('fabrikam')) return answer([listed(1)]);
+        return answer(url.endsWith('&page=1') ? fullPage : []);
+      }
+      if (url.endsWith('/graphql')) {
+        const ids: string[] = JSON.parse(String(init.body)).variables.ids;
+        batches.push({ token: new Headers(init.headers).get('Authorization')!, ids });
+        const nodes = ids.map(graphNode);
+        if (ids.includes('pr-101')) {
+          nodes[0].reviews.pageInfo.hasNextPage = true;
+          return answer({ data: { nodes }, errors: [{ path: ['nodes', 1, 'reviewRequests'] }] });
+        }
+        return answer({ data: { nodes } });
+      }
+      if (url.includes('/101/reviews')) return answer([]);
+      return answer({}, 403);
+    });
+    const result = await getGitHubOpenPullRequests(
+      projects,
+      {
+        token: 'default',
+        projectRepos: { Contoso: ['contoso/site'], Fabrikam: ['fabrikam/app'] },
+        credentialFor: (repo) => ({ id: repo, token: repo.split('/')[0] }),
+      },
+      people
+    );
+    expect(batches.filter((b) => b.token === 'Bearer fabrikam')).toEqual([
+      { token: 'Bearer fabrikam', ids: ['pr-1'] },
+    ]);
+    expect(batches.filter((b) => b.token === 'Bearer contoso').flatMap((b) => b.ids)).toEqual(
+      fullPage.map((pr) => pr.node_id)
+    );
+    expect(result.pullRequests.filter((pr) => pr.reviewsUnknown).map((pr) => pr.id)).toEqual([100]);
+    expect(result.pullRequests.find((pr) => pr.id === 101)?.reviewers).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(10);
+  });
+
+  it('bounds REST fallback when GitHub rejects every batch and preserves unknown rows', async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.includes('pulls?state=open'))
+        return answer(url.endsWith('&page=1') ? fullPage : [listed(1)]);
+      return url.endsWith('/graphql') ? answer({}, 403) : answer([]);
+    });
+    const result = await getGitHubOpenPullRequests(
+      projects,
+      { token: 'token', projectRepos: { Contoso: ['contoso/site'] } },
+      people
+    );
+    expect(result.pullRequests.filter((pr) => pr.reviewsUnknown).map((pr) => pr.id)).toEqual([1]);
+    expect(fetchMock).toHaveBeenCalledTimes(107);
+  });
 });
