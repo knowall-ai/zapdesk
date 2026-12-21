@@ -627,7 +627,14 @@ GitHub or in the ZapDesk pop-up
 A pull request closes an issue when its title or description says so with a
 GitHub closing keyword: `Fixes #123`, `Closes owner/repo#123`, or the issue's
 full link. A pull request that only mentions the issue does not count, nor does
-a comment, nor a link made only in GitHub's *Development* sidebar. When the pull request is merged or closed and the issue is still
+a comment.
+
+Known limit: a link made only in GitHub's *Development* sidebar is not seen,
+because the listing does not include it and asking for it would cost requests on
+every load. Add the keyword to the pull request, or set the issue's status by
+hand.
+
+When the pull request is merged or closed and the issue is still
 open, the issue goes back to `To Do`; set its status to keep it in *Active*.
 The pull request has to be in a repository ZapDesk reads for you.
 
