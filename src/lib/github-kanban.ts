@@ -81,6 +81,7 @@ export function gitHubTicketToStandupItem(ticket: Ticket): StandupWorkItem {
     source: 'github',
     sourceUrl: ticket.sourceUrl,
     sourceRef: ticket.sourceRef,
+    ...(ticket.startUnknown ? { startUnknown: true } : {}),
   };
 }
 

@@ -347,10 +347,11 @@ connects to it.
 . *Permissions*: Repository > *Issues*: read-only to only show issues, or
   read and write to also add comments and change titles and status from
   ZapDesk (see above for who can then do so). Changing the status adds or
-  removes the status labels ZapDesk manages: `status: open`, `status: in
-  progress`, `status: in-progress`, `status: pending`, `blocked` and
+  removes the status labels ZapDesk manages: `status: new`, `status: to do`,
+  `status: todo`, `status: open`, `status: in progress`, `status: in-progress`, `status: pending`, `blocked` and
   `status: resolved`. Other labels are left as they are on GitHub. *Pull requests*:
-  read-only (for the Kanban board's pull request counts). *Metadata*:
+  read-only (for the Kanban board's pull request counts, and to tell which
+  issues have been started). *Metadata*:
   read-only.
   *Subscribe to events*: *Issues*.
 . *Where can this GitHub App be installed?*: *Any account*.
@@ -464,7 +465,8 @@ Create a GitHub token the server uses for issues, and set it as
 * Permissions: *Issues*: read-only to only show issues, or read and write to
   also comment on, edit and change the status of them from ZapDesk (see
   above: anyone who can see a mapped project can then do so). *Pull
-  requests*: read-only; they feed the Kanban board's 24h summary.
+  requests*: read-only; they feed the Kanban board's 24h summary and tell
+  which issues have been started.
 * The token suits a ZapDesk that serves one Azure DevOps organisation. The
   mapping below applies a plain project name only to the default organisation
   (`AZURE_DEVOPS_ORG`), and an `organisation/Project` name only to that
@@ -584,9 +586,7 @@ issues show once someone has connected it on its project page.
 
 On the Kanban boards (the Kanban view of the tickets page, and the Kanban
 Board page) an issue is a card marked with the GitHub icon and its
-`owner/repo#number`. The columns are Azure DevOps states and an issue is only
-open or closed, so open issues sit in the first column and closed ones in
-*Closed*. The Kanban view of the tickets page shows active items only, so
+`owner/repo#number`, in the column for its state (see the table below). The Kanban view of the tickets page shows active items only, so
 closed issues appear on the Kanban Board page alone. An issue card cannot be
 dragged. On the Kanban Board page, issues
 appear under the project their repository is mapped to; grouped by person,
@@ -597,8 +597,22 @@ above), and under the GitHub username otherwise.
 |===
 |GitHub |ZapDesk
 
-|open / closed
-|Status `Open` / `Closed`
+|Open, with a status label (`status: new`, `status: to do`, `status: open`,
+`status: in progress`, `status: pending` or `blocked`)
+|The state the label names. It always wins: it is what somebody chose, on
+GitHub or in the ZapDesk pop-up
+
+|Open, unassigned
+|`New`
+
+|Open, assigned, with an open pull request that closes it
+|`Open`, in the *Active* column. A draft counts
+
+|Open, assigned, with no such pull request
+|`To Do`. Being assigned is not being started
+
+|Closed
+|`Closed`, or `Resolved` with `status: resolved`
 
 |First assignee
 |Assignee
@@ -609,6 +623,19 @@ above), and under the GitHub username otherwise.
 |Author
 |Requester
 |===
+
+A pull request closes an issue when its title or description says so with a
+GitHub closing keyword: `Fixes #123`, `Closes owner/repo#123`, or the issue's
+full link. A pull request that only mentions the issue does not count, nor does
+a comment. When the pull request is merged or closed and the issue is still
+open, the issue goes back to `To Do`; set its status to keep it in *Active*.
+The pull request has to be in a repository ZapDesk reads for you.
+
+This costs no extra request, because GitHub lists open pull requests together
+with the issues. Only when a repository or organization has more open items than
+one read takes does ZapDesk search for the older pull requests, usually with one
+request. If that search fails, assigned issues with no known pull request stay
+in *Active*, marked *Start unknown*, rather than being moved on a guess.
 
 Open issues are listed, plus closed issues updated inside the Kanban Board's
 closed window -- the last 14 days, or as far back as the reads reach when the

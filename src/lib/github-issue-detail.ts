@@ -12,8 +12,7 @@
 
 import { sanitizeEmailHtml } from './email-clean';
 import { GitHubApiError, type GitHubIssue, type GitHubUser } from './github-issues';
-import { gitHubLabelChanges, gitHubWriteForStatus } from './github-process';
-import type { TicketStatus } from '@/types';
+import { gitHubLabelChanges, gitHubWriteForStatus, type GitHubStateName } from './github-process';
 
 const GITHUB_API_URL = 'https://api.github.com';
 const GITHUB_TIMEOUT_MS = 10_000;
@@ -265,7 +264,7 @@ export async function setIssueStatus(
   repo: string,
   number: number,
   token: string,
-  status: TicketStatus
+  status: GitHubStateName
 ): Promise<GitHubIssue> {
   const write = gitHubWriteForStatus(status);
   const labelsPath = `/repos/${repo}/issues/${number}/labels`;

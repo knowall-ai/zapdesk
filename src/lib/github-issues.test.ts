@@ -847,6 +847,130 @@ describe('fetching', () => {
     });
   });
 
+  // An assigned issue is Active only once somebody started it. The open pull
+  // requests come out of the issue listing itself, which GitHub fills with both.
+  describe('whether an assigned issue was started', () => {
+    const sam = { id: 7, login: 'sam' };
+    const assigned = (number: number, overrides: Partial<GitHubIssue> = {}) =>
+      issue({ id: number, number, assignee: sam, ...overrides });
+    const pull = (number: number, body: string, overrides: Partial<GitHubIssue> = {}) =>
+      issue({ id: number, number, body, pull_request: { url: 'x' }, ...overrides });
+    const states = (tickets: Array<{ sourceRef?: string; devOpsState: string }>) =>
+      Object.fromEntries(tickets.map((t) => [t.sourceRef, t.devOpsState]));
+    const read = (projectRepos: Record<string, string[]> = { Internal: ['acme/portal'] }) =>
+      getGitHubTickets([project('Internal')], 'KnowAll', { token: 'secret-token', projectRepos });
+
+    it('is told by the open pull requests in the listing, with no extra request', async () => {
+      gitHub({
+        'acme/portal': {
+          open: [
+            [
+              assigned(1),
+              assigned(2),
+              assigned(3),
+              issue({ id: 4, number: 4 }),
+              pull(20, 'Fixes #2'),
+              Object.assign(pull(21, 'Closes acme/portal#3'), { draft: true }),
+              pull(22, 'Follows on from #1. Fixes #4'),
+            ],
+          ],
+          // Merged, or closed without merging: no longer open either way.
+          closed: [pull(23, 'Fixes #1', { state: 'closed' })],
+        },
+      });
+
+      const { tickets } = await read();
+
+      expect(states(tickets)).toEqual({
+        'acme/portal#1': 'To Do',
+        'acme/portal#2': 'Open',
+        'acme/portal#3': 'Open',
+        'acme/portal#4': 'New',
+      });
+      expect(tickets.find((t) => t.workItemId === 1)?.status).toBe('New');
+      expect(tickets.some((t) => t.startUnknown)).toBe(false);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('counts a pull request in another repository', async () => {
+      gitHub({
+        'acme/portal': { open: [[assigned(1)]] },
+        'acme/api': { open: [[pull(9, 'Fixes Acme/Portal#1')]] },
+      });
+
+      const { tickets } = await read({ Internal: ['acme/portal', 'acme/api'] });
+
+      expect(states(tickets)).toEqual({ 'acme/portal#1': 'Open' });
+    });
+
+    /** A listing past its page cap, and what the search for older pull requests answers. */
+    function capped(search: () => Response) {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      fetchMock.mockImplementation(async (input: string) => {
+        const url = new URL(input);
+        if (url.pathname === '/search/issues') return search();
+        if (url.searchParams.get('state') === 'closed') return Response.json([]);
+        const page = Number(url.searchParams.get('page'));
+        return Response.json(
+          Array.from({ length: 100 }, (_, i) =>
+            assigned(page * 1000 + i, { created_at: `2026-10-0${9 - page}T09:00:00Z` })
+          )
+        );
+      });
+    }
+    const searches = () => calledUrls().filter((u) => u.pathname === '/search/issues');
+
+    it('asks once for the pull requests older than a capped listing', async () => {
+      capped(() =>
+        Response.json({
+          items: [
+            Object.assign(pull(3, 'Fixes #1001'), {
+              repository_url: 'https://api.github.com/repos/acme/portal',
+            }),
+          ],
+        })
+      );
+
+      const { tickets } = await read();
+
+      expect(states(tickets)['acme/portal#1001']).toBe('Open');
+      expect(states(tickets)['acme/portal#1002']).toBe('To Do');
+      expect(searches()).toHaveLength(1);
+      expect(searches()[0].searchParams.get('q')).toBe(
+        'repo:acme/portal is:pr is:open created:<=2026-10-04T09:00:00Z'
+      );
+    });
+
+    it.each([
+      ['fails', () => new Response('nope', { status: 403 })],
+      ['is incomplete', () => Response.json({ items: [], incomplete_results: true })],
+    ])('keeps the issues Open and marks them when that search %s', async (_, search) => {
+      capped(search);
+
+      const { tickets, failedRepos } = await read();
+
+      expect(failedRepos).toEqual([]);
+      expect(tickets).toHaveLength(500);
+      expect(tickets.every((t) => t.devOpsState === 'Open' && t.startUnknown)).toBe(true);
+    });
+
+    it('does not let a wildcard use a pull request of a project the caller cannot see', async () => {
+      const at = (full_name: string) => ({ repository: { full_name } });
+      fetchMock.mockImplementation(async (input: string) =>
+        Response.json(
+          new URL(input).searchParams.get('state') === 'open'
+            ? [assigned(1, at('acme/portal')), pull(2, 'Fixes acme/portal#1', at('acme/secret'))]
+            : []
+        )
+      );
+
+      const { tickets } = await read({ Internal: ['acme/*'], Confidential: ['acme/secret'] });
+
+      expect(states(tickets)).toEqual({ 'acme/portal#1': 'To Do' });
+    });
+  });
+
   describe('getGitHubTickets', () => {
     // Cached issues belong to the credential that read them (#457 review): an
     // answer GitHub gave one installation is never handed to another.

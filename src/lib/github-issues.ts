@@ -10,7 +10,8 @@
  */
 
 import type { DevOpsProject, Organization, Ticket, User } from '@/types';
-import { gitHubStatusFor } from './github-process';
+import { linkedIssueRefs } from './github-linked-issues';
+import { gitHubStartUnknown, gitHubStatusFor, gitHubTicketStatus } from './github-process';
 import { CLOSED_WINDOW_DAYS, type ClosedWindow } from './closed-window';
 
 const GITHUB_API_URL = 'https://api.github.com';
@@ -23,6 +24,8 @@ const MAX_OPEN_PAGES = 5;
  * pages include pull requests, which are dropped afterwards.
  */
 const MAX_ORG_PAGES = 10;
+/** Ceiling on search pages read for the open pull requests past those caps. */
+const MAX_OLDER_PULL_PAGES = 3;
 /**
  * How far back closed issues are read for the "recently" views and the boards'
  * Closed column.
@@ -135,6 +138,8 @@ export interface GitHubIssue {
   id: number;
   number: number;
   title: string;
+  /** Markdown. Read for a pull request's closing references only. */
+  body?: string | null;
   state: string;
   /** `completed` or `not_planned` on a closed issue; null on an open one. */
   state_reason?: string | null;
@@ -489,7 +494,9 @@ export function gitHubIssueToTicket(
   repo: string,
   project: string,
   organization?: Organization,
-  people?: GitHubPeople
+  people?: GitHubPeople,
+  /** Whether an open pull request closes it; undefined when not known. */
+  hasOpenPullRequest?: boolean
 ): Ticket {
   const assignee = issue.assignee ?? issue.assignees?.[0] ?? undefined;
   const author = issue.user ? gitHubUserToPerson(issue.user, people) : null;
@@ -499,12 +506,14 @@ export function gitHubIssueToTicket(
 
   // The GitHub process template, rather than open -> Open and closed ->
   // Closed: an issue can be In Progress or Pending like anything else (#567).
-  const state = gitHubStatusFor({
+  const facts = {
     state: issue.state,
     stateReason: issue.state_reason,
     labels,
     hasAssignee: Boolean(assignee),
-  });
+    hasOpenPullRequest,
+  };
+  const state = gitHubStatusFor(facts);
 
   return {
     // GitHub's own id, negated: unique across repositories, and it can never
@@ -518,8 +527,9 @@ export function gitHubIssueToTicket(
     // The body is Markdown and the ticket views render HTML. The row links to
     // GitHub for the detail, so it is not carried over.
     description: '',
-    status: state,
+    status: gitHubTicketStatus(state),
     devOpsState: state,
+    ...(gitHubStartUnknown(facts) ? { startUnknown: true } : {}),
     workItemType: 'Issue',
     requester: {
       id: author?.id ?? 'github:unknown',
@@ -558,16 +568,99 @@ function closedLabelClause(closedLabel?: string): string {
   return closedLabel ? `&labels=${encodeURIComponent(closedLabel)}` : '';
 }
 
+/** An open pull request, reduced to the issues it says it closes. */
+interface OpenPullLinks {
+  /** `owner/repo` the pull request is in. */
+  repo: string;
+  /** `owner/repo#123`, lower-cased. */
+  issues: string[];
+}
+
+/** What an open listing says about pull requests. */
+interface OpenPulls {
+  openPulls: OpenPullLinks[];
+  /** False when some open pull requests may be missing from `openPulls`. */
+  pullsComplete: boolean;
+}
+
+/** The headers of every GitHub read here. */
+const readHeaders = (token: string) => ({
+  Authorization: `Bearer ${token}`,
+  Accept: 'application/vnd.github+json',
+  'X-GitHub-Api-Version': '2022-11-28',
+});
+
+/** The issues each open pull request in a listing closes; those that close none are left out. */
+function pullLinks(items: GitHubIssue[], repoOf: (item: GitHubIssue) => string | null | undefined) {
+  const links: OpenPullLinks[] = [];
+  for (const item of items) {
+    const repo = item.pull_request ? repoOf(item) : null;
+    if (!repo) continue;
+    const issues = linkedIssueRefs(item, repo);
+    if (issues.length > 0) links.push({ repo, issues });
+  }
+  return links;
+}
+
+/**
+ * The open pull requests an issue listing holds, and the older ones it missed.
+ *
+ * GitHub's issues endpoint returns pull requests too, with their description,
+ * so knowing which issues have one costs no request of its own. Only when the
+ * listing hit its page cap are the rest asked for, and since it is newest
+ * first, the rest is what was created up to the last item read: normally one
+ * search. A search that fails leaves the answer unknown rather than "none",
+ * and never fails the issues themselves.
+ */
+async function openPullsOf(
+  scope: string,
+  token: string,
+  open: GitHubIssue[],
+  capped: boolean
+): Promise<OpenPulls> {
+  const wholeOrg = isOrgWildcard(scope);
+  const openPulls = pullLinks(open, (item) => (wholeOrg ? item.repository?.full_name : scope));
+  if (!capped) return { openPulls, pullsComplete: true };
+
+  const qualifier = wholeOrg ? `org:${scope.slice(0, -2)}` : `repo:${scope}`;
+  const query = encodeURIComponent(
+    `${qualifier} is:pr is:open created:<=${open[open.length - 1].created_at}`
+  );
+  try {
+    for (let page = 1; page <= MAX_OLDER_PULL_PAGES; page++) {
+      const response = await fetch(
+        `${GITHUB_API_URL}/search/issues?q=${query}&sort=created&order=desc&per_page=${PAGE_SIZE}&page=${page}`,
+        { headers: readHeaders(token), signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS) }
+      );
+      if (!response.ok)
+        throw new GitHubApiError(response.status, `GitHub returned ${response.status}`);
+      const data = (await response.json()) as {
+        items?: Array<GitHubIssue & { repository_url?: string }>;
+        incomplete_results?: boolean;
+      };
+      if (!Array.isArray(data.items) || data.incomplete_results) break;
+      openPulls.push(
+        ...pullLinks(
+          data.items,
+          (item: GitHubIssue & { repository_url?: string }) =>
+            item.repository_url?.split('/repos/')[1]
+        )
+      );
+      if (data.items.length < PAGE_SIZE) return { openPulls, pullsComplete: true };
+    }
+    console.warn(`[GitHub] Not every open pull request in ${scope} could be read.`);
+  } catch (error) {
+    console.error(`[GitHub] Failed to read the older open pull requests in ${scope}:`, error);
+  }
+  return { openPulls, pullsComplete: false };
+}
+
 async function fetchIssuePage(scope: string, token: string, query: string): Promise<GitHubIssue[]> {
   const url = isOrgWildcard(scope)
     ? `${GITHUB_API_URL}/orgs/${scope.slice(0, -2)}/issues?filter=all&${query}`
     : `${GITHUB_API_URL}/repos/${scope}/issues?${query}`;
   const response = await fetch(url, {
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: 'application/vnd.github+json',
-      'X-GitHub-Api-Version': '2022-11-28',
-    },
+    headers: readHeaders(token),
     signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
   });
 
@@ -614,7 +707,7 @@ export async function readRepoIssues(
   token: string,
   closedSince: string | null = closedIssuesSince(),
   closedLabel?: string
-): Promise<{ issues: GitHubIssue[]; truncated: boolean }> {
+): Promise<CachedIssues> {
   const issues: GitHubIssue[] = [];
   let truncated = false;
 
@@ -633,6 +726,7 @@ export async function readRepoIssues(
       );
     }
   }
+  const pulls = await openPullsOf(repo, token, issues, truncated);
 
   const sinceClause = closedSince ? `&since=${encodeURIComponent(closedSince)}` : '';
   for (let page = 1; page <= MAX_OPEN_PAGES; page++) {
@@ -651,7 +745,7 @@ export async function readRepoIssues(
     }
   }
 
-  return { issues: issues.filter((issue) => !issue.pull_request), truncated };
+  return { issues: issues.filter((issue) => !issue.pull_request), truncated, ...pulls };
 }
 
 /**
@@ -673,8 +767,9 @@ export async function fetchOrgIssues(
   token: string,
   closedSince: string | null = closedIssuesSince(),
   closedLabel?: string
-): Promise<{ issues: GitHubIssue[]; truncated: boolean }> {
+): Promise<CachedIssues> {
   const issues: GitHubIssue[] = [];
+  let pulls: OpenPulls | undefined;
   const sinceClause = closedSince ? `&since=${encodeURIComponent(closedSince)}` : '';
   let truncated = false;
 
@@ -697,11 +792,15 @@ export async function fetchOrgIssues(
         );
       }
     }
+    // After the first pass `issues` holds the open listing alone.
+    pulls ??= await openPullsOf(wildcard, token, issues, truncated);
   }
 
   return {
     issues: issues.filter((issue) => !issue.pull_request && issue.repository?.full_name),
     truncated,
+    openPulls: pulls?.openPulls ?? [],
+    pullsComplete: pulls?.pullsComplete ?? false,
   };
 }
 
@@ -720,7 +819,7 @@ export async function fetchOrgIssues(
 const issuesCache = new Map<string, CachedIssues & { timestamp: number }>();
 
 /** One repository's (or organization's) issues, and whether a page cap cut them short. */
-interface CachedIssues {
+interface CachedIssues extends OpenPulls {
   issues: GitHubIssue[];
   truncated: boolean;
 }
@@ -789,7 +888,7 @@ async function cachedRepoIssues(
   const key = `${credential}|${repo.toLowerCase()}|${closedWindow}|${dayKey}|${encodeURIComponent(closedLabel ?? '')}`;
   const cached = issuesCache.get(key);
   if (cached && Date.now() - cached.timestamp < ISSUES_CACHE_TTL_MS) {
-    return { issues: cached.issues, truncated: cached.truncated };
+    return cached;
   }
   const closedSince = closedIssuesSince(closedWindow, boardDate);
   const read: CachedIssues = isOrgWildcard(repo)
@@ -931,6 +1030,22 @@ export async function getGitHubTickets(
     })
   );
 
+  /** A wildcard leaves a repository the mapping names to that project. */
+  const namedElsewhere = (repo: string) =>
+    namedRepos.has(repo.toLowerCase()) || seen.has(repo.toLowerCase());
+
+  // Every issue an open pull request closes, across all the repositories read,
+  // since a pull request can close an issue in another one.
+  const withOpenPull = new Set<string>();
+  settled.forEach((result, index) => {
+    if (result.status === 'rejected') return;
+    const wholeOrg = isOrgWildcard(targets[index].repo);
+    for (const pull of result.value.openPulls) {
+      if (wholeOrg && namedElsewhere(pull.repo)) continue;
+      for (const ref of pull.issues) withOpenPull.add(ref);
+    }
+  });
+
   const tickets: Ticket[] = [];
   const failedRepos: string[] = [];
   const truncatedRepos: string[] = [];
@@ -955,9 +1070,19 @@ export async function getGitHubTickets(
     for (const issue of result.value.issues) {
       const issueRepo = wholeOrg ? issue.repository?.full_name : repo;
       if (!issueRepo) continue;
-      const key = issueRepo.toLowerCase();
-      if (wholeOrg && (namedRepos.has(key) || seen.has(key))) continue;
-      tickets.push(gitHubIssueToTicket(issue, issueRepo, project.name, organization, people));
+      if (wholeOrg && namedElsewhere(issueRepo)) continue;
+      const linked = withOpenPull.has(`${issueRepo.toLowerCase()}#${issue.number}`);
+      tickets.push(
+        gitHubIssueToTicket(
+          issue,
+          issueRepo,
+          project.name,
+          organization,
+          people,
+          // Not found in a partial read is unknown, not "none".
+          linked || (result.value.pullsComplete ? false : undefined)
+        )
+      );
     }
   });
 

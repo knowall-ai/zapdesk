@@ -15,6 +15,7 @@ import {
 } from 'react';
 import { toast } from 'sonner';
 import { isGitHubItem } from '@/lib/github-kanban';
+import { gitHubTicketStatus, type GitHubStateName } from '@/lib/github-process';
 import { gitHubTruncationMessage } from '@/lib/github-truncation';
 import Link from 'next/link';
 import { RefreshCw, FolderOpen, User, Radio } from 'lucide-react';
@@ -790,7 +791,14 @@ function StandupPageContent() {
           throw new Error(problem.error || 'Failed to update the GitHub issue');
         }
         setSelectedTicket((prev) =>
-          prev ? { ...prev, devOpsState: state, status: state as Ticket['status'] } : null
+          prev
+            ? {
+                ...prev,
+                devOpsState: state,
+                status: gitHubTicketStatus(state as GitHubStateName),
+                startUnknown: undefined,
+              }
+            : null
         );
         refreshBoardAfterChange(selectedOrganization?.accountName);
         return;

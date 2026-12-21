@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { Github, Zap } from 'lucide-react';
 import Avatar from '@/components/common/Avatar';
 import PriorityIndicator from '@/components/common/PriorityIndicator';
+import StartUnknownBadge from '@/components/common/StartUnknownBadge';
 import { isGitHubItem } from '@/lib/github-kanban';
 import { sourceAccentStyle } from '@/lib/source-colors';
 import type { Ticket, WorkItem, WorkItemType } from '@/types';
@@ -67,6 +68,8 @@ function CardContent({
         )}
         <PriorityIndicator priority={item.priority} />
       </div>
+
+      {item.startUnknown && <StartUnknownBadge />}
 
       <h4 className="mb-3 line-clamp-2 text-sm font-medium text-[var(--text-primary)]">
         {item.title}

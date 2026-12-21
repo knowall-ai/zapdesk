@@ -241,7 +241,7 @@ describe('setIssueStatus', () => {
     });
 
     await expect(setIssueStatus('acme/portal', 12, 'token', 'New')).resolves.toBeTruthy();
-    expect(writes().map((call) => call.init.method)).toEqual(['DELETE', 'PATCH']);
+    expect(writes().map((call) => call.init.method)).toEqual(['DELETE', 'POST', 'PATCH']);
   });
 
   it('does not write the state when a label change was refused', async () => {
