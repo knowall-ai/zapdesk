@@ -32,6 +32,7 @@ import {
   type AllowedStates,
 } from '@/lib/kanban-columns';
 import { formatLastUpdated, summarizeGroup } from '@/lib/kanban-summary';
+import type { ActivityScope } from '@/lib/pull-request-filters';
 import type { GroupActivitySummary, HighlightReason } from '@/lib/activity-summary';
 import type { PullRequestActivity, StandupColumn, StandupWorkItem } from '@/types';
 import { debugLog, debugWarn } from '@/lib/debug';
@@ -239,6 +240,7 @@ function DroppableColumn({
 
 /** The group's last-24-hours activity, shown in its header. */
 export interface GroupActivity {
+  scope: ActivityScope;
   summary: GroupActivitySummary;
   /** Start of the window, epoch ms. */
   since: number;
@@ -552,6 +554,9 @@ export default function KanbanGroupSection({
           targetColumn: targetCol,
         });
         toast.error(`${dragged.workItemType} work items have no "${targetCol}" state`);
+        // Open the item, so the user can deal with what stopped the move
+        // without leaving the board (#780).
+        onItemClick?.(dragged);
         return;
       }
 
@@ -621,6 +626,10 @@ export default function KanbanGroupSection({
           error,
         });
         toast.error(message);
+        // Open the item's edit form, so the user can deal with what stopped
+        // the move without leaving the board (#780). Not on a cancelled move:
+        // closing the required-fields dialog was the user's own choice.
+        if (dragged) onItemClick?.(dragged);
       } finally {
         setPendingMoves((count) => Math.max(0, count - 1));
       }
@@ -628,6 +637,7 @@ export default function KanbanGroupSection({
     [
       onStateChange,
       onStateChangeAbandoned,
+      onItemClick,
       findColumn,
       columnNames,
       columns,
@@ -691,6 +701,7 @@ export default function KanbanGroupSection({
         {activity && (
           <div className="pb-3 pl-4 md:pb-0 md:pl-0">
             <ActivitySummaryBar
+              scope={activity.scope}
               summary={activity.summary}
               since={activity.since}
               pullRequests={activity.pullRequests}

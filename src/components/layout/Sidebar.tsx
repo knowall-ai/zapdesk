@@ -24,6 +24,8 @@ import {
   ChevronsLeft,
   ChevronsRight,
   Star,
+  Github,
+  GitPullRequest,
 } from 'lucide-react';
 import ZapDeskIcon from '@/components/common/ZapDeskIcon';
 import {
@@ -51,6 +53,12 @@ const mainNavItems = [
     icon: <Building2 size={20} />,
     href: '/projects',
   },
+  {
+    id: 'pull-requests',
+    name: 'Pull requests',
+    icon: <GitPullRequest size={20} />,
+    href: '/pull-requests',
+  },
   { id: 'team', name: 'Team', icon: <Users2 size={20} />, href: '/team' },
   {
     id: 'live-dashboard',
@@ -70,6 +78,7 @@ const mainNavItems = [
     icon: <CalendarCheck size={20} />,
     href: '/monthly-checkpoint',
   },
+  { id: 'github', name: 'GitHub', icon: <Github size={20} />, href: '/setting' },
   { id: 'admin', name: 'Admin', icon: <Settings size={20} />, href: '/admin' },
 ];
 

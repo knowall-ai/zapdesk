@@ -1,5 +1,7 @@
 'use client';
 
+import Link from 'next/link';
+import { activityHref, type ActivityScope } from '@/lib/pull-request-filters';
 import { Clock, GitPullRequest, Highlighter, ListChecks } from 'lucide-react';
 import {
   ACTIVITY_WINDOW_MS,
@@ -12,6 +14,7 @@ import type { PullRequestActivity } from '@/types';
 export type PullRequestLoadState = 'loading' | 'ready' | 'error';
 
 interface ActivitySummaryBarProps {
+  scope: ActivityScope;
   summary: GroupActivitySummary;
   /** Start of the window, epoch ms. */
   since: number;
@@ -74,6 +77,7 @@ function pullRequestTooltip(pullRequests: PullRequestActivity[]): string {
  * toggle that highlights the cards behind the numbers.
  */
 export default function ActivitySummaryBar({
+  scope,
   summary,
   since,
   pullRequests,
@@ -110,11 +114,19 @@ export default function ActivitySummaryBar({
         <span style={{ color: 'var(--text-muted)' }}>PRs:</span>
         {pullRequestState === 'ready' ? (
           <>
-            <Count value={prs.created} label="created" color={PR_ACTIVITY_COLORS.created} />
-            <Separator />
-            <Count value={prs.updated} label="updated" color={PR_ACTIVITY_COLORS.updated} />
-            <Separator />
-            <Count value={prs.merged} label="merged" color={PR_ACTIVITY_COLORS.merged} />
+            {(['created', 'updated', 'merged'] as const).map((kind, index) => (
+              <span key={kind} className="inline-flex items-center gap-1.5">
+                {index > 0 && <Separator />}
+                <Link
+                  href={activityHref(scope, pullRequests, kind)}
+                  prefetch={false}
+                  className="hover:underline focus-visible:underline"
+                  aria-label={`${prs[kind]} ${kind} pull requests for ${scope.person ?? scope.project}`}
+                >
+                  <Count value={prs[kind]} label={kind} color={PR_ACTIVITY_COLORS[kind]} />
+                </Link>
+              </span>
+            ))}
           </>
         ) : (
           <span style={{ color: 'var(--text-muted)' }}>

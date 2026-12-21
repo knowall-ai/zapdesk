@@ -5,6 +5,8 @@ interface FailedProjectsNoticeProps {
   projects?: string[];
   /** What the missing projects make incomplete, e.g. "These figures". */
   subject?: string;
+  /** What could not be loaded from them. */
+  what?: string;
   className?: string;
 }
 
@@ -15,6 +17,7 @@ interface FailedProjectsNoticeProps {
 export default function FailedProjectsNotice({
   projects,
   subject = 'These figures',
+  what = 'tickets',
   className = '',
 }: FailedProjectsNoticeProps) {
   if (!projects || projects.length === 0) return null;
@@ -26,7 +29,7 @@ export default function FailedProjectsNotice({
     >
       <AlertCircle size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
       <span>
-        {subject} are incomplete: could not load tickets from {projects.join(', ')}.
+        {subject} are incomplete: could not load {what} from {projects.join(', ')}.
       </span>
     </p>
   );

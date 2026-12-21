@@ -16,6 +16,9 @@ import { responseErrorMessage } from '@/lib/response-error';
 import type { Ticket, TicketComment, Attachment, WorkItemUpdate, EffortHoursUpdate } from '@/types';
 
 /** Full view of one ticket or work item. */
+/** How long saving the required fields may take before the form reports it (#781). */
+const REQUIRED_FIELDS_SAVE_TIMEOUT_MS = 20_000;
+
 export default function TicketDetailPage() {
   const { data: session, status } = useSession();
   const router = useRouter();
@@ -427,6 +430,31 @@ export default function TicketDetailPage() {
     }
   };
 
+  // Required fields the item is missing, without which DevOps refuses every
+  // other save to it (#781). The form shows why a refusal happened itself, so
+  // there is no toast for one.
+  const handleRequiredFieldsSave = async (additionalFields: Record<string, string>) => {
+    if (!ticket) return;
+    // Bounded, so a request that never answers ends in the form's error
+    // rather than a form that cannot be closed (#782 review).
+    const response = await fetch(`/api/devops/tickets/${ticketId}`, {
+      method: 'PATCH',
+      headers: orgHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        additionalFields,
+        project: ticket.project,
+        workItemType: ticket.workItemType,
+      }),
+      signal: AbortSignal.timeout(REQUIRED_FIELDS_SAVE_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      throw new Error(await responseErrorMessage(response, 'the required fields', 'update'));
+    }
+    toast.success('Required fields saved');
+    // The save is done; the refresh only shows it, and is not waited for.
+    void fetchTicket();
+  };
+
   const handleApprovalChange = async (update: ApprovalUpdate) => {
     if (!ticket) return;
     try {
@@ -542,6 +570,7 @@ export default function TicketDetailPage() {
         onTitleChange={handleTitleChange}
         onResolutionChange={handleResolutionChange}
         onMitigationChange={handleMitigationChange}
+        onRequiredFieldsSave={ticket.source === 'github' ? undefined : handleRequiredFieldsSave}
         onEffortChange={handleEffortChange}
         onApprovalChange={handleApprovalChange}
         onUploadAttachment={handleUploadAttachment}

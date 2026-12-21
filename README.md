@@ -38,6 +38,7 @@
 - **Email-to-Ticket** - Send emails to a configured mailbox to create tickets automatically
 - **Email Responses** - Replies to tickets email the requester via Exchange Online
 - **Zendesk-like UI** - Familiar interface with views, filters, and ticket management
+- **Pull requests** - Filter Azure DevOps and GitHub pull requests by author and project. Open a Created, Updated or Merged count on Kanban to see activity since the start of the last 24 working hours. Select Open to return to the review tabs. The Projects list shows each project’s GitHub repositories.
 
 ## Quick Start
 

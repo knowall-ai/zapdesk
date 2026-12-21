@@ -76,6 +76,33 @@ describe('PATCH /api/devops/tickets/[id] -- pasted images', { timeout: 20_000 },
     ]);
   });
 
+  // #789: the resolution takes a pasted screenshot the same way.
+  it('stores an image pasted into the resolution as an attachment', async () => {
+    const { status } = await patch({ project: 'Contoso', resolution: `<p>Fixed</p>${IMAGE}` });
+
+    expect(status).toBe(200);
+    expect(uploads()).toHaveLength(1);
+    const ops = patchesSent()[0] as { path: string; value: unknown }[];
+    expect(ops).toHaveLength(1);
+    expect(ops[0].path).toMatch(/Resolution$/);
+    expect(ops[0].value).toBe(`<p>Fixed</p><img alt="before > after" src="${ATTACHMENT}">`);
+  });
+
+  // #789 review: a refused resolution must not leave the description's
+  // picture behind as an orphan attachment.
+  it('uploads neither field when the resolution is refused', async () => {
+    const tooMany = IMAGE.repeat(21);
+    const { status } = await patch({
+      project: 'Contoso',
+      description: `<p>See</p>${IMAGE}`,
+      resolution: tooMany,
+    });
+
+    expect(status).toBe(400);
+    expect(uploads()).toHaveLength(0);
+    expect(patchesSent()).toEqual([]);
+  });
+
   // #697 review: a request refused for its tags must not have uploaded anything.
   it('uploads nothing when the request is refused', async () => {
     const { status } = await patch({ project: 'Contoso', description: IMAGE, tags: ['bad;tag'] });

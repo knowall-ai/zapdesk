@@ -305,14 +305,26 @@ Create an app password in Microsoft 365 admin for the SMTP_PASSWORD.
 
 Optional. ZapDesk can show GitHub issues beside Azure DevOps work items in the
 tickets list and on the Kanban boards, for projects that track work in GitHub
-as well as, or instead of, DevOps. The issues are read-only in ZapDesk: each
-row or card links to the issue on GitHub.
+as well as, or instead of, DevOps. Each row or card links to the issue on
+GitHub, and the ticket pop-up can comment on it, edit it and change its status.
+The pop-up opens only issues ZapDesk read recently: a closed issue last updated
+more than 14 days ago can be listed under closed tickets, but opening it says
+"That issue is not one ZapDesk can show you".
+Those changes need *Issues: Read and write*. With *Issues: Read-only*, issues
+still show, but every change fails with "ZapDesk cannot write to this
+repository". Choose read-only to only show issues. Give write access only when
+people who can see a mapped project should change its GitHub issues from
+ZapDesk: ZapDesk makes the change with the token or App, so it does not check
+each person's own GitHub access. A comment posted from ZapDesk appears on
+GitHub as written by the token's account or the App, and ends with the ZapDesk
+user's name (or their email address, when their sign-in has no name). Everyone
+who can read the repository sees it, which on a public repository is anyone.
 
 There are two ways to set this up; both can be used together.
 
-* *The ZapDesk GitHub App* (below): each DevOps project admin connects their
-  own GitHub organisation from the project page. Use this when ZapDesk serves
-  more than one organisation.
+* *The ZapDesk GitHub App* (below): an admin connects a GitHub organisation on
+  the *GitHub* page (`/setting`) and chooses which repositories show, under
+  which project. Use this when ZapDesk serves more than one organisation.
 * *A server token and mapping* (`GITHUB_TOKEN`, `GITHUB_PROJECT_REPOS`): an
   admin of the server lists the repositories. Simplest for one organisation.
 
@@ -328,11 +340,18 @@ connects to it.
 . *Callback URL*: `https://zapdesk.yourdomain.com/api/github/setup`. Tick
   *Request user authorization (OAuth) during installation*. ZapDesk needs the
   code this adds to check that the person connecting can see the installation.
+  The same URL receives *Connect GitHub account* on the *GitHub* page.
 . *Webhook*: active, URL `https://zapdesk.yourdomain.com/api/github/webhook`,
   with a random secret (`GITHUB_APP_WEBHOOK_SECRET`). Optional: without it,
   changes show once the one-minute cache expires.
-. *Permissions*: Repository > *Issues*: read-only, *Pull requests*: read-only
-  (for the Kanban board's pull request counts), *Metadata*: read-only.
+. *Permissions*: Repository > *Issues*: read-only to only show issues, or
+  read and write to also add comments and change titles and status from
+  ZapDesk (see above for who can then do so). Changing the status adds or
+  removes the status labels ZapDesk manages: `status: open`, `status: in
+  progress`, `status: in-progress`, `status: pending`, `blocked` and
+  `status: resolved`. Other labels are left as they are on GitHub. *Pull requests*:
+  read-only (for the Kanban board's pull request counts). *Metadata*:
+  read-only.
   *Subscribe to events*: *Issues*.
 . *Where can this GitHub App be installed?*: *Any account*.
 . After creating it, note the *App ID* (`GITHUB_APP_ID`) and *Client ID*
@@ -340,28 +359,118 @@ connects to it.
   (`GITHUB_APP_CLIENT_SECRET`) and a private key (`GITHUB_APP_PRIVATE_KEY`,
   the whole PEM file; App Service settings may write its line breaks as `\n`).
 
-Set those values in the App Service configuration and restart. A *GitHub*
-card then appears on each project page:
+Set those values in the App Service configuration and restart. *GitHub* then
+appears in the sidebar. It opens the GitHub page (`/setting`), in three steps:
 
-* Someone who can edit the project in Azure DevOps clicks *Connect GitHub*,
-  installs the App on their GitHub organisation and picks repositories.
-* The link is kept on the DevOps project, as the project property
+. *Connect your GitHub account*: GitHub asks you to authorise the App.
+  ZapDesk uses that sign-in to list the GitHub organisations that have the
+  App, where you are an admin of every repository it can read. It does not
+  keep your GitHub token. *Disconnect* forgets the sign-in in this browser.
+  The sign-in lasts an hour, and ends early if the App's repositories change.
+. *Choose a GitHub organisation*: *Choose repositories* for one that has the
+  App. *Connect a new organisation* opens GitHub to install it on another one
+  and choose the repositories it may read. GitHub only shows the App the
+  organisations that already have it, so a new one is chosen on GitHub's page.
+  *Disconnect* stops an organisation's issues showing. *Manage on GitHub*
+  changes its repositories, or uninstalls the App.
+. *Choose repositories to show in ZapDesk*: tick a repository and choose the
+  Azure DevOps project it shows under, then *Save*. Unticked repositories do
+  not show. When the server token mapping (`GITHUB_PROJECT_REPOS`) is also
+  set up, a repository it names (`owner/repo`) wins: it still shows, under
+  the project the mapping names, whatever is ticked here. Remove it from the
+  mapping to choose it here. A whole-organisation entry (`owner/*`) does not
+  win: a repository ticked here shows under the project chosen here.
+
+Organisation owners can install the App on any of its repositories. A
+repository admin can install it on their own repositories. Other members can
+only ask an owner to approve.
+
+If a save or disconnect gets no answer within 90 seconds, the page stops all
+changes and asks you to reload, so you see what was really saved before
+changing anything else.
+
+* The choice is kept on each DevOps project, as the project property
   `ZapDesk.GitHubInstallation`. ZapDesk has no database, and only people who
-  can edit the project can change it.
+  can edit a project can change it. A project connected before this choice
+  existed shows every repository its installation can read until it is saved.
+* A project page's *GitHub* card can also connect that one project to an
+  installation, showing every repository the installation can read.
 * Everyone who can see the project sees its issues. Each installation has its
   own GitHub rate limit.
 * *Disconnect* removes the link. Uninstalling the App on GitHub stops it
   working too.
 
+An App registered with *Issues*: read-only can be raised to read and write
+without reinstalling it:
+
+. In the App's settings on GitHub, *Permissions & events*, set Repository >
+  *Issues* to *Read and write* and save.
+. GitHub asks every installation to accept the new permission. An owner of
+  each organisation that installed the App opens *Settings > GitHub Apps*,
+  then the App, and accepts the request. Until then, that organisation's
+  installation keeps the old permission.
+
+ZapDesk keeps each installation's token for up to an hour, in each running copy
+of ZapDesk. With the webhook set up, accepting the request usually clears the
+token in the copy that receives the webhook, so the new permission often
+applies at once. To be sure it applies:
+
+. Check that an owner of each organisation accepted the request on GitHub.
+  Until then GitHub keeps issuing tokens with the old permission, whatever
+  ZapDesk does.
+. Wait an hour for the old tokens to expire, or restart every running copy
+  of ZapDesk.
+. Test a change from the ticket pop-up, such as a comment on a GitHub issue.
+
+==== One App per organisation
+
+A *private* GitHub App (*Only on this account*) can only be installed on the
+account that owns it. Its *Connect a new organisation* then goes straight to
+that one organisation. To let another organisation connect, either make the
+App public (*Advanced > Make public* in the App's settings), or let that
+organisation register its own private App and add it to ZapDesk:
+
+. The other organisation registers an App as above, under its own account,
+  with the same callback and webhook URLs and permissions, but with *Where
+  can this GitHub App be installed?* set to *Only on this account*. A *Callback URL*
+  takes effect only for the ZapDesk it points to, so each ZapDesk needs its
+  own App or the App's first callback URL set to it.
+. Add the App to `GITHUB_APPS`, a JSON array, in the App Service
+  configuration, and restart:
++
+[source,json]
+----
+[{"appId": "123456", "slug": "zapdesk-contoso", "clientId": "Iv1.example",
+  "clientSecret": "...", "privateKey": "-----BEGIN RSA PRIVATE KEY-----\n...",
+  "webhookSecret": "..."}]
+----
++
+`webhookSecret` is optional. The `GITHUB_APP_*` App stays the default.
+
+With more than one App, the *GitHub* page's *Connect GitHub account* and
+*Connect a new organisation* show one button per App, named with the
+organisation that owns it. ZapDesk works out which App each connected
+organisation belongs to by asking GitHub, so nothing more is stored on the
+projects. Removing an App from `GITHUB_APPS` stops its organisations' issues
+showing; the *GitHub* page then says they were removed.
+
 === Token
 
-Create a GitHub token the server uses to read issues, and set it as
+Create a GitHub token the server uses for issues, and set it as
 `GITHUB_TOKEN` in the App Service configuration.
 
 * A fine-grained personal access token is enough.
 * Repository access: only the repositories you will map.
-* Permissions: *Issues* and *Pull requests*, read-only. Pull requests feed the
-  Kanban board's 24h summary.
+* Permissions: *Issues*: read-only to only show issues, or read and write to
+  also comment on, edit and change the status of them from ZapDesk (see
+  above: anyone who can see a mapped project can then do so). *Pull
+  requests*: read-only; they feed the Kanban board's 24h summary.
+* The token suits a ZapDesk that serves one Azure DevOps organisation. The
+  mapping below applies a plain project name only to the default organisation
+  (`AZURE_DEVOPS_ORG`), and an `organisation/Project` name only to that
+  organisation, so a project of the same name elsewhere never gets the
+  repositories. With several organisations the GitHub App is still simpler:
+  it is connected per project.
 
 The token stays on the server. It is shared by every ZapDesk user, so it has
 one rate limit (5,000 requests an hour); ZapDesk reuses each repository's
@@ -381,6 +490,10 @@ the GitHub repositories that belong to it:
 ----
 
 * Project names match without regard to case.
+* A plain project name applies only to the default organisation,
+  `AZURE_DEVOPS_ORG`. For a project in another organisation, write it as
+  `organisation/Project`, for example `"contoso/Project Three"`. A project of
+  the same name in any other organisation gets nothing from the mapping.
 * A repository is written as `owner/repo`. Anything else is ignored, with a
   warning in the server log.
 * `owner/*` stands for every repository of that GitHub organization that the
@@ -533,6 +646,33 @@ not listed as tickets, but the Kanban board's 24h summary counts those opened,
 updated or merged in its window, under the person (mapped like issue authors)
 and the project of the repository. A GitHub pull request lights up the work
 items it names as `AB#123` in its title or description.
+
+The *Pull requests* page (`/pull-requests`) lists every open pull request in
+Azure DevOps and in the mapped GitHub repositories, following the header
+toggle. *Needs my attention* shows those you were asked to review and have not
+answered, then your own with changes asked for, then your own that are
+approved with no required reviewer outstanding (ZapDesk does not read branch
+rules or policies, so GitHub or Azure DevOps may still block the merge). *Mine* and *All open* list the rest; each can be
+narrowed by project, text or `#number`, and each pull request opens in GitHub
+or Azure DevOps. A GitHub reviewer or author counts as you when their account
+is linked to you, as for issues. The *Projects* page counts each project's
+open pull requests and links to them here; the count reads only the lists, not
+reviews. For more than 100 open GitHub pull requests, ZapDesk reads reviews
+and pending requests in GraphQL batches per credential. It retries up to 100
+incomplete results individually through REST, newest first. If reviewer
+details remain incomplete, reviewers can show as *Unknown* and
+the page says *Needs my attention* may be missing some. A GitHub account that
+is not linked never counts as you, even with your name. A project with more open than one read returns
+(500 in Azure DevOps, 300 per GitHub repository) is counted as `N+`.
+
+The *Projects* page marks each Azure DevOps project with the Azure DevOps logo
+and lists the GitHub repositories mapped to it underneath, each with the GitHub
+logo, its own count of open pull requests and a link to it on GitHub. An
+`owner/*` mapping shows as one *All owner repositories* row, counting the
+pull requests in that organisation's repositories that have no row of their
+own. A repository mapped to more than one project shows under the first, as
+its pull requests do. With the header toggle on Azure DevOps only, the
+GitHub rows are hidden.
 
 Not covered yet: the project page and the sidebar counts. The *Your active
 tickets* view matches on email address, which GitHub does not expose, so it

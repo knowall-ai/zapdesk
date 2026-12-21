@@ -439,7 +439,9 @@ export function useWorkItemActions({
     async (state: string) => {
       if (!onStateChange) return;
 
-      if (workItemId && project) {
+      // `states` given means the item is not a DevOps work item (a GitHub
+      // issue): DevOps has no rules for it, and asking only earns a 400.
+      if (workItemId && project && !states) {
         // Only the newest selection may act. The options stay clickable while
         // this runs, and two lookups can finish in either order -- an older
         // one could otherwise replace the newer one's prompt, or move the
@@ -472,7 +474,7 @@ export function useWorkItemActions({
         setIsUpdatingState(false);
       }
     },
-    [onStateChange, workItemId, project, devOpsGet, loadRequiredFieldMembers]
+    [onStateChange, workItemId, project, states, devOpsGet, loadRequiredFieldMembers]
   );
 
   const setPendingStateFieldValue = useCallback((fieldRef: string, value: string) => {

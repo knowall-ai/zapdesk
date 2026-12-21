@@ -4,7 +4,13 @@ import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { ExternalLink, ChevronDown, Loader2, Maximize2, Trash2 } from 'lucide-react';
-import type { WorkItem, TicketComment, Attachment, EffortHoursUpdate } from '@/types';
+import type {
+  WorkItem,
+  TicketComment,
+  Attachment,
+  EffortHoursUpdate,
+  WorkItemEdits,
+} from '@/types';
 import StatusBadge from '../common/StatusBadge';
 import TicketDialogShell from './TicketDialogShell';
 import { useWorkItemActions } from '@/hooks/useWorkItemActions';
@@ -50,10 +56,7 @@ interface WorkItemDetailDialogProps {
   onEffortChange?: (workItemId: number, hours: EffortHoursUpdate) => Promise<void>;
   /** Save Approved By / Approved Date. Without it they are read-only. */
   onApprovalChange?: (workItemId: number, update: ApprovalUpdate) => Promise<void>;
-  onUpdate?: (
-    workItemId: number,
-    updates: { title?: string; description?: string; resolution?: string; mitigation?: string }
-  ) => Promise<void>;
+  onUpdate?: (workItemId: number, updates: WorkItemEdits) => Promise<void>;
 }
 
 /** Stable reference, so deriving an empty list does not re-render on every pass. */
@@ -350,12 +353,7 @@ export default function WorkItemDetailDialog({
   );
 
   const handleUpdate = useCallback(
-    async (updates: {
-      title?: string;
-      description?: string;
-      resolution?: string;
-      mitigation?: string;
-    }) => {
+    async (updates: WorkItemEdits) => {
       if (!workItem || !onUpdate) return;
       await onUpdate(workItem.id, updates);
     },
@@ -394,7 +392,8 @@ export default function WorkItemDetailDialog({
 
   // Re-verify ticket exists when user tabs back (e.g., after deleting in DevOps)
   useEffect(() => {
-    if (!isOpen || !workItem || !hasOrganization) return;
+    // A GitHub issue is not in DevOps, so DevOps cannot say whether it exists.
+    if (!isOpen || !workItem || !hasOrganization || gitHubRef) return;
 
     const handleVisibilityChange = async () => {
       if (document.visibilityState !== 'visible') return;
@@ -412,7 +411,7 @@ export default function WorkItemDetailDialog({
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [isOpen, workItem, fetchDevOps, hasOrganization, onClose, onDeleted]);
+  }, [isOpen, workItem, gitHubRef, fetchDevOps, hasOrganization, onClose, onDeleted]);
 
   if (!workItem) return null;
 

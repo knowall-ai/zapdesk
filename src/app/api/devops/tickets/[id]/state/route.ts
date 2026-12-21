@@ -8,22 +8,19 @@ import {
   describeStateRefusal,
   workItemToTicket,
 } from '@/lib/devops';
-import { sendStatusChangeNotification, assigneeEmailFrom } from '@/lib/email';
-import { notifiesCustomer, stateMoved, statusChangeRecipient } from '@/lib/status-notification';
+import { notifyStateChange } from '@/lib/notify-state-change';
 import { debugLog } from '@/lib/debug';
-import { describeFields } from '@/lib/describe-fields';
-import { FIELD_REFERENCE } from '@/lib/rule-validation';
-import type { RequiredField } from '@/hooks/useWorkItemActions';
+import {
+  describeMissingFields,
+  parseAdditionalFields,
+  type FieldContext,
+} from '@/lib/required-field-values';
 
 /** Azure DevOps work item ids are positive int32 values. */
 /** Generous bound on a process-template state name. */
 const MAX_STATE_LENGTH = 128;
 /** Azure DevOps caps project names at 64 characters. */
 const MAX_PROJECT_LENGTH = 64;
-/** No transition in any process requires anything like this many. */
-const MAX_ADDITIONAL_FIELDS = 20;
-/** Generous for an identity string or a date; short of a description. */
-const MAX_FIELD_VALUE_LENGTH = 1024;
 /**
  * Fields this route decides for itself, or that belong to another one. A
  * caller must not be able to move the ticket somewhere other than the state it
@@ -39,31 +36,14 @@ const RESERVED_FIELDS = new Set([
   'System.ChangedBy',
 ]);
 
-/**
- * Where a refused update was headed, so the fields it left empty can be
- * described for the dialog that asks for them (#663).
- */
-interface RefusalContext {
-  accessToken: string;
-  organization: string;
-  project: string;
-  workItemType: string;
-}
+/** The longest a refusal waits for the type's states that word it (#725). */
+const STATES_DEADLINE_MS = 5_000;
 
 /**
- * The longest a refusal waits to have its fields described. The refusal is
- * already known; the descriptions only improve the controls, and several
- * metadata reads each with their own timeout could otherwise hold the answer
- * back for half a minute (#663 review).
- */
-const DESCRIBE_DEADLINE_MS = 5_000;
-
-/**
- * The type's states, for wording a refused state (#725), or none. Like the
- * field descriptions above, this only improves an error already known: it is
- * held to the same deadline, and a failure or a timeout gives an empty list,
- * so the refusal goes out with DevOps's own reason rather than late or as a
- * 500.
+ * The type's states, for wording a refused state (#725), or none. This only
+ * improves an error already known: it is held to a deadline, and a failure or
+ * a timeout gives an empty list, so the refusal goes out with DevOps's own
+ * reason rather than late or as a 500.
  */
 async function typeStatesWithin(
   service: AzureDevOpsService,
@@ -78,7 +58,7 @@ async function typeStatesWithin(
     timer = setTimeout(() => {
       controller.abort();
       resolve(null);
-    }, DESCRIBE_DEADLINE_MS);
+    }, STATES_DEADLINE_MS);
   });
   try {
     const states = await Promise.race([
@@ -95,64 +75,8 @@ async function typeStatesWithin(
   return [];
 }
 
-/** A field asked for by name only: a text box, which DevOps still checks. */
-const byName = (referenceName: string): RequiredField => ({
-  referenceName,
-  name: referenceName,
-  type: 'string',
-});
-
-/**
- * The fields to ask for, described where possible, or nothing when there is
- * nothing a required-fields dialog could fix. Never throws: this only
- * improves an error response, and failing here must not replace the error
- * being reported.
- *
- * The names stand on their own. Without the context to describe them --
- * the work item could not be read first -- or when describing them fails or
- * runs out of time, each is offered by name as text rather than dropped, so
- * the board can still ask (#663 review).
- */
-async function missingFieldsFor(
-  error: DevOpsApiError,
-  context: RefusalContext | undefined
-): Promise<RequiredField[]> {
-  if (error.status !== 400) return [];
-  const askable = error.missingFields.filter(
-    (field) => FIELD_REFERENCE.test(field) && !RESERVED_FIELDS.has(field)
-  );
-  if (askable.length === 0 || askable.length > MAX_ADDITIONAL_FIELDS) return [];
-  if (!context) return askable.map(byName);
-
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), DESCRIBE_DEADLINE_MS);
-  });
-  try {
-    const described = await Promise.race([
-      describeFields(askable, {
-        organization: context.organization,
-        project: context.project,
-        workItemType: context.workItemType,
-        authHeaders: {
-          Authorization: `Bearer ${context.accessToken}`,
-          'Content-Type': 'application/json',
-        },
-      }),
-      deadline,
-    ]);
-    if (described) return described;
-    console.error('Describing the fields a refused update needs ran out of time');
-  } catch (describeError) {
-    console.error('Could not describe the fields a refused update needs:', describeError);
-  } finally {
-    clearTimeout(timer);
-  }
-  return askable.map(byName);
-}
-
 export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  let refusal: RefusalContext | undefined;
+  let refusal: FieldContext | undefined;
   /**
    * The item a refused state is being moved, so the refusal can be worded
    * against its type's own states (#725). Set only once the item was read.
@@ -214,47 +138,11 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     // -- accepting it would let a caller move the ticket somewhere other than
     // the state it asked for, and past the notification below, which reads the
     // state it believes it set.
-    const extraFields: Record<string, string> = {};
-    if (additionalFields !== undefined) {
-      if (
-        typeof additionalFields !== 'object' ||
-        additionalFields === null ||
-        Array.isArray(additionalFields)
-      ) {
-        return NextResponse.json(
-          { error: 'additionalFields must be a JSON object' },
-          { status: 400 }
-        );
-      }
-      const entries = Object.entries(additionalFields as Record<string, unknown>);
-      if (entries.length > MAX_ADDITIONAL_FIELDS) {
-        return NextResponse.json({ error: 'Too many additional fields' }, { status: 400 });
-      }
-      for (const [field, value] of entries) {
-        if (!FIELD_REFERENCE.test(field)) {
-          return NextResponse.json(
-            { error: `Not a work item field name: ${field}` },
-            { status: 400 }
-          );
-        }
-        if (RESERVED_FIELDS.has(field)) {
-          return NextResponse.json(
-            { error: `${field} cannot be set through this route` },
-            { status: 400 }
-          );
-        }
-        if (typeof value !== 'string') {
-          return NextResponse.json({ error: `${field} must be a string` }, { status: 400 });
-        }
-        if (value.length > MAX_FIELD_VALUE_LENGTH) {
-          return NextResponse.json({ error: `${field} is too long` }, { status: 400 });
-        }
-        // A blank value means "not given". An optional field the user left
-        // empty must not go to DevOps as an attempt to set it to nothing.
-        if (value.trim() === '') continue;
-        extraFields[field] = value;
-      }
+    const parsedFields = parseAdditionalFields(additionalFields, RESERVED_FIELDS);
+    if ('error' in parsedFields) {
+      return NextResponse.json({ error: parsedFields.error }, { status: 400 });
     }
+    const extraFields = parsedFields.fields;
 
     // `project` is an optional hint that skips the cross-project scan. A blank
     // value is treated as absent rather than rejected: callers read it off a
@@ -401,7 +289,9 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
           moving
             ? typeStatesWithin(moving.service, moving.project, moving.workItemType)
             : Promise.resolve([]),
-          missingFieldsFor(error, refusal),
+          error.status === 400
+            ? describeMissingFields(error.missingFields, refusal, RESERVED_FIELDS)
+            : Promise.resolve([]),
         ]);
         const message = describeStateRefusal(
           error,
@@ -421,7 +311,10 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       // board can ask for them -- the rules lookup before the drag fails open
       // when the user may not read process rules, and this is then the only
       // place the answer comes from (#663).
-      const missingFields = await missingFieldsFor(error, refusal);
+      const missingFields =
+        error.status === 400
+          ? await describeMissingFields(error.missingFields, refusal, RESERVED_FIELDS)
+          : [];
       if (missingFields.length > 0) {
         // The project the item was found in, so a card that came without one
         // can still list the people a field wants.
@@ -434,68 +327,4 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     }
     return NextResponse.json({ error: 'Failed to update ticket state' }, { status: 500 });
   }
-}
-
-/**
- * Fire-and-forget email to the customer about a state change.
- *
- * Sent only when all of these hold, and each reason to stay quiet leaves a
- * line in the log:
- *
- * - The state really moved. Compared with what DevOps saved rather than with
- *   what was asked for, and an unreadable old state sends nothing rather than
- *   "Unknown -> X".
- * - The ticket arrived by email. #654 extended this to every ticket, mailing
- *   whoever created the work item -- usually a colleague, not a customer.
- * - The new state is one customers are told about.
- */
-function notifyStateChange(
-  workItem: { fields?: Record<string, unknown> },
-  ticketId: number,
-  oldState: string | undefined,
-  requestedState: string
-) {
-  const savedState = workItem.fields?.['System.State'];
-  const newState =
-    typeof savedState === 'string' && savedState.trim() ? savedState : requestedState;
-
-  if (!oldState || !stateMoved(oldState, newState)) {
-    console.log(
-      oldState
-        ? `[Email] Ticket #${ticketId} is still ${newState} - the state did not move, not notifying.`
-        : `[Email] Ticket #${ticketId} moved to ${newState}, but its earlier state could not be read - not notifying.`
-    );
-    return;
-  }
-
-  const requesterEmail = statusChangeRecipient(workItem.fields);
-  if (!requesterEmail) {
-    console.log(
-      `[Email] Ticket #${ticketId} moved to ${newState}, but it did not arrive by email (or has no usable email-from tag) - not notifying.`
-    );
-    return;
-  }
-
-  if (!notifiesCustomer(newState)) {
-    console.log(
-      `[Email] Ticket #${ticketId} moved to ${newState}, which customers are not told about - not notifying.`
-    );
-    return;
-  }
-
-  const subject = String(workItem.fields?.['System.Title'] || 'Your ticket');
-  // Blind-copy the assigned engineer: this message is part of the customer's
-  // thread, and until now only the agent's own replies reached them (#7384).
-  const assigneeEmail = assigneeEmailFrom(workItem.fields?.['System.AssignedTo']);
-  sendStatusChangeNotification(
-    ticketId,
-    subject,
-    requesterEmail,
-    oldState,
-    newState,
-    undefined,
-    assigneeEmail,
-    // The customer's organisation, so their manager is copied if one is set.
-    String(workItem.fields?.['System.TeamProject'] ?? '')
-  ).catch(() => {});
 }

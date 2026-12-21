@@ -66,6 +66,7 @@ import type {
   StandupWorkItem,
   Ticket,
   EffortHoursUpdate,
+  WorkItemEdits,
 } from '@/types';
 
 type GroupBy = 'project' | 'person';
@@ -257,7 +258,17 @@ function StandupPageContent() {
   const [standupData, setStandupData] = useState<StandupData | null>(null);
   // When the board on screen was loaded; the 24-hour window ends here.
   const [boardLoadedAt, setBoardLoadedAt] = useState(0);
-  const [prActivity, setPrActivity] = useState<PullRequestActivityResponse | null>(null);
+  const [loadedActivity, setPrActivity] = useState<{
+    org: string;
+    sources: SourceFilter;
+    data: PullRequestActivityResponse;
+  } | null>(null);
+  // A source or organisation change can leave the previous response in state until the next fetch.
+  const org = selectedOrganization?.accountName ?? '';
+  const prActivity =
+    loadedActivity?.org === org && loadedActivity.sources === sourceFilter
+      ? loadedActivity.data
+      : null;
   const [prState, setPrState] = useState<PullRequestLoadState>('loading');
   const prFetchSeqRef = useRef(0);
   // The cache key of the board currently on screen, readable from inside
@@ -481,7 +492,7 @@ function StandupPageContent() {
       if (!forceRefresh) {
         const cached = prActivityCache.getFresh(cacheKey);
         if (cached) {
-          setPrActivity(cached);
+          setPrActivity({ org: organization, sources: sourceFilter, data: cached });
           setPrState('ready');
           return;
         }
@@ -500,7 +511,7 @@ function StandupPageContent() {
           return (await response.json()) as PullRequestActivityResponse;
         });
         if (!isCurrent()) return;
-        setPrActivity(data);
+        setPrActivity({ org: organization, sources: sourceFilter, data });
         setPrState('ready');
       } catch (err) {
         if (!isCurrent()) return;
@@ -909,10 +920,7 @@ function StandupPageContent() {
   );
 
   const handleDialogUpdate = useCallback(
-    async (
-      workItemId: number,
-      updates: { title?: string; description?: string; resolution?: string }
-    ) => {
+    async (workItemId: number, updates: WorkItemEdits) => {
       if (!selectedTicket || selectedTicket.id !== workItemId) return;
 
       // A GitHub issue's title is written back to GitHub. Its body is not:
@@ -1056,14 +1064,28 @@ function StandupPageContent() {
         groupBy === 'person' ? assigneeEmails(group.columns) : undefined
       );
       map.set(group.groupName, {
+        scope: {
+          org,
+          sources: sourceFilter,
+          since: prActivity?.since ?? new Date(since).toISOString(),
+          project: groupBy === 'project' ? group.groupName : projectFilter,
+          person: groupBy === 'person' ? group.groupName : undefined,
+        },
         summary: summariseGroupActivity(group.columns, pullRequests, since, recentSince),
         since,
         pullRequests,
-        pullRequestState: prState === 'ready' && incomplete(group.groupName) ? 'error' : prState,
+        pullRequestState:
+          prState !== 'ready'
+            ? prState
+            : !prActivity
+              ? 'loading'
+              : incomplete(group.groupName)
+                ? 'error'
+                : 'ready',
       });
     }
     return map;
-  }, [groups, groupBy, prActivity, prState, boardLoadedAt, projectFilter]);
+  }, [groups, groupBy, prActivity, prState, boardLoadedAt, projectFilter, org, sourceFilter]);
 
   // A column name from the URL counts only if the board has that column.
   const focusedColumn =
