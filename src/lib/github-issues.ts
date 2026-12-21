@@ -610,7 +610,8 @@ function pullLinks(items: GitHubIssue[], repoOf: (item: GitHubIssue) => string |
  * listing hit its page cap are the rest asked for, and since it is newest
  * first, the rest is what was created up to the last item read: normally one
  * search. A search that fails leaves the answer unknown rather than "none",
- * and never fails the issues themselves.
+ * and never fails the issues themselves, so a caller can start this and read
+ * on while it runs. One deadline covers every page.
  */
 async function openPullsOf(
   scope: string,
@@ -626,11 +627,12 @@ async function openPullsOf(
   const query = encodeURIComponent(
     `${qualifier} is:pr is:open created:<=${open[open.length - 1].created_at}`
   );
+  const signal = AbortSignal.timeout(GITHUB_TIMEOUT_MS);
   try {
     for (let page = 1; page <= MAX_OLDER_PULL_PAGES; page++) {
       const response = await fetch(
         `${GITHUB_API_URL}/search/issues?q=${query}&sort=created&order=desc&per_page=${PAGE_SIZE}&page=${page}`,
-        { headers: readHeaders(token), signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS) }
+        { headers: readHeaders(token), signal }
       );
       if (!response.ok)
         throw new GitHubApiError(response.status, `GitHub returned ${response.status}`);
@@ -726,7 +728,8 @@ export async function readRepoIssues(
       );
     }
   }
-  const pulls = await openPullsOf(repo, token, issues, truncated);
+  // Not awaited yet: the closed pages are read meanwhile, and it never rejects.
+  const pulls = openPullsOf(repo, token, issues, truncated);
 
   const sinceClause = closedSince ? `&since=${encodeURIComponent(closedSince)}` : '';
   for (let page = 1; page <= MAX_OPEN_PAGES; page++) {
@@ -745,7 +748,7 @@ export async function readRepoIssues(
     }
   }
 
-  return { issues: issues.filter((issue) => !issue.pull_request), truncated, ...pulls };
+  return { issues: issues.filter((issue) => !issue.pull_request), truncated, ...(await pulls) };
 }
 
 /**
@@ -769,7 +772,7 @@ export async function fetchOrgIssues(
   closedLabel?: string
 ): Promise<CachedIssues> {
   const issues: GitHubIssue[] = [];
-  let pulls: OpenPulls | undefined;
+  let pulls: Promise<OpenPulls> | undefined;
   const sinceClause = closedSince ? `&since=${encodeURIComponent(closedSince)}` : '';
   let truncated = false;
 
@@ -792,15 +795,15 @@ export async function fetchOrgIssues(
         );
       }
     }
-    // After the first pass `issues` holds the open listing alone.
-    pulls ??= await openPullsOf(wildcard, token, issues, truncated);
+    // After the first pass `issues` holds the open listing alone. Not awaited
+    // yet: the closed pages are read meanwhile, and it never rejects.
+    pulls ??= openPullsOf(wildcard, token, issues, truncated);
   }
 
   return {
     issues: issues.filter((issue) => !issue.pull_request && issue.repository?.full_name),
     truncated,
-    openPulls: pulls?.openPulls ?? [],
-    pullsComplete: pulls?.pullsComplete ?? false,
+    ...((await pulls) ?? { openPulls: [], pullsComplete: false }),
   };
 }
 
@@ -1037,7 +1040,14 @@ export async function getGitHubTickets(
   // Every issue an open pull request closes, across all the repositories read,
   // since a pull request can close an issue in another one.
   const withOpenPull = new Set<string>();
+  // Projects with a repository whose open pull requests were not all read. One
+  // of them may close an issue in a sibling repository, so none of the
+  // project's issues can be said to have no pull request.
+  const partialProjects = new Set<string>();
   settled.forEach((result, index) => {
+    if (result.status === 'rejected' || !result.value.pullsComplete) {
+      partialProjects.add(targets[index].project.id);
+    }
     if (result.status === 'rejected') return;
     const wholeOrg = isOrgWildcard(targets[index].repo);
     for (const pull of result.value.openPulls) {
@@ -1080,7 +1090,7 @@ export async function getGitHubTickets(
           organization,
           people,
           // Not found in a partial read is unknown, not "none".
-          linked || (result.value.pullsComplete ? false : undefined)
+          linked || (partialProjects.has(project.id) ? undefined : false)
         )
       );
     }

@@ -903,6 +903,31 @@ describe('fetching', () => {
       expect(states(tickets)).toEqual({ 'acme/portal#1': 'Open' });
     });
 
+    // The missing repository may hold the pull request, so "none" is not known.
+    it('marks issues as unknown when another repository of the project fails', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      gitHub({
+        'acme/portal': { open: [[assigned(1), assigned(2), pull(9, 'Fixes #2')]] },
+        'acme/api': 500,
+        'acme/other': { open: [[assigned(3)]] },
+      });
+
+      const { tickets } = await getGitHubTickets(
+        [project('Internal', 'p1'), project('Separate', 'p2')],
+        'KnowAll',
+        {
+          token: 'secret-token',
+          projectRepos: { Internal: ['acme/portal', 'acme/api'], Separate: ['acme/other'] },
+        }
+      );
+
+      expect(tickets.map((t) => [t.sourceRef, t.devOpsState, t.startUnknown])).toEqual([
+        ['acme/portal#1', 'Open', true],
+        ['acme/portal#2', 'Open', undefined],
+        ['acme/other#3', 'To Do', undefined],
+      ]);
+    });
+
     /** A listing past its page cap, and what the search for older pull requests answers. */
     function capped(search: () => Response) {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
