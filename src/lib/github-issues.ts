@@ -969,6 +969,8 @@ export async function getGitHubTickets(
      * installation's). `id` names it, so cached issues are kept apart per credential.
      */
     credentialFor?: (repo: string) => GitHubCredential | undefined;
+    /** Projects that may have more repositories than `projectRepos` lists, by name. */
+    failedProjects?: string[];
   },
   devOpsUsers?: User[],
   linkedAccounts?: Record<string, LinkedGitHubPerson>,
@@ -1044,6 +1046,12 @@ export async function getGitHubTickets(
   // of them may close an issue in a sibling repository, so none of the
   // project's issues can be said to have no pull request.
   const partialProjects = new Set<string>();
+  // A GitHub App connection that failed left its repositories out of the
+  // mapping altogether, so there is no read below to notice it by.
+  for (const name of config.failedProjects ?? []) {
+    const project = byName.get(name.toLowerCase());
+    if (project) partialProjects.add(project.id);
+  }
   settled.forEach((result, index) => {
     if (result.status === 'rejected' || !result.value.pullsComplete) {
       partialProjects.add(targets[index].project.id);

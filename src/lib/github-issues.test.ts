@@ -928,6 +928,31 @@ describe('fetching', () => {
       ]);
     });
 
+    // The App's repositories never reach the mapping when it cannot be read, so
+    // no listing fails: only the source knows something is missing.
+    it('marks issues as unknown when the project’s GitHub App could not be read', async () => {
+      gitHub({
+        'acme/portal': { open: [[assigned(1), assigned(2), pull(9, 'Fixes #2')]] },
+        'acme/other': { open: [[assigned(3)]] },
+      });
+
+      const { tickets } = await getGitHubTickets(
+        [project('Internal', 'p1'), project('Separate', 'p2')],
+        'KnowAll',
+        {
+          token: 'secret-token',
+          projectRepos: { Internal: ['acme/portal'], Separate: ['acme/other'] },
+          failedProjects: ['Internal'],
+        }
+      );
+
+      expect(tickets.map((t) => [t.sourceRef, t.devOpsState, t.startUnknown])).toEqual([
+        ['acme/portal#1', 'Open', true],
+        ['acme/portal#2', 'Open', undefined],
+        ['acme/other#3', 'To Do', undefined],
+      ]);
+    });
+
     /** A listing past its page cap, and what the search for older pull requests answers. */
     function capped(search: () => Response) {
       vi.spyOn(console, 'warn').mockImplementation(() => {});

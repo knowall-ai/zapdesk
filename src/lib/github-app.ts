@@ -982,6 +982,11 @@ export interface AppRepoMapping {
   installations: Record<string, number>;
   /** Repositories (or installations) that could not be read. */
   failed: string[];
+  /**
+   * Names of the projects whose connection, or its installation, could not be
+   * read, so `projectRepos` may lack repositories of theirs.
+   */
+  failedProjects: string[];
 }
 
 /**
@@ -994,7 +999,13 @@ export async function appProjectRepos(
   projects: DevOpsProject[],
   accessToken: string
 ): Promise<AppRepoMapping> {
-  const mapping: AppRepoMapping = { projectRepos: {}, tokens: {}, installations: {}, failed: [] };
+  const mapping: AppRepoMapping = {
+    projectRepos: {},
+    tokens: {},
+    installations: {},
+    failed: [],
+    failedProjects: [],
+  };
 
   // In project name order, the order the GitHub page uses too: a repository
   // two projects claim then shows under the same project in both places,
@@ -1027,10 +1038,16 @@ export async function appProjectRepos(
     })
   );
 
+  links.forEach((link, index) => {
+    if (link.status === 'rejected') mapping.failedProjects.push(ordered[index].name);
+  });
+
   for (const read of reads) {
     if (!read) continue;
     if ('error' in read) {
       mapping.failed.push(read.link.account ? `${read.link.account}/*` : read.project.name);
+      // With nothing ticked for the project, nothing of it is missing.
+      if (read.link.repos?.length !== 0) mapping.failedProjects.push(read.project.name);
       continue;
     }
     // Only the repositories ticked for this project, when a choice was made.

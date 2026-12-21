@@ -453,6 +453,36 @@ describe('with GitHub and Azure DevOps', () => {
     // Ticked and still readable; a repository GitHub no longer allows drops out
     expect(mapping.projectRepos).toEqual({ 'Help Desk': ['acme-gh/API'] });
     expect(mapping.tokens).toEqual({ 'acme-gh/api': 'inst-12' });
+    expect(mapping.failedProjects).toEqual([]);
+  });
+
+  it('names the projects that may be missing repositories', async () => {
+    const links: Record<string, unknown> = {
+      p1: { installationId: 12, account: 'acme-gh', repos: ['acme-gh/api'] },
+      p2: { installationId: 12, account: 'acme-gh', repos: [] },
+    };
+    // The installation cannot be read, nor can p3's own connection.
+    fetchMock.mockImplementation(async (url) => {
+      const project = /\/projects\/(p\d)\/properties/.exec(url)?.[1];
+      if (!project || project === 'p3') return new Response('{}', { status: 500 });
+      const link = links[project];
+      return Response.json({
+        value: link ? [{ name: 'ZapDesk.GitHubInstallation', value: JSON.stringify(link) }] : [],
+      });
+    });
+
+    const mapping = await appProjectRepos(
+      'acme',
+      [
+        { id: 'p1', name: 'Help Desk', url: '', state: 'wellFormed' },
+        { id: 'p2', name: 'Nothing Ticked', url: '', state: 'wellFormed' },
+        { id: 'p3', name: 'Unreadable', url: '', state: 'wellFormed' },
+        { id: 'p4', name: 'Not Connected', url: '', state: 'wellFormed' },
+      ],
+      'user-token'
+    );
+
+    expect([...mapping.failedProjects].sort()).toEqual(['Help Desk', 'Unreadable']);
   });
 });
 
