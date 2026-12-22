@@ -3,6 +3,7 @@
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import Link from 'next/link';
+import { useId } from 'react';
 import { Github, Zap } from 'lucide-react';
 import Avatar from '@/components/common/Avatar';
 import PriorityIndicator from '@/components/common/PriorityIndicator';
@@ -35,11 +36,14 @@ function CardContent({
   typeInfo,
   organization,
   onZapClick,
+  startUnknownId,
 }: {
   item: KanbanItem;
   typeInfo?: WorkItemType;
   organization?: { name: string };
   onZapClick?: (item: KanbanItem) => void;
+  /** Id for the unknown-start explanation, for a wrapper whose label hides it. */
+  startUnknownId?: string;
 }) {
   const isGitHub = isGitHubItem(item);
   return (
@@ -69,7 +73,7 @@ function CardContent({
         <PriorityIndicator priority={item.priority} />
       </div>
 
-      {item.startUnknown && <StartUnknownBadge />}
+      {item.startUnknown && <StartUnknownBadge descriptionId={startUnknownId} />}
 
       <h4 className="mb-3 line-clamp-2 text-sm font-medium text-[var(--text-primary)]">
         {item.title}
@@ -151,6 +155,7 @@ export default function KanbanCard({
       };
 
   const organization = getItemOrganization(item);
+  const startUnknownId = useId();
 
   return (
     <div
@@ -178,8 +183,10 @@ export default function KanbanCard({
           rel="noopener noreferrer"
           className="block"
           aria-label={`Open ${item.sourceRef ?? 'issue'} on GitHub`}
+          // The label replaces the card's text, so the badge is described here.
+          aria-describedby={item.startUnknown ? startUnknownId : undefined}
         >
-          <CardContent item={item} organization={organization} />
+          <CardContent item={item} organization={organization} startUnknownId={startUnknownId} />
         </a>
       ) : onItemClick ? (
         <button
