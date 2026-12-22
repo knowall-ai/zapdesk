@@ -1030,7 +1030,10 @@ export async function appProjectRepos(
   for (const read of reads) {
     if (!read) continue;
     if ('error' in read) {
-      mapping.failed.push(read.link.account ? `${read.link.account}/*` : read.project.name);
+      const name = read.link.account ? `${read.link.account}/*` : read.project.name;
+      // Projects connected to the same account fail together; list it once.
+      if (!mapping.failed.some((f) => f.toLowerCase() === name.toLowerCase()))
+        mapping.failed.push(name);
       continue;
     }
     // Only the repositories ticked for this project, when a choice was made.
