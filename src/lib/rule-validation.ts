@@ -86,10 +86,12 @@ export function missingFieldsFromRuleError(body: unknown): string[] {
 }
 
 /**
- * Whether DevOps refused the update because the state asked for is not one
- * this work item's type has: `System.State` flagged `InvalidListValue`, as
- * when a Task with no Resolved state is sent Resolved (#725). The message
- * alone ("Rule Error for field State") does not say so in words a user reads.
+ * Whether DevOps refused the state asked for: `System.State` flagged
+ * `InvalidListValue`. That covers a state this work item's type does not
+ * have, as when a Task with no Resolved state is sent Resolved (#725), and a
+ * state the type has but a process rule forbids moving to from the current
+ * one. The message alone ("Rule Error for field State") does not say so in
+ * words a user reads.
  */
 export function refusesStateValue(body: unknown): boolean {
   if (!body || typeof body !== 'object') return false;

@@ -92,12 +92,23 @@ describe('missingFieldsFromRuleError', () => {
   });
 });
 
-// A state the work item's type does not have (#725): a Task with no Resolved
-// state, sent Resolved.
+// A refused state (#725): one the work item's type does not have (a Task with
+// no Resolved state, sent Resolved), or one it has but may not move to from
+// where it is. DevOps flags both the same way; describeStateRefusal tells them
+// apart by the type's states.
 describe('refusesStateValue', () => {
   const STATE_FLAGS = 'Required, HasValues, LimitedToValues, AllowsOldValue, InvalidListValue';
 
   it('recognises a state the type does not have', () => {
+    expect(
+      refusesStateValue(
+        refusal([{ fieldReferenceName: 'System.State', fieldStatusFlags: STATE_FLAGS }])
+      )
+    ).toBe(true);
+  });
+
+  it('recognises a move a rule forbids to a state the type has', () => {
+    // A Bug sent from New straight to Closed, which its process does not allow.
     expect(
       refusesStateValue(
         refusal([{ fieldReferenceName: 'System.State', fieldStatusFlags: STATE_FLAGS }])
