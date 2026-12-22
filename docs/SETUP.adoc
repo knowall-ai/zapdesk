@@ -641,9 +641,11 @@ The pull request has to be in a repository ZapDesk reads for you.
 This costs no extra request, because GitHub lists open pull requests together
 with the issues. Only when a repository or organization has more open items than
 one read takes does ZapDesk search for the older pull requests, usually with one
-request. If that search fails, or one of the project's repositories or its
-GitHub App connection cannot be read, the project's assigned issues with no known pull request stay in *Active*,
-marked *Start unknown*, rather than being moved on a guess.
+request. If that search fails, or any repository or GitHub App connection
+ZapDesk reads for you cannot be read, assigned issues with no known pull request
+stay in *Active*, marked *Start unknown*, rather than being moved on a guess.
+This covers every project, since a pull request in one repository can close an
+issue in another.
 
 Open issues are listed, plus closed issues updated inside the Kanban Board's
 closed window -- the last 14 days, or as far back as the reads reach when the

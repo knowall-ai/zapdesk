@@ -640,7 +640,9 @@ async function openPullsOf(
         items?: Array<GitHubIssue & { repository_url?: string }>;
         incomplete_results?: boolean;
       };
-      if (!Array.isArray(data.items) || data.incomplete_results) break;
+      if (!Array.isArray(data.items)) break;
+      // An incomplete page may still name pull requests: those count, but the
+      // search as a whole cannot say "no others".
       openPulls.push(
         ...pullLinks(
           data.items,
@@ -648,6 +650,7 @@ async function openPullsOf(
             item.repository_url?.split('/repos/')[1]
         )
       );
+      if (data.incomplete_results) break;
       if (data.items.length < PAGE_SIZE) return { openPulls, pullsComplete: true };
     }
     console.warn(`[GitHub] Not every open pull request in ${scope} could be read.`);
@@ -1042,20 +1045,14 @@ export async function getGitHubTickets(
   // Every issue an open pull request closes, across all the repositories read,
   // since a pull request can close an issue in another one.
   const withOpenPull = new Set<string>();
-  // Projects with a repository whose open pull requests were not all read. One
-  // of them may close an issue in a sibling repository, so none of the
-  // project's issues can be said to have no pull request.
-  const partialProjects = new Set<string>();
-  // A GitHub App connection that failed left its repositories out of the
-  // mapping altogether, so there is no read below to notice it by.
-  for (const name of config.failedProjects ?? []) {
-    const project = byName.get(name.toLowerCase());
-    if (project) partialProjects.add(project.id);
-  }
+  // Whether some open pull requests were not read. One of them may close an
+  // issue in any other repository, in this project or another, so then no
+  // issue can be said to have no pull request. A GitHub App connection that
+  // failed left its repositories out of the mapping altogether, so there is
+  // no read below to notice it by.
+  let pullsPartial = (config.failedProjects ?? []).some((name) => byName.has(name.toLowerCase()));
   settled.forEach((result, index) => {
-    if (result.status === 'rejected' || !result.value.pullsComplete) {
-      partialProjects.add(targets[index].project.id);
-    }
+    if (result.status === 'rejected' || !result.value.pullsComplete) pullsPartial = true;
     if (result.status === 'rejected') return;
     const wholeOrg = isOrgWildcard(targets[index].repo);
     for (const pull of result.value.openPulls) {
@@ -1098,7 +1095,7 @@ export async function getGitHubTickets(
           organization,
           people,
           // Not found in a partial read is unknown, not "none".
-          linked || (partialProjects.has(project.id) ? undefined : false)
+          linked || (pullsPartial ? undefined : false)
         )
       );
     }

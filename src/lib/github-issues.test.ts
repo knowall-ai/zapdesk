@@ -903,8 +903,10 @@ describe('fetching', () => {
       expect(states(tickets)).toEqual({ 'acme/portal#1': 'Open' });
     });
 
-    // The missing repository may hold the pull request, so "none" is not known.
-    it('marks issues as unknown when another repository of the project fails', async () => {
+    // The missing repository may hold the pull request, so "none" is not known,
+    // whichever project the issue is in: a pull request can close an issue in
+    // any repository, so `acme/api` may hold `Fixes acme/other#3`.
+    it('marks issues as unknown when any repository fails, in every project', async () => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
       gitHub({
         'acme/portal': { open: [[assigned(1), assigned(2), pull(9, 'Fixes #2')]] },
@@ -924,13 +926,14 @@ describe('fetching', () => {
       expect(tickets.map((t) => [t.sourceRef, t.devOpsState, t.startUnknown])).toEqual([
         ['acme/portal#1', 'Open', true],
         ['acme/portal#2', 'Open', undefined],
-        ['acme/other#3', 'To Do', undefined],
+        ['acme/other#3', 'Open', true],
       ]);
     });
 
     // The App's repositories never reach the mapping when it cannot be read, so
-    // no listing fails: only the source knows something is missing.
-    it('marks issues as unknown when the project’s GitHub App could not be read', async () => {
+    // no listing fails: only the source knows something is missing. Those
+    // repositories may close an issue in another project too.
+    it('marks issues as unknown in every project when a GitHub App could not be read', async () => {
       gitHub({
         'acme/portal': { open: [[assigned(1), assigned(2), pull(9, 'Fixes #2')]] },
         'acme/other': { open: [[assigned(3)]] },
@@ -949,7 +952,7 @@ describe('fetching', () => {
       expect(tickets.map((t) => [t.sourceRef, t.devOpsState, t.startUnknown])).toEqual([
         ['acme/portal#1', 'Open', true],
         ['acme/portal#2', 'Open', undefined],
-        ['acme/other#3', 'To Do', undefined],
+        ['acme/other#3', 'Open', true],
       ]);
     });
 
@@ -1003,6 +1006,67 @@ describe('fetching', () => {
       expect(failedRepos).toEqual([]);
       expect(tickets).toHaveLength(500);
       expect(tickets.every((t) => t.devOpsState === 'Open' && t.startUnknown)).toBe(true);
+    });
+
+    // What the incomplete page did return still counts; only the issues it
+    // does not name stay unknown.
+    it('keeps the pull requests an incomplete search returned', async () => {
+      capped(() =>
+        Response.json({
+          items: [
+            Object.assign(pull(3, 'Fixes #1001'), {
+              repository_url: 'https://api.github.com/repos/acme/portal',
+            }),
+          ],
+          incomplete_results: true,
+        })
+      );
+
+      const { tickets } = await read();
+      const ticket = (ref: string) => tickets.find((t) => t.sourceRef === ref);
+
+      expect(ticket('acme/portal#1001')).toMatchObject({ devOpsState: 'Open' });
+      expect(ticket('acme/portal#1001')?.startUnknown).toBeFalsy();
+      expect(ticket('acme/portal#1002')).toMatchObject({ devOpsState: 'Open', startUnknown: true });
+    });
+
+    it('marks issues as unknown in another project when a sibling search is incomplete', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      fetchMock.mockImplementation(async (input: string) => {
+        const url = new URL(input);
+        const open = url.searchParams.get('state') === 'open';
+        const page = Number(url.searchParams.get('page'));
+        if (url.pathname === '/search/issues') {
+          return Response.json({ items: [], incomplete_results: true });
+        }
+        if (url.pathname === '/repos/acme/api/issues') {
+          return Response.json(
+            open
+              ? Array.from({ length: 100 }, (_, i) =>
+                  issue({ id: page * 1000 + i, number: page * 1000 + i })
+                )
+              : []
+          );
+        }
+        if (url.pathname === '/repos/acme/other/issues') {
+          return Response.json(open && page === 1 ? [assigned(3)] : []);
+        }
+        return new Response('Not Found', { status: 404 });
+      });
+
+      const { tickets } = await getGitHubTickets(
+        [project('Internal', 'p1'), project('Separate', 'p2')],
+        'KnowAll',
+        {
+          token: 'secret-token',
+          projectRepos: { Internal: ['acme/api'], Separate: ['acme/other'] },
+        }
+      );
+
+      expect(tickets.find((t) => t.sourceRef === 'acme/other#3')).toMatchObject({
+        devOpsState: 'Open',
+        startUnknown: true,
+      });
     });
 
     it('does not let a wildcard use a pull request of a project the caller cannot see', async () => {
