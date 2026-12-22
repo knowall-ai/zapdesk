@@ -15,12 +15,34 @@
 export const ZENDESK_FILE_COMMENT = 'From Zendesk';
 
 const SEP = '(?:&middot;|·)';
+// Only the header the importer opens a comment or description with: nothing
+// but tags and whitespace before it. A header quoted later in the body is
+// another comment's time, not this one's (#821).
+const OPENING = '^(?:\\s|<[^>]*>)*';
 const COMMENT_STAMP = new RegExp(
-  `From Zendesk\\s*${SEP}[^<]*?${SEP}\\s*(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}) UTC`
+  `${OPENING}From Zendesk\\s*${SEP}[^<]*?${SEP}\\s*(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}) UTC`
 );
 const DESCRIPTION_STAMP = new RegExp(
-  `Imported from Zendesk #\\d+[^<]*?created (\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}) UTC`
+  `${OPENING}Imported from Zendesk #\\d+[^<]*?created (\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}) UTC`
 );
+
+/**
+ * The characters scripts/zendesk-export.mjs replaces with `_` when it saves an
+ * attachment; the importer uploads that saved name. Mirrors the exporter
+ * exactly (a test compares the two).
+ */
+export const EXPORT_UNSAFE_CHARS = /[<>:"/\\|?*\x00-\x1f]/g;
+
+/**
+ * The key a Zendesk file is dated by: its name as the importer uploaded it
+ * (the exporter's rewrite), trimmed and lower-cased. Applied both to the names
+ * comments link and to the DevOps attachment name, so `report:final.pdf` and
+ * `report_final.pdf`, which both arrive as `report_final.pdf`, share one key
+ * and become ambiguous when linked at different times (#821).
+ */
+export function zendeskFileKey(name: string): string {
+  return name.replace(EXPORT_UNSAFE_CHARS, '_').trim().toLowerCase();
+}
 /**
  * A link to a Zendesk attachment and the name it gives the file, plain
  * (`/attachments/token/x/?name=a.png`) or rewritten by a mail link scanner
@@ -74,15 +96,18 @@ export function linkedFileNames(html: string): Set<string> {
 }
 
 /**
- * The original time of each file name linked from the imported comments (and
- * description) in `htmls`, for the names that only one time links.
+ * The original time of each file linked from the imported comments (and
+ * description) in `htmls`, for the files only one time links, keyed by
+ * `zendeskFileKey`: two names the import saves under one name are one file
+ * here, so linked at different times they are dropped as ambiguous (#821).
  */
 export function zendeskFileTimes(htmls: string[]): Map<string, Date> {
   const times = new Map<string, Date | null>();
   for (const html of htmls) {
     const stamp = importedStamp(html);
     if (!stamp) continue;
-    for (const name of linkedFileNames(html)) {
+    const keys = new Set([...linkedFileNames(html)].map(zendeskFileKey));
+    for (const name of keys) {
       const seen = times.get(name);
       if (seen === undefined) times.set(name, stamp);
       else if (seen && seen.getTime() !== stamp.getTime()) times.set(name, null);

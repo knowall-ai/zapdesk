@@ -38,7 +38,7 @@ import { historyFieldValue } from './history-values';
 // Server-only module, and devops.ts is too -- no client component imports it,
 // so pulling in the Graph helpers alongside the parser costs nothing here.
 import { extractRequesterEmail } from './email';
-import { ZENDESK_FILE_COMMENT, zendeskFileTimes } from './zendesk-file-dates';
+import { ZENDESK_FILE_COMMENT, zendeskFileKey, zendeskFileTimes } from './zendesk-file-dates';
 import {
   getMitigationFieldRef,
   getResolutionFieldRef,
@@ -4368,7 +4368,7 @@ export function attachmentsFromRelations(
         // back to a readable upload date.
         createdAt:
           (relation.attributes?.comment === ZENDESK_FILE_COMMENT
-            ? sent.get(fileName.trim().toLowerCase())
+            ? sent.get(zendeskFileKey(fileName))
             : undefined) ??
           dateOrUndefined(relation.attributes?.authorizedDate) ??
           dateOrUndefined(relation.attributes?.resourceCreatedDate),
