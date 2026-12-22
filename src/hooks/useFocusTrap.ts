@@ -14,10 +14,12 @@ import { useEffect, useRef, type RefObject } from 'react';
  * While the dialog is the topmost one open:
  *
  * - Tab and Shift+Tab wrap between the first and last control that can take
- *   focus right now (disabled ones are skipped, so it still works mid-write).
+ *   focus right now (disabled, hidden and inert ones are skipped, so it still
+ *   works mid-write).
  * - Focus that lands behind it by any other route is pulled back in.
  * - Everything outside its layer is `inert`, so a screen reader agrees with
  *   `aria-modal` and a click or a stray focus() cannot reach the page either.
+ *   That includes content added to the page while it is open.
  *
  * Dialogs stack: the required-fields prompt opens over the ticket dialog, and
  * either can open over the image viewer. Only the topmost one acts, and when
@@ -59,7 +61,11 @@ function applyInert() {
   madeInert.clear();
 
   const top = stack[stack.length - 1];
-  if (!top || !top.isConnected) return;
+  if (!top || !top.isConnected) {
+    observer?.disconnect();
+    return;
+  }
+  observer?.observe(document.body, { childList: true, subtree: true });
 
   // Every sibling of the layer and of each of its ancestors, up to <body>:
   // that is all of the page except the path down to this dialog.
@@ -89,9 +95,86 @@ function remove(dialog: HTMLElement) {
   applyInert();
 }
 
+/**
+ * Content added to the page while a dialog is open -- a toast, a panel a
+ * parent renders late -- would otherwise sit outside `inert` until the stack
+ * next changed (#834). Inertness covers an element's descendants, not its
+ * siblings, so every new element beside the path down to the top dialog's
+ * layer is made inert as it arrives. Only childList is watched: the `inert`
+ * attributes this module sets never wake it.
+ */
+const observer =
+  typeof MutationObserver === 'undefined'
+    ? null
+    : new MutationObserver((records) => {
+        const top = stack[stack.length - 1];
+        if (!top || !top.isConnected) return;
+        const layer = top.closest(`[${MODAL_LAYER_ATTRIBUTE}]`) ?? top;
+        for (const record of records) {
+          const parent = record.target;
+          // Inside the layer (dialog content re-rendering) or off the path.
+          if (parent === layer || !parent.contains(layer)) continue;
+          for (const added of record.addedNodes) {
+            if (!(added instanceof Element) || !added.isConnected) continue;
+            if (added.contains(layer)) {
+              // The layer itself moved: work the background out afresh.
+              applyInert();
+              return;
+            }
+            if (added.parentNode !== parent || added.hasAttribute('inert')) continue;
+            added.setAttribute('inert', '');
+            madeInert.add(added);
+          }
+        }
+      });
+
+/** Controls the browser disables through a `<fieldset disabled>` (#834). */
+const FORM_CONTROL = 'button, input, select, textarea';
+
+/**
+ * Whether a control inside the dialog can actually take focus right now
+ * (#834). A selector match alone is not enough: a control that is disabled
+ * (itself or through a fieldset), hidden, inert, or folded into a closed
+ * `<details>` cannot be focused, so wrapping Shift+Tab onto it would leave
+ * focus where it was instead of wrapping.
+ */
+function canTakeFocus(element: HTMLElement, dialog: HTMLElement): boolean {
+  if (element.tabIndex < 0 || element.hasAttribute('disabled')) return false;
+  if (element.matches('input[type="hidden"]')) return false;
+  const style = getComputedStyle(element);
+  if (style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+
+  const formControl = element.matches(FORM_CONTROL);
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    if (node.hasAttribute('inert') || node.hasAttribute('hidden')) return false;
+    if (getComputedStyle(node).display === 'none') return false;
+    const parent: Element | null = node.parentElement;
+    // Only a closed <details>' own summary is rendered.
+    if (
+      parent instanceof HTMLDetailsElement &&
+      !parent.open &&
+      node !== parent.querySelector(':scope > summary')
+    ) {
+      return false;
+    }
+    // A disabled fieldset disables its controls, except in its first legend.
+    if (
+      formControl &&
+      node !== element &&
+      node instanceof HTMLFieldSetElement &&
+      node.disabled &&
+      !node.querySelector(':scope > legend')?.contains(element)
+    ) {
+      return false;
+    }
+    if (node === dialog) break;
+  }
+  return true;
+}
+
 function focusableIn(dialog: HTMLElement): HTMLElement[] {
-  return [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
-    (element) => !element.hasAttribute('disabled') && element.tabIndex >= 0
+  return [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((element) =>
+    canTakeFocus(element, dialog)
   );
 }
 
