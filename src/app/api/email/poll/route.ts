@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { pollMailbox, pollMailboxFromEnv } from '@/lib/email-poll';
-import { pollHealth, recordPollFailure, recordPollSuccess } from '@/lib/poll-health';
+import {
+  pollHadServerFailures,
+  pollHealth,
+  recordPollFailure,
+  recordPollSuccess,
+} from '@/lib/poll-health';
 
 // Cron-callable inbound email poller. Fetches unread mail in the configured
 // mailbox, creates / updates tickets, sends confirmations.
@@ -21,7 +26,10 @@ export async function POST(request: NextRequest) {
 
   try {
     const summary = await pollMailbox(mailbox);
-    recordPollSuccess();
+    // Reaching the mailbox is not enough: messages failing on ZapDesk's side
+    // count as a failed poll, so the health check sees them (#819).
+    if (pollHadServerFailures(summary)) recordPollFailure();
+    else recordPollSuccess();
     return NextResponse.json(summary);
   } catch (err) {
     recordPollFailure();

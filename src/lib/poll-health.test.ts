@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   STALE_AFTER_MS,
+  pollHadServerFailures,
   pollHealth,
   recordPollFailure,
   recordPollSuccess,
@@ -93,7 +94,7 @@ describe('/api/email/poll', () => {
   });
 
   it('answers 200 after a successful poll', async () => {
-    pollMailbox.mockResolvedValue({ fetched: 0 });
+    pollMailbox.mockResolvedValue({ fetched: 0, results: [] });
     vi.setSystemTime(later(STALE_AFTER_MS + 1000));
     expect((await post()).status).toBe(200);
     const res = await GET();
@@ -113,11 +114,62 @@ describe('/api/email/poll', () => {
     expect(text).not.toContain('Graph 401');
   });
 
+  it('answers 503 when the poll returns but its messages fail on our side (#819)', async () => {
+    pollMailbox.mockResolvedValue({
+      fetched: 2,
+      results: [
+        { result: { success: false, status: 502, error: 'Azure DevOps unavailable: 401' } },
+        { result: { success: false, status: 500, error: 'Failed to add comment to ticket: 401' } },
+      ],
+    });
+    vi.setSystemTime(later(STALE_AFTER_MS + 1000));
+    expect((await post()).status).toBe(200);
+    const res = await GET();
+    expect(res.status).toBe(503);
+    expect((await res.json()).health.state).toBe('failing');
+  });
+
+  it('stays 200 when the only failure is an unmapped sender', async () => {
+    pollMailbox.mockResolvedValue({
+      fetched: 2,
+      results: [
+        { result: { success: true, action: 'comment_added', ticketId: 1 } },
+        { result: { success: false, status: 400, error: 'No project mapping found' } },
+      ],
+    });
+    vi.setSystemTime(later(STALE_AFTER_MS + 1000));
+    await post();
+    const res = await GET();
+    expect(res.status).toBe(200);
+    expect((await res.json()).health.state).toBe('ok');
+  });
+
   it('stays 200 where inbound email is not configured', async () => {
     vi.stubEnv('MAIL_POLL_MAILBOX', '');
     vi.setSystemTime(later(STALE_AFTER_MS * 4));
     const res = await GET();
     expect(res.status).toBe(200);
     expect((await res.json()).health.state).toBe('disabled');
+  });
+});
+
+describe('pollHadServerFailures', () => {
+  const poll = (...results: Array<{ success: boolean; status?: number }>) => ({
+    results: results.map((result) => ({ result })),
+  });
+
+  it('is false for an empty poll and for successes', () => {
+    expect(pollHadServerFailures(poll())).toBe(false);
+    expect(pollHadServerFailures(poll({ success: true }))).toBe(false);
+  });
+
+  it("ignores a message's own 4xx problem", () => {
+    expect(pollHadServerFailures(poll({ success: false, status: 400 }))).toBe(false);
+  });
+
+  it('is true for any 5xx failure, even alongside successes', () => {
+    expect(pollHadServerFailures(poll({ success: true }, { success: false, status: 502 }))).toBe(
+      true
+    );
   });
 });

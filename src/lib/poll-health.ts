@@ -55,6 +55,25 @@ export function recordPollSuccess(at: Date = new Date()): void {
   r.failingSince = null;
 }
 
+/**
+ * Whether a poll that returned should still count as failing (#819).
+ *
+ * The poll answers 200 whenever it reached the mailbox, even if every message
+ * then failed. With an expired AZURE_DEVOPS_PAT that was every message, for
+ * days, while the poll looked healthy. A message failing on ZapDesk's side
+ * (status 500 or above: DevOps unavailable, a comment that could not be added,
+ * attachments that could not be listed) makes the poll a failure.
+ *
+ * A 4xx is the message's own problem, such as a sender with no project
+ * mapping. It stays unread and fails on every poll, so counting it would hold
+ * the alert on for one stray email.
+ */
+export function pollHadServerFailures(summary: {
+  results: Array<{ result: { success: boolean; status?: number } }>;
+}): boolean {
+  return summary.results.some(({ result }) => !result.success && (result.status ?? 500) >= 500);
+}
+
 export function recordPollFailure(at: Date = new Date()): void {
   const r = record();
   r.lastCheckedAt = at.getTime();
