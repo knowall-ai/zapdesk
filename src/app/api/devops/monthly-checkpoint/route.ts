@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { getServerSessionWithToken } from '@/lib/server-session';
 import { AzureDevOpsService, workItemToTicket } from '@/lib/devops';
 import { requestDevOpsOrg } from '@/lib/devops-org';
+import { DEFAULT_SLA_RESPONSE_HOURS, parseSLAResponseHoursFromDescription } from '@/lib/sla';
 import type {
   Ticket,
   TicketStatus,
@@ -73,8 +74,16 @@ export async function GET(request: Request) {
 
     const devopsService = new AzureDevOpsService(session.accessToken, requestDevOpsOrg(request));
 
-    // Fetch all tickets for the project
-    const workItems = await devopsService.getTickets(projectName);
+    // Fetch all tickets for the project, and the project itself: its description
+    // may set its own response threshold ("SLA Response: 8") (#130).
+    const [workItems, projects] = await Promise.all([
+      devopsService.getTickets(projectName),
+      devopsService.getProjects(),
+    ]);
+    const project = projects.find((p) => p.name.toLowerCase() === projectName.toLowerCase());
+    const slaResponseHours =
+      parseSLAResponseHoursFromDescription(project?.description || '') ??
+      DEFAULT_SLA_RESPONSE_HOURS;
 
     const organization: Organization = {
       id: projectName,
@@ -138,7 +147,12 @@ export async function GET(request: Request) {
     const relevantTickets = allTickets.filter((t) => relevantTicketIds.has(t.id));
 
     // Calculate KPIs
-    const kpis = calculateKPIs(ticketsInRange, ticketsResolvedInRange, allTickets);
+    const kpis = calculateKPIs(
+      ticketsInRange,
+      ticketsResolvedInRange,
+      allTickets,
+      slaResponseHours
+    );
 
     // Calculate trends (daily data points)
     const trends = calculateTrends(allTickets, startDate, endDate);
@@ -176,12 +190,13 @@ function requesterKey(ticket: Ticket): string {
 /**
  * Headline figures for the period: tickets created, resolved, pending and
  * open, average response and resolution times in hours, and the share of
- * tickets answered within the response SLA.
+ * tickets answered within `slaResponseHours`, the project's response SLA.
  */
 function calculateKPIs(
   ticketsCreated: Ticket[],
   ticketsResolved: Ticket[],
-  allTickets: Ticket[]
+  allTickets: Ticket[],
+  slaResponseHours: number
 ): MonthlyCheckpointStats['kpis'] {
   const unsolvedStatuses: TicketStatus[] = ['New', 'Open', 'In Progress'];
   const pendingStatuses: TicketStatus[] = ['Pending'];
@@ -210,9 +225,8 @@ function calculateKPIs(
       ? resolutionTimesHours.reduce((a, b) => a + b, 0) / resolutionTimesHours.length
       : 0;
 
-  // Calculate SLA compliance (assuming 24-hour response SLA)
-  const SLA_RESPONSE_HOURS = 24;
-  const ticketsWithinSLA = responseTimesHours.filter((h) => h <= SLA_RESPONSE_HOURS).length;
+  // SLA compliance against the project's response threshold (#130)
+  const ticketsWithinSLA = responseTimesHours.filter((h) => h <= slaResponseHours).length;
   const slaCompliancePercent =
     responseTimesHours.length > 0 ? (ticketsWithinSLA / responseTimesHours.length) * 100 : 0;
 
@@ -224,6 +238,7 @@ function calculateKPIs(
     avgResponseTimeHours: Math.round(avgResponseTimeHours * 10) / 10,
     avgResolutionTimeHours: Math.round(avgResolutionTimeHours * 10) / 10,
     slaCompliancePercent: Math.round(slaCompliancePercent),
+    slaResponseHours,
   };
 }
 
