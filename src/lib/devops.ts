@@ -38,6 +38,7 @@ import { historyFieldValue } from './history-values';
 // Server-only module, and devops.ts is too -- no client component imports it,
 // so pulling in the Graph helpers alongside the parser costs nothing here.
 import { extractRequesterEmail } from './email';
+import { fetchAllProjectPages } from './project-paging';
 import { ZENDESK_FILE_COMMENT, zendeskFileKey, zendeskFileTimes } from './zendesk-file-dates';
 import {
   getMitigationFieldRef,
@@ -840,16 +841,17 @@ export class AzureDevOpsService {
       return cached.data;
     }
 
-    const response = await fetch(`${this.baseUrl}/_apis/projects?api-version=7.0`, {
-      headers: this.headers,
-    });
-
-    if (!response.ok) {
-      throw new Error(`Failed to fetch projects: ${response.statusText}`);
-    }
-
-    const data = await response.json();
-    const projects: DevOpsProject[] = data.value;
+    // Every page, not just DevOps's default first 100 (#845)
+    const projects = await fetchAllProjectPages<DevOpsProject>(
+      `${this.baseUrl}/_apis/projects?api-version=7.0`,
+      async (pageUrl) => {
+        const response = await fetch(pageUrl, { headers: this.headers });
+        if (!response.ok) {
+          throw new Error(`Failed to fetch projects: ${response.statusText}`);
+        }
+        return response;
+      }
+    );
     // Tokens are refreshed hourly, so drop entries nobody can hit again
     for (const [entry, value] of projectListCache) {
       if (now - value.timestamp >= PROJECT_CACHE_TTL_MS) projectListCache.delete(entry);
@@ -4151,45 +4153,50 @@ async function fetchDomainMapFromDevOps(): Promise<Record<string, string>> {
     return {};
   }
 
-  let response: Response;
-  try {
-    response = await fetch(
-      `https://dev.azure.com/${encodeURIComponent(org)}/_apis/projects?api-version=7.0&$expand=description`,
-      {
-        headers: {
-          Authorization: `Basic ${Buffer.from(':' + pat).toString('base64')}`,
-          'Content-Type': 'application/json',
-          'X-TFS-FedAuthRedirect': 'Suppress',
-        },
-        redirect: 'manual',
+  // Every page, not just DevOps's default first 100 (#845); each page keeps
+  // the same headers and the same errors
+  const projects = await fetchAllProjectPages<{ name: string; description?: string }>(
+    `https://dev.azure.com/${encodeURIComponent(org)}/_apis/projects?api-version=7.0&$expand=description`,
+    async (pageUrl) => {
+      let response: Response;
+      try {
+        response = await fetch(pageUrl, {
+          headers: {
+            Authorization: `Basic ${Buffer.from(':' + pat).toString('base64')}`,
+            'Content-Type': 'application/json',
+            'X-TFS-FedAuthRedirect': 'Suppress',
+          },
+          redirect: 'manual',
+        });
+      } catch (error) {
+        throw new DevOpsApiError(
+          0,
+          `Could not reach Azure DevOps: ${error instanceof Error ? error.message : String(error)}`
+        );
       }
-    );
-  } catch (error) {
-    throw new DevOpsApiError(
-      0,
-      `Could not reach Azure DevOps: ${error instanceof Error ? error.message : String(error)}`
-    );
-  }
 
-  if (!response.ok) {
-    throw new DevOpsApiError(
-      response.status,
-      `Azure DevOps refused the project list (${response.status} ${response.statusText})`
-    );
-  }
-
-  let data: { value?: Array<{ name: string; description?: string }> };
-  try {
-    data = await response.json();
-  } catch {
-    throw new DevOpsApiError(
-      response.status,
-      'Azure DevOps answered the project list with something other than JSON (a sign-in page?)'
-    );
-  }
+      if (!response.ok) {
+        throw new DevOpsApiError(
+          response.status,
+          `Azure DevOps refused the project list (${response.status} ${response.statusText})`
+        );
+      }
+      return response;
+    },
+    async (response) => {
+      try {
+        return await response.json();
+      } catch {
+        throw new DevOpsApiError(
+          response.status,
+          'Azure DevOps answered the project list with something other than JSON (a sign-in page?)'
+        );
+      }
+    }
+  );
 
   const domainMap: Record<string, string> = {};
-  for (const project of data.value || []) {
+  for (const project of projects) {
     const domains = parseEmailDomainsFromDescription(project.description || '');
     for (const domain of domains) {
       domainMap[domain] = project.name;
@@ -4257,24 +4264,25 @@ async function fetchSLAMapFromDevOps(): Promise<Record<string, SLALevel>> {
   }
 
   try {
-    const response = await fetch(
+    // Every page, not just DevOps's default first 100 (#845)
+    const projects = await fetchAllProjectPages<{ name: string; description?: string }>(
       `https://dev.azure.com/${encodeURIComponent(org)}/_apis/projects?api-version=7.0&$expand=description`,
-      {
-        headers: {
-          Authorization: `Basic ${Buffer.from(':' + pat).toString('base64')}`,
-          'Content-Type': 'application/json',
-        },
+      async (pageUrl) => {
+        const response = await fetch(pageUrl, {
+          headers: {
+            Authorization: `Basic ${Buffer.from(':' + pat).toString('base64')}`,
+            'Content-Type': 'application/json',
+          },
+        });
+        if (!response.ok) {
+          throw new Error(`Failed to fetch projects: ${response.statusText}`);
+        }
+        return response;
       }
     );
-
-    if (!response.ok) {
-      throw new Error(`Failed to fetch projects: ${response.statusText}`);
-    }
-
-    const data = await response.json();
     const slaMap: Record<string, SLALevel> = {};
 
-    for (const project of data.value || []) {
+    for (const project of projects) {
       const slaLevel = parseSLAFromDescription(project.description || '');
       if (slaLevel) {
         slaMap[project.name] = slaLevel;
