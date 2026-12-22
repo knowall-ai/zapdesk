@@ -7,6 +7,7 @@
  * Server-only.
  */
 
+import { readReviewBatches } from './github-review-batches';
 import {
   gitHubUserToPerson,
   isOrgWildcard,
@@ -29,14 +30,15 @@ const MAX_PAGES = 3;
 /** Ceiling on pages of one pull request's reviews; beyond it the history is unknown. */
 const MAX_REVIEW_PAGES = 3;
 /**
- * Ceiling on pull requests whose reviews are read, newest first: one request
- * each, so a repository with hundreds open cannot spend the rate limit.
+ * Limit individual REST lookups to the newest unresolved PRs, even when
+ * the whole GraphQL request fails.
  */
-export const MAX_REVIEWED_PULL_REQUESTS = 100;
+const MAX_REST_REVIEW_READS = 100;
 const REVIEW_BATCH_SIZE = 8;
 
 /** An open pull request as the pulls and search endpoints describe it. */
 export interface GitHubOpenPullRequest {
+  node_id?: string;
   number: number;
   title: string;
   html_url: string;
@@ -178,9 +180,8 @@ interface Found {
 
 export interface GitHubOpenPullRequestOptions {
   /**
-   * Read who is reviewing each one (the newest `MAX_REVIEWED_PULL_REQUESTS`).
-   * Off for a count, which needs only the listing: reviews cost a request per
-   * pull request against the same rate limit as issues.
+   * Read who is reviewing each one.
+   * Off for a count, which needs only the listing.
    */
   withReviews?: boolean;
 }
@@ -264,18 +265,19 @@ export async function getGitHubOpenPullRequests(
 }
 
 /**
- * Read the reviews of the newest open pull requests, a few at a time. One
- * found through search is read whole first, since search leaves out who was
- * asked to review; its `pr` is replaced with the full one.
+ * Batch large lists, then use bounded REST reads for any missing reviews.
+ * For REST fallback, search results also need a detail read to get pending requests.
  */
 async function readReviews(
   found: Found[],
   reviews: Map<Found, GitHubReview[]>,
   partial: Set<Found>
 ): Promise<void> {
-  const newest = [...found]
+  if (found.length > MAX_REST_REVIEW_READS) await readReviewBatches(found, reviews);
+  const newest = found
+    .filter((item) => !reviews.has(item))
     .sort((a, b) => b.pr.created_at.localeCompare(a.pr.created_at))
-    .slice(0, MAX_REVIEWED_PULL_REQUESTS);
+    .slice(0, MAX_REST_REVIEW_READS);
   for (let i = 0; i < newest.length; i += REVIEW_BATCH_SIZE) {
     await Promise.all(
       newest.slice(i, i + REVIEW_BATCH_SIZE).map(async (item) => {
