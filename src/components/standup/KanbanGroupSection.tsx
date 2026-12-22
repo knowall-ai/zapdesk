@@ -18,7 +18,7 @@ import { kanbanCollision } from '@/lib/kanban-collision';
 import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { useDroppable } from '@dnd-kit/core';
 import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
-import { ChevronDown, ChevronRight, Info } from 'lucide-react';
+import { ChevronDown, ChevronRight, Info, Maximize2, Minimize2 } from 'lucide-react';
 import StandupKanbanCard from './StandupKanbanCard';
 import ActivitySummaryBar, { type PullRequestLoadState } from './ActivitySummaryBar';
 import { getColumnIcon, getColumnColor } from './columnConfig';
@@ -142,6 +142,7 @@ function DroppableColumn({
   recent,
   onItemClick,
   closedWindow,
+  hideAssignee = false,
 }: {
   name: string;
   category: string;
@@ -159,6 +160,8 @@ function DroppableColumn({
   onItemClick?: (item: StandupWorkItem) => void;
   /** How far back the Closed column reaches, for its hint (#6713). */
   closedWindow: ClosedWindow;
+  /** Leave the assignee off the cards: the group is one person's (#814). */
+  hideAssignee?: boolean;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: name, disabled: isBlocked });
   const color = getColumnColor(name, category);
@@ -224,6 +227,7 @@ function DroppableColumn({
               recent={recent?.has(item.id)}
               dimmed={fadeUnmarked && !highlights?.has(item.id) && !recent?.has(item.id)}
               onClick={onItemClick}
+              hideAssignee={hideAssignee}
             />
           ))}
         </SortableContext>
@@ -276,6 +280,15 @@ interface KanbanGroupSectionProps {
   activity?: GroupActivity;
   /** How far back the Closed column reaches (#6713). */
   closedWindow?: ClosedWindow;
+  /**
+   * Leave the assignee off every card. In Person view the group heading names
+   * them, so it only repeated on each card (#814).
+   */
+  hideCardAssignee?: boolean;
+  /** This group is shown on its own, filling the board (#814). It is open. */
+  maximised?: boolean;
+  /** Show this group on its own, or go back to every group. Omit for no button. */
+  onToggleMaximise?: () => void;
 }
 
 export default function KanbanGroupSection({
@@ -289,6 +302,9 @@ export default function KanbanGroupSection({
   onItemClick,
   activity,
   closedWindow = 'recent',
+  hideCardAssignee = false,
+  maximised = false,
+  onToggleMaximise,
 }: KanbanGroupSectionProps) {
   const columnNames = useMemo(() => columns.map((c) => c.name), [columns]);
   const summary = useMemo(() => summarizeGroup(columns), [columns]);
@@ -311,6 +327,9 @@ export default function KanbanGroupSection({
       writeGroupExpanded(sessionPositionStorage(), positionScope, groupName, next);
     }
   };
+  // A maximised group is always open: the point is to see its cards. Whether
+  // it was open on the grouped board is left as it was, for coming back (#814).
+  const isOpen = expanded || maximised;
   // On by default (#498), so cards with activity stand out straight away.
   const [highlighting, setHighlighting] = useState(true);
   // A group with no activity has nothing to light up, so nothing is dimmed.
@@ -324,7 +343,7 @@ export default function KanbanGroupSection({
   const toggleHighlight = () => {
     const next = !highlightOn;
     setHighlighting(next);
-    if (next && !expanded) toggleExpanded();
+    if (next && !isOpen) toggleExpanded();
   };
   const highlights = highlightOn ? activity?.summary.highlights : undefined;
   const recentHighlights = highlightOn ? activity?.summary.recent : undefined;
@@ -663,11 +682,14 @@ export default function KanbanGroupSection({
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pr-4 transition-colors hover:bg-white/5">
         <button
           onClick={toggleExpanded}
-          aria-expanded={expanded}
+          aria-expanded={isOpen}
+          // Nothing to collapse to while it is the only group on screen; the
+          // restore button beside it is the way back (#814).
+          disabled={maximised}
           className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2 p-4 text-left"
         >
           <span style={{ color: 'var(--text-muted)' }}>
-            {expanded ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
+            {isOpen ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
           </span>
 
           <h3 className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
@@ -711,10 +733,24 @@ export default function KanbanGroupSection({
             />
           </div>
         )}
+
+        {onToggleMaximise && (
+          <button
+            type="button"
+            onClick={onToggleMaximise}
+            aria-pressed={maximised}
+            aria-label={maximised ? 'Show all groups' : `Maximise ${groupName}`}
+            title={maximised ? 'Show all groups (Esc)' : `Show only ${groupName}`}
+            className="ml-auto rounded p-1.5 hover:bg-[var(--surface-hover)]"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            {maximised ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+          </button>
+        )}
       </div>
 
       {/* Kanban board */}
-      {expanded && totalItems > 0 && (
+      {isOpen && totalItems > 0 && (
         <div className="border-t" style={{ borderColor: 'var(--border)' }}>
           {isUpdating && (
             <div className="bg-brand text-brand-foreground px-4 py-1.5 text-center text-xs">
@@ -751,13 +787,16 @@ export default function KanbanGroupSection({
                     }
                     onItemClick={onItemClick}
                     closedWindow={closedWindow}
+                    hideAssignee={hideCardAssignee}
                   />
                 );
               })}
             </div>
 
             <DragOverlay>
-              {activeItem ? <StandupKanbanCard item={activeItem} isDragging /> : null}
+              {activeItem ? (
+                <StandupKanbanCard item={activeItem} isDragging hideAssignee={hideCardAssignee} />
+              ) : null}
             </DragOverlay>
           </DndContext>
         </div>
