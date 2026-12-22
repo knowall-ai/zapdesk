@@ -6,6 +6,7 @@ import { getGitHubTickets, gitHubTicketLabel, isGitHubSupportTicket } from '@/li
 import { gitHubAvailable, gitHubSourceFor } from '@/lib/github-source';
 import { gitHubPeopleFor } from '@/lib/github-people';
 import { filterTicketsByView } from '@/lib/ticket-views';
+import { uniqueNames } from '@/lib/unique-names';
 
 /**
  * GitHub issues as tickets, for the same views as /api/devops/tickets (#447).
@@ -91,7 +92,7 @@ export async function GET(request: NextRequest) {
       gitHubTicketLabel()
     );
 
-    const failedRepos = [...config.failed, ...failedReads];
+    const failedRepos = uniqueNames([...config.failed, ...failedReads]);
 
     // Only support tickets reach the Tickets views (#568). The Kanban boards
     // read their issues through /api/devops/standup, which is left alone, so
