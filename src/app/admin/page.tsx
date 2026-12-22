@@ -22,6 +22,7 @@ import { getSupportedTemplates, getTemplateConfig } from '@/config/process-templ
 // Type-only, so the server module never reaches the client bundle. Declaring
 // a second copy here would let the two drift the moment a field is added.
 import type { MailCredentialCheck } from '@/lib/mail-credentials';
+import type { PollHealth } from '@/lib/poll-health';
 
 interface EmailConfig {
   /** Present only when the config was fetched with `?verify=1`. */
@@ -38,8 +39,20 @@ interface EmailConfig {
     patConfigured: boolean;
     pollMailbox: string | null;
     pollConfigured: boolean;
+    /** When the mailbox was last checked (#807). Absent from older servers. */
+    pollHealth?: PollHealth;
     ready: boolean;
   };
+}
+
+/** "3 min ago" style age of an ISO time, or "never". */
+function ago(iso: string | null): string {
+  if (!iso) return 'never';
+  const minutes = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  return hours < 48 ? `${hours} h ago` : `${Math.round(hours / 24)} days ago`;
 }
 
 /** Admin settings for the organisation, including the email configuration. */
@@ -460,6 +473,28 @@ export default function AdminPage() {
                       <XCircle size={14} className="text-red-400" />
                     )}
                   </div>
+                  {emailConfig?.inbound.pollHealth &&
+                    emailConfig.inbound.pollHealth.state !== 'disabled' && (
+                      <div className="flex items-center justify-between">
+                        <span style={{ color: 'var(--text-muted)' }}>Mailbox last checked</span>
+                        <span
+                          className={
+                            emailConfig.inbound.pollHealth.state === 'ok'
+                              ? 'text-success'
+                              : 'text-red-400'
+                          }
+                          title={
+                            emailConfig.inbound.pollHealth.state === 'ok'
+                              ? undefined
+                              : 'No successful check for 15 minutes: the poller has stopped or is failing'
+                          }
+                        >
+                          {emailConfig.inbound.pollHealth.state === 'failing'
+                            ? `failing since ${ago(emailConfig.inbound.pollHealth.failingSince)}`
+                            : ago(emailConfig.inbound.pollHealth.lastSuccessAt)}
+                        </span>
+                      </div>
+                    )}
                   {emailConfig?.inbound.pollConfigured ? (
                     <p className="mt-2 text-xs" style={{ color: 'var(--text-muted)' }}>
                       Poll endpoint: <code className="text-xs">/api/email/poll</code> — drive from a
