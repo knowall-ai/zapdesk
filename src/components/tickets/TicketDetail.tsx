@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
 import { format } from 'date-fns';
 import {
   ArrowLeft,
@@ -248,7 +248,9 @@ export default function TicketDetail({
   const availableStates = loadedStates?.key === statesKey ? loadedStates.states : NO_STATES;
   const statesLoadFailed = loadedStates?.key === statesKey && loadedStates.failed;
   const statesKeyRef = useRef(statesKey);
-  useEffect(() => {
+  // Set in the commit, not a passive effect: an answer can land between the
+  // two, and must already see the new key to be dropped.
+  useLayoutEffect(() => {
     statesKeyRef.current = statesKey;
   }, [statesKey]);
   // The type and project a states request is out for. "Loading..." shows only

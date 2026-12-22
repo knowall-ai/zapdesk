@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { act, render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react';
+import { useLayoutEffect } from 'react';
+import { createRoot } from 'react-dom/client';
 import type { Ticket } from '@/types';
 
 /**
@@ -276,6 +278,57 @@ describe('TicketDetail status menu', () => {
       .getAllByRole('button')
       .map((b) => b.textContent);
     expect(options).toEqual(TASK_STATES.map((st) => st.name));
+  });
+
+  // As above, but the other type's answer lands in the gap between the switch
+  // back being committed and React's passive effects running. Outside act, so
+  // React schedules those effects as it does in the browser; the commit is held
+  // long enough that React yields before running them, and the answer's
+  // promise callbacks run in that gap.
+  it('keeps the held states when the old type answers before the effects run', async () => {
+    const actEnvironment = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
+      .IS_REACT_ACT_ENVIRONMENT;
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    let answerIssue: (r: Response) => void = () => {};
+    let answerOnCommit = false;
+    function Probe({ t }: { t: Partial<Ticket> }) {
+      useLayoutEffect(() => {
+        if (!answerOnCommit) return;
+        answerOnCommit = false;
+        answerIssue(new Response(JSON.stringify({ allStates: ISSUE_STATES }), { status: 200 }));
+        const until = performance.now() + 30;
+        while (performance.now() < until) {
+          // Hold the commit past the scheduler's frame.
+        }
+      });
+      return <TicketDetail ticket={ticket(t)} comments={[]} onStateChange={async () => {}} />;
+    }
+    try {
+      root.render(<Probe t={{}} />);
+      await vi.waitFor(() => stateButton());
+      fireEvent.click(stateButton());
+      await menu();
+
+      fetchMock.mockImplementationOnce(
+        () => new Promise<Response>((resolve) => (answerIssue = resolve))
+      );
+      root.render(<Probe t={{ workItemType: 'Issue', devOpsState: 'To Do' }} />);
+      await vi.waitFor(() => expect(statesCalls()).toHaveLength(2));
+
+      answerOnCommit = true;
+      root.render(<Probe t={{}} />);
+      await new Promise((r) => setTimeout(r, 50));
+
+      const options = within(await menu())
+        .getAllByRole('button')
+        .map((b) => b.textContent);
+      expect(options).toEqual(TASK_STATES.map((st) => st.name));
+    } finally {
+      root.unmount();
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
+        actEnvironment;
+    }
   });
 
   // Closed and reopened while nothing is loaded yet, the menu asks again for
