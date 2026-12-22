@@ -216,7 +216,23 @@ name, not a definition.
 |`/api/lightning/invoice`
 |POST
 |BOLT11 invoice for a zap: `{ lightningAddress, amountSats, ticketId? }` in, `{ invoice }` out. The server makes the LNURL-pay requests (see <<_lightning_invoices>>)
+
+|`/api/devops/team`
+|GET
+|Per-member workload and timing for the Team page; `?days=` limits the period. See <<_team_average_response_time>>
 |===
+
+[[_team_average_response_time]]
+=== Team Average Response Time
+
+The Team page's *Avg Response* column is measured, not estimated (#179).
+
+First response:: The earliest comment on the ticket that is public (not an `[Internal Note]`), by someone other than the requester (compared on email, or identity when either has none), and made at or after the ticket was created. When the work item records a first-response date itself (`Custom.FirstResponseDate` or `Microsoft.VSTS.Common.FirstResponseDate`), that date is used and no comments are read.
+Average:: The mean of creation-to-first-response over the member's assigned tickets in the selected period. Tickets with no reply yet are left out of the mean and shown under it as "N awaiting reply".
+Cost:: Reading a ticket's comments takes a few DevOps calls, so only the `TEAM_RESPONSE_TIME_SAMPLE` most recently created tickets are read per request (default 50, ten at a time, each with a 10-second limit). `0` turns measuring off.
+Fallback:: A ticket beyond the sample, whose comments could not be read, or with more comments than one page returns, is not measured. A member with no measured ticket but some unmeasured ones gets the old workload estimate, marked "(est.)".
+
+This does not change the SLA first-response figures (#129), which still use the work item's first-response date fields.
 
 == Security Considerations
 

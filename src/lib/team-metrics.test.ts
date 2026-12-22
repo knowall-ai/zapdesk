@@ -1,14 +1,18 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   calculateAvgResolutionTime,
-  calculateAvgResponseTime,
   calculateMemberStatus,
   calculateNeedsAttention,
+  collectResponseTimes,
+  estimateResponseTimeFromWorkload,
+  findFirstResponseAt,
+  formatResponseMinutes,
   getIntEnv,
   isInternalUser,
+  summariseResponseTimes,
   teamThresholds,
 } from './team-metrics';
-import type { Ticket, TicketStatus } from '@/types';
+import type { Ticket, TicketComment, TicketStatus } from '@/types';
 
 const THRESHOLD_VARS = [
   'TEAM_THRESHOLD_NEEDS_ATTENTION_PENDING',
@@ -155,13 +159,197 @@ describe('calculateMemberStatus', () => {
   });
 });
 
-describe('calculateAvgResponseTime', () => {
+describe('estimateResponseTimeFromWorkload', () => {
   it('bands by workload', () => {
-    expect(calculateAvgResponseTime({ ticketsAssigned: 0 })).toBe('< 2 hours');
-    expect(calculateAvgResponseTime({ ticketsAssigned: 5 })).toBe('< 2 hours');
-    expect(calculateAvgResponseTime({ ticketsAssigned: 6 })).toBe('2-4 hours');
-    expect(calculateAvgResponseTime({ ticketsAssigned: 10 })).toBe('2-4 hours');
-    expect(calculateAvgResponseTime({ ticketsAssigned: 11 })).toBe('> 4 hours');
+    expect(estimateResponseTimeFromWorkload({ ticketsAssigned: 0 })).toBe('< 2 hours');
+    expect(estimateResponseTimeFromWorkload({ ticketsAssigned: 5 })).toBe('< 2 hours');
+    expect(estimateResponseTimeFromWorkload({ ticketsAssigned: 6 })).toBe('2-4 hours');
+    expect(estimateResponseTimeFromWorkload({ ticketsAssigned: 10 })).toBe('2-4 hours');
+    expect(estimateResponseTimeFromWorkload({ ticketsAssigned: 11 })).toBe('> 4 hours');
+  });
+});
+
+// Response time (#179), all with fictional people and fixed clocks.
+const created = new Date('2026-03-02T09:00:00Z');
+const at = (minutesAfter: number) => new Date(created.getTime() + minutesAfter * 60 * 1000);
+const alex = { id: 'id-alex', displayName: 'Alex Morgan', email: 'alex.morgan@example.com' };
+const sam = { id: 'id-sam', displayName: 'Sam Taylor', email: 'sam.taylor@contoso.example.com' };
+
+const comment = (
+  author: TicketComment['author'],
+  minutesAfter: number,
+  isInternal = false
+): TicketComment => ({
+  id: minutesAfter,
+  author,
+  content: 'Fictional comment',
+  createdAt: at(minutesAfter),
+  isInternal,
+});
+
+const responseTicket = (over: Partial<Ticket> = {}): Ticket =>
+  ({
+    id: 1,
+    workItemId: 1,
+    project: 'Contoso',
+    createdAt: created,
+    requester: { id: 'id-sam', displayName: 'Sam Taylor', email: 'sam.taylor@contoso.example.com' },
+    assignee: alex,
+    ...over,
+  }) as unknown as Ticket;
+
+describe('findFirstResponseAt', () => {
+  it('takes the earliest public comment by someone other than the requester', () => {
+    const comments = [comment(alex, 90), comment(alex, 30), comment(sam, 5)];
+    expect(findFirstResponseAt(responseTicket(), comments)).toEqual(at(30));
+  });
+
+  it('ignores the requester, matching email case-insensitively', () => {
+    const shouting = { ...sam, email: 'SAM.TAYLOR@CONTOSO.EXAMPLE.COM' };
+    expect(findFirstResponseAt(responseTicket(), [comment(shouting, 10)])).toBeUndefined();
+  });
+
+  it('falls back to identity id when an email is missing', () => {
+    const samNoEmail = { ...sam, email: '' };
+    expect(findFirstResponseAt(responseTicket(), [comment(samNoEmail, 10)])).toBeUndefined();
+    const alexNoEmail = { ...alex, email: '' };
+    expect(findFirstResponseAt(responseTicket(), [comment(alexNoEmail, 10)])).toEqual(at(10));
+  });
+
+  it('ignores internal notes, which the customer never sees', () => {
+    const comments = [comment(alex, 10, true), comment(alex, 60)];
+    expect(findFirstResponseAt(responseTicket(), comments)).toEqual(at(60));
+  });
+
+  it('ignores comments dated before the ticket was created', () => {
+    expect(findFirstResponseAt(responseTicket(), [comment(alex, -5)])).toBeUndefined();
+  });
+
+  it('returns undefined when nobody has replied', () => {
+    expect(findFirstResponseAt(responseTicket(), [])).toBeUndefined();
+  });
+
+  it('prefers a first-response date recorded on the work item', () => {
+    const ticket = responseTicket({ firstResponseAt: at(15) });
+    expect(findFirstResponseAt(ticket, [comment(alex, 5)])).toEqual(at(15));
+  });
+});
+
+describe('collectResponseTimes', () => {
+  const byAssignee = (t: Ticket) => t.assignee?.email;
+  const minutes = (n: number) => n * 60 * 1000;
+
+  it('tallies response times per member and counts tickets with no reply', async () => {
+    const replied = responseTicket({ id: 1 });
+    const silent = responseTicket({ id: 2 });
+    const read = vi.fn(async (t: Ticket) => ({
+      comments: t.id === 1 ? [comment(alex, 45)] : [comment(sam, 3)],
+      complete: true,
+    }));
+
+    const tallies = await collectResponseTimes([replied, silent], byAssignee, read, 10);
+
+    expect(tallies.get(alex.email)).toEqual({ timesMs: [minutes(45)], awaiting: 1, unmeasured: 0 });
+  });
+
+  it('uses a recorded first-response date without reading comments', async () => {
+    const read = vi.fn();
+    const tallies = await collectResponseTimes(
+      [responseTicket({ firstResponseAt: at(20) })],
+      byAssignee,
+      read,
+      10
+    );
+    expect(read).not.toHaveBeenCalled();
+    expect(tallies.get(alex.email)?.timesMs).toEqual([minutes(20)]);
+  });
+
+  it('reads only the most recently created tickets, up to the limit', async () => {
+    const older = responseTicket({ id: 1, createdAt: new Date('2026-01-05T09:00:00Z') });
+    const newer = responseTicket({ id: 2 });
+    const read = vi.fn(async () => ({ comments: [comment(alex, 10)], complete: true }));
+
+    const tallies = await collectResponseTimes([older, newer], byAssignee, read, 1);
+
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith(newer);
+    expect(tallies.get(alex.email)).toEqual({ timesMs: [minutes(10)], awaiting: 0, unmeasured: 1 });
+  });
+
+  it('counts failed and partial reads as unmeasured, not as no reply', async () => {
+    const failing = responseTicket({ id: 1 });
+    const partial = responseTicket({ id: 2 });
+    const read = vi.fn(async (t: Ticket) => {
+      if (t.id === 1) throw new Error('DevOps unavailable');
+      return { comments: [comment(alex, 10)], complete: false };
+    });
+
+    const tallies = await collectResponseTimes([failing, partial], byAssignee, read, 10);
+
+    expect(tallies.get(alex.email)).toEqual({ timesMs: [], awaiting: 0, unmeasured: 2 });
+  });
+
+  it('skips tickets without a key', async () => {
+    const read = vi.fn();
+    const tallies = await collectResponseTimes(
+      [responseTicket({ assignee: undefined })],
+      byAssignee,
+      read,
+      10
+    );
+    expect(read).not.toHaveBeenCalled();
+    expect(tallies.size).toBe(0);
+  });
+});
+
+describe('summariseResponseTimes', () => {
+  const hours = (n: number) => n * hour;
+
+  it('averages measured tickets and reports those awaiting a reply separately', () => {
+    const summary = summariseResponseTimes(
+      { timesMs: [hours(1), hours(3)], awaiting: 2, unmeasured: 1 },
+      { ticketsAssigned: 20 }
+    );
+    expect(summary).toEqual({
+      avgResponseTime: '2h',
+      avgResponseMinutes: 120,
+      respondedTickets: 2,
+      awaitingFirstResponse: 2,
+      estimated: false,
+    });
+  });
+
+  it('falls back to the workload estimate when nothing could be measured', () => {
+    const summary = summariseResponseTimes(
+      { timesMs: [], awaiting: 0, unmeasured: 3 },
+      { ticketsAssigned: 11 }
+    );
+    expect(summary.avgResponseTime).toBe('> 4 hours');
+    expect(summary.estimated).toBe(true);
+    expect(summary.avgResponseMinutes).toBeUndefined();
+  });
+
+  it('shows "-" when every ticket was read and none has a reply yet', () => {
+    const summary = summariseResponseTimes(
+      { timesMs: [], awaiting: 4, unmeasured: 0 },
+      { ticketsAssigned: 4 }
+    );
+    expect(summary).toMatchObject({ avgResponseTime: '-', awaitingFirstResponse: 4 });
+    expect(summary.estimated).toBe(false);
+  });
+
+  it('shows "-" for a member with no tickets', () => {
+    expect(summariseResponseTimes(undefined, { ticketsAssigned: 0 }).avgResponseTime).toBe('-');
+  });
+});
+
+describe('formatResponseMinutes', () => {
+  it('renders at the largest unit that fits', () => {
+    expect(formatResponseMinutes(0.5)).toBe('< 1m');
+    expect(formatResponseMinutes(45)).toBe('45m');
+    expect(formatResponseMinutes(150)).toBe('3h');
+    expect(formatResponseMinutes(2 * 24 * 60)).toBe('2d');
+    expect(formatResponseMinutes(14 * 24 * 60)).toBe('2w');
   });
 });
 

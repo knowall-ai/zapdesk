@@ -534,11 +534,27 @@ export interface TeamMember extends User {
    */
   weeklyTrend?: string;
   /**
-   * An estimate from workload, not a measurement: `"< 2 hours"`,
-   * `"2-4 hours"` or `"> 4 hours"`, by how many tickets are assigned.
-   * ZapDesk does not record first-response times yet (#179).
+   * Mean time from creation to first response of the member's assigned
+   * tickets (#179). The first response is the earliest public comment (not an
+   * internal note) by someone other than the requester, or the work item's
+   * recorded first-response date when it has one. Tickets with no reply yet
+   * are left out and counted in `awaitingFirstResponse`. Given in the largest
+   * unit that fits: `"< 1m"`, `"45m"`, `"3h"`, `"2d"` or `"1w"`.
+   *
+   * When none of the member's tickets could be measured (comments unreadable,
+   * or beyond the `TEAM_RESPONSE_TIME_SAMPLE` cap) this falls back to a
+   * workload estimate (`"< 2 hours"`, `"2-4 hours"`, `"> 4 hours"`) and
+   * `avgResponseTimeEstimated` is true. `"-"` when there is nothing to average.
    */
   avgResponseTime: string;
+  /** `avgResponseTime` in whole minutes, for sorting. Absent unless measured. */
+  avgResponseMinutes?: number;
+  /** Tickets the response-time mean was taken over. */
+  respondedTickets?: number;
+  /** Tickets read in full that have had no response yet; not in the mean. */
+  awaitingFirstResponse?: number;
+  /** True when `avgResponseTime` is the workload estimate, not a measurement. */
+  avgResponseTimeEstimated?: boolean;
   /**
    * Mean time from creation to resolution of the member's resolved tickets
    * that have a resolution date (`resolvedAt`); those without one are left
