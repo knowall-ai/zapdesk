@@ -12,7 +12,17 @@ changes.
 * *Inbound*: a scheduler outside the app (a Logic App, see
   <<Scheduling the Poll>>) calls ZapDesk once a minute; ZapDesk polls the
   support mailbox via Microsoft Graph, ingests each unread message, then
-  marks it as read.
+  marks it as read and tags it with the Outlook category `ZapDesk`. The
+  category, not the read flag, records what ZapDesk has logged: an email with
+  it is never logged again, even if someone marks it unread. With
+  `MAIL_POLL_SINCE` set, an email someone opened in Outlook before ZapDesk
+  polled is still logged (see <<Environment Variables>>).
+  Emails that already have the category are skipped, and the poll reads on
+  past them so they never hide older mail. Each poll reads the newest page
+  and then a few more pages from where the last poll stopped, working down
+  the list and starting again from the top at the end. That position is kept
+  in memory: a restart only starts the scan again from the top.
+  Of the emails it picks, it logs the oldest first.
 * *Outbound*: confirmations, agent replies, status-change notifications and
   title/priority update notifications go out via Microsoft Graph `sendMail`
   from the same support mailbox.
@@ -43,7 +53,7 @@ Create or reuse one Azure AD app with these *Application* permissions:
 |Outbound — confirmations, agent replies, status and title/priority updates
 
 |`Mail.ReadWrite`
-|Inbound — list unread mail and flag-as-read after processing
+|Inbound — list mail, then mark it read and tag it `ZapDesk` after processing
 |===
 
 [IMPORTANT]
@@ -88,6 +98,12 @@ EMAIL_WEBHOOK_SECRET=<random ≥32 chars>
 
 # Mailbox ZapDesk polls for inbound mail
 MAIL_POLL_MAILBOX=support@yourdomain.com
+
+# Optional: also log emails received after this time that someone opened
+# (marked read) before ZapDesk polled, at most 7 days back. Set it to the time
+# this version is deployed, so emails logged before the ZapDesk category
+# existed are not logged twice. Unset, only unread mail is polled.
+MAIL_POLL_SINCE=2026-12-18T12:00:00Z
 
 # Outbound sender (usually the same mailbox)
 MAIL_FROM=support@yourdomain.com
@@ -163,7 +179,7 @@ x-webhook-secret: <EMAIL_WEBHOOK_SECRET>
 * Use the custom domain, never the `*.azurewebsites.net` hostname: the App
   Service only accepts traffic through Front Door (see `SETUP.adoc`).
 * Allow at least 90 seconds for a response. A poll works through up to 25
-  unread messages, one at a time, before it answers, and there is no overall
+  messages, one at a time, before it answers, and there is no overall
   deadline. If the caller gives up first, the poll carries on in the app
   regardless.
 * `200` returns a summary: `mailbox`, `fetched`, `ingested`, `failed` and a
@@ -325,6 +341,9 @@ The new title is shown in the email's list of changes.
 
 |Poll returns `MAIL_POLL_MAILBOX not configured`
 |Set the `MAIL_POLL_MAILBOX` env var on App Service and restart.
+
+|A customer's email is in the support Inbox, marked read, but not on the ticket
+|Someone opened it in Outlook before ZapDesk polled. Mark it unread and the next poll logs it. To stop this happening, set `MAIL_POLL_SINCE` (see <<Environment Variables>>); ZapDesk then logs any read email without the `ZapDesk` category from the last 7 days.
 
 |Graph returns 403 on list / sendMail
 |`Mail.ReadWrite` / `Mail.Send` not granted with admin consent on the mail app, or the Application Access Policy is excluding the mailbox.
