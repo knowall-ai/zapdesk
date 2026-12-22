@@ -1,8 +1,11 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
 import {
+  EXPORT_UNSAFE_CHARS,
   ZENDESK_FILE_COMMENT,
   importedStamp,
   linkedFileNames,
+  zendeskFileKey,
   zendeskFileTimes,
 } from './zendesk-file-dates';
 import { AzureDevOpsService, attachmentsFromRelations, hasZendeskFiles } from './devops';
@@ -45,6 +48,45 @@ describe('importedStamp', () => {
   it('is null for an ordinary comment', () => {
     expect(importedStamp('<p>Thanks, that worked.</p>')).toBeNull();
   });
+
+  // #821: the time is the opening header's, never one quoted later in the body.
+  it('reads the opening description header, not a comment header it quotes', () => {
+    const html =
+      '<p><em>Imported from Zendesk #28 &middot; created 2025-11-13 07:40 UTC</em></p>' +
+      `<blockquote>${header('2025-11-10 09:00')}</blockquote>`;
+    expect(importedStamp(html)?.toISOString()).toBe('2025-11-13T07:40:00.000Z');
+  });
+
+  it('reads the opening comment header, not a description header it quotes', () => {
+    const html =
+      header('2025-11-17 10:46') +
+      '<blockquote><p><em>Imported from Zendesk #28 &middot; created 2025-11-13 07:40 UTC</em></p></blockquote>';
+    expect(importedStamp(html)?.toISOString()).toBe('2025-11-17T10:46:00.000Z');
+  });
+
+  it('is null for a comment that only quotes an imported header', () => {
+    expect(
+      importedStamp(`<p>See below.</p><blockquote>${header('2025-11-10 09:00')}</blockquote>`)
+    ).toBeNull();
+  });
+});
+
+describe('zendeskFileKey', () => {
+  it('rewrites a name as the export saves it, trimmed and lower-cased', () => {
+    expect(zendeskFileKey(' Report:Final?.PDF ')).toBe('report_final_.pdf');
+    expect(zendeskFileKey('report_final.pdf')).toBe('report_final.pdf');
+  });
+
+  // The exporter is a plain .mjs script, so its rewrite is mirrored here; this
+  // keeps the two in step.
+  it('uses the same characters as scripts/zendesk-export.mjs', () => {
+    const exporter = readFileSync('scripts/zendesk-export.mjs', 'utf8');
+    const match = exporter.match(/\$\{a\.file_name\}`\.replace\(\/(.+?)\/g, '_'\)/);
+    expect(match?.[1]).toBe(EXPORT_UNSAFE_CHARS.source);
+    const importer = readFileSync('scripts/zendesk-import.ts', 'utf8');
+    // The importer uploads the saved basename without the attachment ID prefix.
+    expect(importer).toContain("path.basename(a.file).replace(/^\\d+-/, '')");
+  });
 });
 
 describe('linkedFileNames', () => {
@@ -84,6 +126,19 @@ describe('zendeskFileTimes', () => {
       link('b.pdf'), // no header: not an imported comment
     ]);
     expect([...times.keys()]).toEqual(['a.pdf']);
+  });
+
+  it('drops two names the import saves under one name, linked at different times', () => {
+    const times = zendeskFileTimes([
+      header('2025-11-17 10:46') + link('report%3Afinal.pdf'),
+      header('2025-11-18 09:35') + link('report_final.pdf'),
+    ]);
+    expect(times.size).toBe(0);
+  });
+
+  it('keys a linked name by the name the import saved it under', () => {
+    const times = zendeskFileTimes([header('2025-11-17 10:46') + link('report%3Afinal.pdf')]);
+    expect([...times.keys()]).toEqual(['report_final.pdf']);
   });
 });
 
@@ -130,6 +185,25 @@ describe('attachmentsFromRelations with imported comments', () => {
     const [a] = attachmentsFromRelations(
       { relations: [relation('image.png', ZENDESK_FILE_COMMENT)] },
       null
+    );
+    expect(a.createdAt?.toISOString()).toBe('2025-12-05T08:36:22.000Z');
+  });
+
+  it('dates a file whose name the import rewrote by the comment that links it', () => {
+    const [a] = attachmentsFromRelations(
+      { relations: [relation('report_final.pdf', ZENDESK_FILE_COMMENT)] },
+      [header('2025-11-17 10:46') + link('report%3Afinal.pdf')]
+    );
+    expect(a.createdAt?.toISOString()).toBe('2025-11-17T10:46:00.000Z');
+  });
+
+  it('keeps the DevOps date when two linked names became the same file name', () => {
+    const [a] = attachmentsFromRelations(
+      { relations: [relation('report_final.pdf', ZENDESK_FILE_COMMENT)] },
+      [
+        header('2025-11-17 10:46') + link('report%3Afinal.pdf'),
+        header('2025-11-18 09:35') + link('report_final.pdf'),
+      ]
     );
     expect(a.createdAt?.toISOString()).toBe('2025-12-05T08:36:22.000Z');
   });
