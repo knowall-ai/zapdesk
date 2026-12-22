@@ -24,6 +24,7 @@ const open = (props: Partial<React.ComponentProps<typeof TicketDialogShell>> = {
       {...props}
     >
       <p>Body</p>
+      <button type="button">Body button</button>
     </TicketDialogShell>
   );
 
@@ -173,6 +174,67 @@ describe('focus', () => {
 
     unmount();
     expect(focus).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * Keyboard focus stays inside the open dialog, and the page behind is inert
+ * (#664). Before, Tab walked past the close button onto the board and the
+ * organisation switcher behind a dialog that told a screen reader they were
+ * unavailable.
+ */
+describe('focus is kept inside', () => {
+  const withPage = () => {
+    const page = document.createElement('button');
+    page.textContent = 'Organisation switcher';
+    document.body.appendChild(page);
+    return page;
+  };
+
+  it('wraps Tab from the last control back to the first', () => {
+    const page = withPage();
+    try {
+      open();
+      const close = screen.getByRole('button', { name: 'Close' });
+      const body = screen.getByRole('button', { name: 'Body button' });
+      body.focus();
+
+      const browserMoved = fireEvent.keyDown(body, { key: 'Tab' });
+
+      expect(browserMoved).toBe(false);
+      expect(document.activeElement).toBe(close);
+    } finally {
+      page.remove();
+    }
+  });
+
+  it('wraps Shift+Tab from the first control to the last', () => {
+    open();
+    const close = screen.getByRole('button', { name: 'Close' });
+    close.focus();
+
+    fireEvent.keyDown(close, { key: 'Tab', shiftKey: true });
+
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Body button' }));
+  });
+
+  it('makes the page behind inert while open, and not after', () => {
+    const page = withPage();
+    try {
+      const { unmount } = open();
+      expect(page.hasAttribute('inert')).toBe(true);
+      unmount();
+      expect(page.hasAttribute('inert')).toBe(false);
+    } finally {
+      page.remove();
+    }
+  });
+
+  it('leaves the backdrop clickable', () => {
+    const onClose = vi.fn();
+    open({ onClose });
+    const backdrop = screen.getByRole('dialog').previousElementSibling as HTMLElement;
+    expect(backdrop.closest('[inert]')).toBeNull();
   });
 });
 

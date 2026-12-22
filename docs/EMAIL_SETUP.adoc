@@ -21,8 +21,11 @@ changes.
   past them so they never hide older mail. Each poll reads the newest page
   and then a few more pages from where the last poll stopped, working down
   the list and starting again from the top at the end. That position is kept
-  in memory: a restart only starts the scan again from the top.
-  Of the emails it picks, it logs the oldest first.
+  in memory: a restart only starts the scan again from the top. Read mail
+  from before the 7-day window is never logged, even from a page the scan
+  resumes on. Of the emails it picks, it logs the oldest first. Just before
+  tagging an email, ZapDesk reads its categories again and adds `ZapDesk` to
+  those, so a category someone changes in Outlook meanwhile is kept.
 * *Outbound*: confirmations, agent replies, status-change notifications and
   title/priority update notifications go out via Microsoft Graph `sendMail`
   from the same support mailbox.
@@ -250,9 +253,11 @@ records each poll itself (#807):
   `stale` (no poll for 15 minutes), `failing` (polls run but fail) or
   `disabled` (inbound email not configured). It answers *503* for `stale`
   and `failing`, and `200` otherwise. It gives times only, never the error
-  or the mailbox address.
+  or the full mailbox address.
 * The admin page shows *Mailbox last checked* under Inbound (Mailbox Poll),
-  in red once it is stale or failing.
+  in red once it is stale or failing. It also shows the full *From* and
+  *Mailbox* addresses (#733), to signed-in users of an approved organisation
+  only; `GET /api/email/poll` masks the mailbox.
 
 To be told, add an availability test in the App Service's Application
 Insights (*Availability* > *Add Standard test*): URL
