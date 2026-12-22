@@ -811,6 +811,41 @@ export interface ProjectInstallation {
   repos?: string[];
 }
 
+/** The last change queued for each project's link on this server, by org/project. */
+const projectLinkQueues = new Map<string, Promise<void>>();
+
+/**
+ * Run a change to a project's GitHub link only after every change to the same
+ * link already started on this server has finished (#743). Azure DevOps has no
+ * lock or version check for project properties, so two saves at once could
+ * each read the link, both find it unchanged, and the later write overwrite
+ * the earlier one. Queued, the second save reads what the first wrote and is
+ * refused (409) as a change made in between. Different projects never wait
+ * for each other. Other servers are not covered: there the fresh read just
+ * before each write still catches all but a change landing in that one gap.
+ */
+export async function withProjectLinkLock<T>(
+  org: string,
+  projectId: string,
+  change: () => Promise<T>
+): Promise<T> {
+  const key = `${org.toLowerCase()}/${projectId.toLowerCase()}`;
+  const previous = projectLinkQueues.get(key) ?? Promise.resolve();
+  const run = previous.then(change);
+  // The next change waits for this one to finish, whether it worked or not
+  const done = run.then(
+    () => undefined,
+    () => undefined
+  );
+  projectLinkQueues.set(key, done);
+  try {
+    return await run;
+  } finally {
+    // Nothing queued behind it: forget the project, so the map does not grow
+    if (projectLinkQueues.get(key) === done) projectLinkQueues.delete(key);
+  }
+}
+
 function propertiesUrl(org: string, projectId: string): string {
   return `https://dev.azure.com/${encodeURIComponent(org)}/_apis/projects/${encodeURIComponent(projectId)}/properties`;
 }
