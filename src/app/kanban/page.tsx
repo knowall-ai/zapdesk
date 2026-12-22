@@ -16,6 +16,7 @@ import {
 import { toast } from 'sonner';
 import { isGitHubItem } from '@/lib/github-kanban';
 import { gitHubTruncationMessage } from '@/lib/github-truncation';
+import { gitHubLoadWarning } from '@/lib/github-load-warning';
 import Link from 'next/link';
 import { RefreshCw, FolderOpen, User, Radio } from 'lucide-react';
 import { MainLayout } from '@/components/layout';
@@ -402,12 +403,15 @@ function StandupPageContent() {
         loadedKeyRef.current = key;
         setStandupData(data);
         setBoardLoadedAt(Date.now());
-        if (data.failedGitHubRepos?.length) {
+        // Says why when the GitHub App was removed or suspended on GitHub (#735)
+        const gitHubFailure = gitHubLoadWarning(
+          data.failedGitHubRepos ?? [],
+          data.gitHubAppProblems ?? []
+        );
+        if (gitHubFailure) {
           // Fixed id, so a repository that keeps failing does not stack a
           // message on every live-update tick.
-          toast.warning(`Could not load GitHub issues from ${data.failedGitHubRepos.join(', ')}`, {
-            id: 'kanban-github-failed',
-          });
+          toast.warning(gitHubFailure, { id: 'kanban-github-failed' });
         }
         const truncation = gitHubTruncationMessage(data.truncatedGitHubRepos ?? []);
         if (truncation) toast.warning(truncation, { id: 'kanban-github-truncated' });

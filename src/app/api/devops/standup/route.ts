@@ -250,6 +250,7 @@ export async function GET(request: NextRequest) {
     let projects = devOpsProjects;
     let failedGitHubRepos: string[] = [];
     let truncatedGitHubRepos: string[] = [];
+    let gitHubAppProblems: GitHubSource['problems'] = [];
     if (includeGitHub && gitHubAvailable()) {
       let gitHubConfig: GitHubSource | null = null;
       try {
@@ -290,6 +291,7 @@ export async function GET(request: NextRequest) {
         projects = addGitHubTicketsToStandup(devOpsProjects, displayColumns, boardTickets);
         failedGitHubRepos = uniqueNames([...gitHubConfig.failed, ...gitHub.failedRepos]);
         truncatedGitHubRepos = gitHub.truncatedRepos;
+        gitHubAppProblems = gitHubConfig.problems;
       } catch (error) {
         console.error('Error adding GitHub issues to the standup board:', error);
         failedGitHubRepos = gitHubConfig
@@ -316,6 +318,7 @@ export async function GET(request: NextRequest) {
       allowedStatesByProjectType: statesByProjectType,
       ...(failedGitHubRepos.length > 0 ? { failedGitHubRepos } : {}),
       ...(truncatedGitHubRepos.length > 0 ? { truncatedGitHubRepos } : {}),
+      ...(gitHubAppProblems.length > 0 ? { gitHubAppProblems } : {}),
       summary: {
         columnCounts,
         projectCount: projects.length,
