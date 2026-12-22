@@ -47,9 +47,50 @@ const CATCH_UP_PAGE = 100;
  * `listUnhandled`), so handled mail still takes up room in each page; reading
  * on through `@odata.nextLink` stops a page full of it hiding older mail. The
  * bound keeps one poll from running unbounded: 8 x 25 unread and 5 x 100
- * catch-up messages.
+ * catch-up messages. Where a poll stops, the next one carries on.
  */
 const MAX_LIST_PAGES = { unread: 8, catchUp: 5 } as const;
+
+type ScanList = keyof typeof MAX_LIST_PAGES;
+
+/**
+ * Where each list's scan stopped, so the next poll carries on from there
+ * rather than from the top (see `listUnhandled`).
+ *
+ * `query` identifies what was being listed; a saved position for a different
+ * query (another mailbox, or a changed `MAIL_POLL_SINCE`) is not used.
+ */
+interface ScanCursor {
+  query: string;
+  nextLink: string;
+  savedAt: number;
+}
+
+/**
+ * A saved position older than this is dropped and the scan starts again.
+ * Polls run every minute, so a fresh one is never near it.
+ */
+const SCAN_CURSOR_MAX_AGE_MS = 60 * 60 * 1000;
+
+const SCAN_CURSORS_KEY = Symbol.for('zapdesk.emailPoll.scanCursors');
+
+/**
+ * Kept in memory on `globalThis`, so it survives Next.js module reloads. The
+ * app runs as a single instance; a restart only starts the scan again from the
+ * top, which still makes progress, so nothing needs storing elsewhere.
+ */
+function scanCursors(): Map<ScanList, ScanCursor> {
+  const g = globalThis as typeof globalThis & {
+    [SCAN_CURSORS_KEY]?: Map<ScanList, ScanCursor>;
+  };
+  g[SCAN_CURSORS_KEY] ??= new Map();
+  return g[SCAN_CURSORS_KEY];
+}
+
+/** Forget every saved scan position. For tests. */
+export function resetScanCursors(): void {
+  scanCursors().clear();
+}
 
 const SELECT = 'id,subject,from,uniqueBody,receivedDateTime,categories';
 
@@ -265,7 +306,7 @@ async function listUnread(token: string, mailbox: string): Promise<GraphMessage[
     `&$select=${SELECT}` +
     `&$orderby=receivedDateTime desc` +
     `&$top=${MAX_PER_POLL}`;
-  return listUnhandled(token, url, MAX_LIST_PAGES.unread);
+  return listUnhandled(token, url, MAX_LIST_PAGES.unread, { list: 'unread', query: url });
 }
 
 /**
@@ -283,7 +324,12 @@ async function listReceivedSince(
     `&$select=${SELECT}` +
     `&$orderby=receivedDateTime desc` +
     `&$top=${CATCH_UP_PAGE}`;
-  return listUnhandled(token, url, MAX_LIST_PAGES.catchUp);
+  // The start moves on every poll once `MAIL_POLL_SINCE` is over a week old,
+  // so the saved position is tied to the mailbox and the setting, not the URL.
+  return listUnhandled(token, url, MAX_LIST_PAGES.catchUp, {
+    list: 'catchUp',
+    query: `${mailbox}|${process.env.MAIL_POLL_SINCE ?? ''}`,
+  });
 }
 
 /**
@@ -298,23 +344,68 @@ async function listReceivedSince(
  * stopping at the first page let 25 handled messages that were marked unread
  * again (or 100 newer handled ones in the catch-up window) hide older mail on
  * every poll.
+ *
+ * A poll reads page 1, then carries on from where the last poll stopped (the
+ * saved `@odata.nextLink`), for at most `maxPages` pages in all. So each poll
+ * looks further down the list until it reaches the end, then starts again from
+ * the top. However much handled mail there is, older mail is reached within
+ * a few polls.
  */
 async function listUnhandled(
   token: string,
   firstUrl: string,
-  maxPages: number
+  maxPages: number,
+  scan: { list: ScanList; query: string }
 ): Promise<GraphMessage[]> {
-  const found: GraphMessage[] = [];
-  let url: string | undefined = firstUrl;
-  for (let page = 0; url && page < maxPages && found.length < MAX_PER_POLL; page++) {
-    const { messages, nextLink } = await listMessages(token, url);
-    found.push(...messages.filter((m) => !isHandled(m)));
-    url = nextLink;
+  const store = scanCursors();
+  const unhandled = (messages: GraphMessage[]) => messages.filter((m) => !isHandled(m));
+
+  // Page 1 every time, so fresh mail is never held up behind a deep scan.
+  const first = await listMessages(token, firstUrl);
+  const found = unhandled(first.messages);
+  if (!first.nextLink) {
+    store.delete(scan.list); // The whole list fits on one page: nothing deeper.
+    return found.slice(0, MAX_PER_POLL);
   }
-  if (url && found.length < MAX_PER_POLL) {
-    console.warn(
-      `[Poll] read ${maxPages} pages of mail ZapDesk has mostly handled; older mail waits for a later poll`
-    );
+  if (found.length >= MAX_PER_POLL) return found.slice(0, MAX_PER_POLL);
+
+  // Carry on where the last poll stopped, if it stopped part-way through.
+  let url: string | undefined = first.nextLink;
+  let fromCursor = false;
+  const saved = store.get(scan.list);
+  if (
+    saved &&
+    saved.query === scan.query &&
+    Date.now() - saved.savedAt < SCAN_CURSOR_MAX_AGE_MS &&
+    saved.nextLink.startsWith(`${GRAPH_BASE_URL}/`)
+  ) {
+    url = saved.nextLink;
+    fromCursor = true;
+  }
+
+  for (let pages = 1; url && pages < maxPages && found.length < MAX_PER_POLL; pages++) {
+    let page: { messages: GraphMessage[]; nextLink?: string };
+    try {
+      page = await listMessages(token, url);
+    } catch (err) {
+      if (!fromCursor) throw err;
+      // A saved link Graph no longer accepts: start the scan again from page 2.
+      console.warn(`[Poll] saved ${scan.list} scan position failed; starting again:`, err);
+      fromCursor = false;
+      url = first.nextLink;
+      continue;
+    }
+    fromCursor = false;
+    found.push(...unhandled(page.messages));
+    url = page.nextLink;
+  }
+
+  if (url) {
+    // Not at the end of the list: the next poll picks up from here.
+    store.set(scan.list, { query: scan.query, nextLink: url, savedAt: Date.now() });
+  } else {
+    // Reached the end: the next scan starts again from the top.
+    store.delete(scan.list);
   }
   return found.slice(0, MAX_PER_POLL);
 }

@@ -15,7 +15,10 @@ const ingestEmail = vi.fn(async (_email: IngestedEmail) => ({
 vi.mock('./email', () => ({ getMailGraphToken: async () => 'token' }));
 vi.mock('./email-ingest', () => ({ ingestEmail: (email: IngestedEmail) => ingestEmail(email) }));
 
-const { pollMailbox, catchUpStart, HANDLED_CATEGORY } = await import('./email-poll');
+const { pollMailbox, catchUpStart, resetScanCursors, HANDLED_CATEGORY } =
+  await import('./email-poll');
+
+beforeEach(() => resetScanCursors());
 
 const MAILBOX = 'support@example.com';
 
@@ -383,12 +386,22 @@ describe('pollMailbox — handled mail does not hide older mail', () => {
         receivedDateTime: new Date(Date.now() - i * 1000).toISOString(),
       })
     );
+  const handledPages = (count: number, size: number) =>
+    Array.from({ length: count }, (_, p) => handled(size, `p${p}`));
+
+  /** The page number a list request asked for: 0 for the first request. */
+  const pageOf = (u: string) => Number(/[?&]page=(\d+)/.exec(u)?.[1] ?? 0);
 
   /**
    * Each list is served as pages: the first request gets page 0, and each
-   * page links to the next with `@odata.nextLink`, as Graph does.
+   * page links to the next with `@odata.nextLink`, as Graph does. The arrays
+   * are read on every request, so a test can change them between polls.
    */
-  function stubPages(unread: unknown[][], recent: unknown[][], nextBase = GRAPH) {
+  function stubPages(
+    unread: unknown[][],
+    recent: unknown[][],
+    { nextBase = GRAPH, fail = (_u: string): boolean => false } = {}
+  ) {
     const lists: string[] = [];
     vi.stubGlobal(
       'fetch',
@@ -398,12 +411,15 @@ describe('pollMailbox — handled mail does not hide older mail', () => {
           return { ok: true, status: 200, json: async () => ({ value: [] }) } as Response;
         }
         lists.push(u);
-        const pages =
-          u.includes('list=recent') || u.includes('receivedDateTime ge ') ? recent : unread;
-        const name = pages === recent ? 'recent' : 'unread';
-        const page = Number(/[?&]page=(\d+)/.exec(u)?.[1] ?? 0);
+        if (fail(u)) {
+          return { ok: false, status: 400, text: async () => 'bad skip' } as Response;
+        }
+        const isRecent = u.includes('list=recent') || u.includes('receivedDateTime ge ');
+        const pages = isRecent ? recent : unread;
+        const page = pageOf(u);
         const body: Record<string, unknown> = { value: pages[page] ?? [] };
         if (page + 1 < pages.length) {
+          const name = isRecent ? 'recent' : 'unread';
           body['@odata.nextLink'] = `${nextBase}/users/x/messages?list=${name}&page=${page + 1}`;
         }
         return { ok: true, status: 200, json: async () => body } as Response;
@@ -412,13 +428,24 @@ describe('pollMailbox — handled mail does not hide older mail', () => {
     return lists;
   }
 
+  /** Poll until `id` is logged, returning how many polls it took (max 10). */
+  async function pollsUntilLogged(id: string) {
+    for (let poll = 1; poll <= 10; poll++) {
+      const summary = await pollMailbox(MAILBOX);
+      if (summary.results.some((r) => r.messageId === id)) return poll;
+    }
+    return Infinity;
+  }
+
   beforeEach(() => {
     ingestEmail.mockClear();
+    resetScanCursors();
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
   });
 
   it('reads past a page of handled mail marked unread again', async () => {
@@ -448,20 +475,110 @@ describe('pollMailbox — handled mail does not hide older mail', () => {
     expect(summary.results[0].messageId).toBe('read-older');
   });
 
-  it('stops after a fixed number of pages so one poll is bounded', async () => {
+  it('reads at most 8 unread pages in one poll', async () => {
     vi.stubEnv('MAIL_POLL_SINCE', '');
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const lists = stubPages(
-      Array.from({ length: 20 }, (_, p) => handled(25, `p${p}`)),
-      []
-    );
+    const lists = stubPages(handledPages(20, 25), []);
 
     const summary = await pollMailbox(MAILBOX);
 
     expect(lists).toHaveLength(8);
     expect(summary.fetched).toBe(0);
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('8 pages'));
-    warn.mockRestore();
+  });
+
+  it('reaches unread mail beyond the 8-page limit over later polls', async () => {
+    vi.stubEnv('MAIL_POLL_SINCE', '');
+    const unread = handledPages(20, 25);
+    unread[18] = [message({ id: 'deep-unread', receivedDateTime: '2026-01-01T00:00:00Z' })];
+    const lists = stubPages(unread, []);
+
+    // Poll 1 reads pages 0-7, poll 2 page 0 then 8-14, poll 3 page 0 then 15-19.
+    expect(await pollsUntilLogged('deep-unread')).toBe(3);
+    expect(lists.length).toBeLessThanOrEqual(3 * 8);
+  });
+
+  it('reaches catch-up mail beyond the 5-page limit over later polls', async () => {
+    vi.stubEnv('MAIL_POLL_SINCE', new Date(Date.now() - 60 * 60 * 1000).toISOString());
+    const recent = handledPages(12, 100);
+    recent[10] = [
+      message({
+        id: 'deep-read',
+        isRead: true,
+        receivedDateTime: new Date(Date.now() - 50 * 60 * 1000).toISOString(),
+      }),
+    ];
+    stubPages([[]], recent);
+
+    // Poll 1 reads pages 0-4, poll 2 page 0 then 5-8, poll 3 page 0 then 9-11.
+    expect(await pollsUntilLogged('deep-read')).toBe(3);
+  });
+
+  it('starts again from the top once it reaches the end of the list', async () => {
+    vi.stubEnv('MAIL_POLL_SINCE', '');
+    const lists = stubPages(handledPages(10, 25), []);
+
+    await pollMailbox(MAILBOX); // pages 0-7
+    await pollMailbox(MAILBOX); // page 0, then 8-9: the end
+    lists.length = 0;
+    await pollMailbox(MAILBOX);
+
+    expect(lists.map(pageOf)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it('starts again from page 2 when Graph rejects the saved position', async () => {
+    vi.stubEnv('MAIL_POLL_SINCE', '');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let rejectSaved = false;
+    const lists = stubPages(handledPages(20, 25), [], {
+      fail: (u) => rejectSaved && pageOf(u) === 8,
+    });
+
+    await pollMailbox(MAILBOX);
+    rejectSaved = true;
+    lists.length = 0;
+    const summary = await pollMailbox(MAILBOX);
+
+    expect(summary.failed).toBe(0);
+    expect(lists.map(pageOf)).toEqual([0, 8, 1, 2, 3, 4, 5, 6]);
+  });
+
+  it('drops a saved position more than an hour old', async () => {
+    vi.stubEnv('MAIL_POLL_SINCE', '');
+    const lists = stubPages(handledPages(20, 25), []);
+
+    await pollMailbox(MAILBOX);
+    const later = Date.now() + 61 * 60 * 1000;
+    vi.spyOn(Date, 'now').mockReturnValue(later);
+    lists.length = 0;
+    await pollMailbox(MAILBOX);
+
+    expect(lists.map(pageOf)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it('still logs fresh mail on page 1 while a deep scan is under way', async () => {
+    vi.stubEnv('MAIL_POLL_SINCE', '');
+    const unread = handledPages(20, 25);
+    const lists = stubPages(unread, []);
+
+    await pollMailbox(MAILBOX);
+    unread[0] = [message({ id: 'fresh', receivedDateTime: new Date().toISOString() })];
+    lists.length = 0;
+    const summary = await pollMailbox(MAILBOX);
+
+    expect(summary.results.map((r) => r.messageId)).toEqual(['fresh']);
+    expect(lists.map(pageOf)).toEqual([0, 8, 9, 10, 11, 12, 13, 14]);
+  });
+
+  it('does not reuse a saved position after MAIL_POLL_SINCE changes', async () => {
+    vi.stubEnv('MAIL_POLL_SINCE', new Date(Date.now() - 60 * 60 * 1000).toISOString());
+    const lists = stubPages([[]], handledPages(12, 100));
+
+    await pollMailbox(MAILBOX);
+    vi.stubEnv('MAIL_POLL_SINCE', new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString());
+    lists.length = 0;
+    await pollMailbox(MAILBOX);
+
+    const catchUp = lists.filter((u) => !u.includes('isRead eq false') && !u.includes('unread'));
+    expect(catchUp.map(pageOf)).toEqual([0, 1, 2, 3, 4]);
   });
 
   it('stops reading once it has 25 emails to log', async () => {
@@ -496,7 +613,9 @@ describe('pollMailbox — handled mail does not hide older mail', () => {
 
   it('does not follow a next link that leaves Microsoft Graph', async () => {
     vi.stubEnv('MAIL_POLL_SINCE', '');
-    const lists = stubPages([handled(25, 'h'), [message()]], [], 'https://attacker.example.com');
+    const lists = stubPages([handled(25, 'h'), [message()]], [], {
+      nextBase: 'https://attacker.example.com',
+    });
 
     await pollMailbox(MAILBOX);
 

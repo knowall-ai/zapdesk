@@ -18,7 +18,10 @@ changes.
   `MAIL_POLL_SINCE` set, an email someone opened in Outlook before ZapDesk
   polled is still logged (see <<Environment Variables>>).
   Emails that already have the category are skipped, and the poll reads on
-  past them (a few pages at most per poll), so they never hide older mail.
+  past them so they never hide older mail. Each poll reads the newest page
+  and then a few more pages from where the last poll stopped, working down
+  the list and starting again from the top at the end. That position is kept
+  in memory: a restart only starts the scan again from the top.
   Of the emails it picks, it logs the oldest first.
 * *Outbound*: confirmations, agent replies, status-change notifications and
   title/priority update notifications go out via Microsoft Graph `sendMail`
