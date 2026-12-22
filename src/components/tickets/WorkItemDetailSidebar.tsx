@@ -17,6 +17,7 @@ import type { WorkItemActions } from '@/hooks/useWorkItemActions';
 import Avatar from '../common/Avatar';
 import PriorityIndicator from '../common/PriorityIndicator';
 import { useClickOutside } from '@/hooks';
+import { useTagSaves } from '@/hooks/useTagSaves';
 import { assigneeIdentity } from '@/lib/assignee';
 import { useCallback, useRef, useState } from 'react';
 import EffortHoursField from './EffortHoursField';
@@ -68,17 +69,17 @@ export default function WorkItemDetailSidebar({
 }: WorkItemDetailSidebarProps) {
   const [newTag, setNewTag] = useState('');
   const [isAddingTag, setIsAddingTag] = useState(false);
-  const [isSavingTags, setIsSavingTags] = useState(false);
-  // Read synchronously, so a blur that lands in the same tick as Enter cannot
-  // save the tag a second time before the state above re-renders (#747).
-  const savingTagsRef = useRef(false);
+  // One tag change at a time, so a chip removed while a typed tag is still
+  // saving is kept too (#833).
+  const { isSavingTags, isBusy, saveTags } = useTagSaves(workItem.tags || [], onTagsChange);
   // Set by Escape, so the blur that follows cancels rather than saves.
   const discardTagRef = useRef(false);
 
   const tagsEditable = canEditTags && !!onTagsChange;
 
   const handleAddTag = async () => {
-    if (!onTagsChange || savingTagsRef.current) return;
+    // A second add while one is saving is the blur after Enter (#747).
+    if (!onTagsChange || isBusy()) return;
     const tag = newTag.trim();
     if (!tag) {
       setIsAddingTag(false);
@@ -90,18 +91,11 @@ export default function WorkItemDetailSidebar({
       setIsAddingTag(false);
       return;
     }
-    savingTagsRef.current = true;
-    setIsSavingTags(true);
-    try {
-      await onTagsChange([...currentTags, tag]);
+    // On failure the caller has already shown the error. The text stays in
+    // the field, so the tag can be tried again rather than retyped.
+    if (await saveTags((current) => [...current, tag])) {
       setNewTag('');
       setIsAddingTag(false);
-    } catch {
-      // The caller has already shown the error. The text stays in the field,
-      // so the tag can be tried again rather than retyped.
-    } finally {
-      savingTagsRef.current = false;
-      setIsSavingTags(false);
     }
   };
 
@@ -111,21 +105,13 @@ export default function WorkItemDetailSidebar({
     setNewTag('');
   };
 
-  const handleRemoveTag = async (tagToRemove: string) => {
-    if (!onTagsChange || savingTagsRef.current) return;
+  const handleRemoveTag = (tagToRemove: string) => {
     // Prevent removing the "ticket" tag
     if (tagToRemove.toLowerCase() === 'ticket') return;
-    const currentTags = workItem.tags || [];
-    savingTagsRef.current = true;
-    setIsSavingTags(true);
-    try {
-      await onTagsChange(currentTags.filter((t) => t !== tagToRemove));
-    } catch {
-      // The caller has already shown the error; the chip stays.
-    } finally {
-      savingTagsRef.current = false;
-      setIsSavingTags(false);
-    }
+    // Waits for a save already running -- the typed tag the click's blur
+    // saves -- and removes the chip from the tags that save left (#833). On
+    // failure the caller has already shown the error; the chip stays.
+    void saveTags((current) => current.filter((t) => t !== tagToRemove));
   };
   const closeAssigneeDropdown = useCallback(() => {
     actions.setIsAssigneeDropdownOpen(false);
@@ -465,8 +451,9 @@ export default function WorkItemDetailSidebar({
               {tagsEditable && tag.toLowerCase() !== 'ticket' && (
                 <button
                   type="button"
+                  // Not disabled while saving: the blur that saves a typed tag
+                  // lands before this click, and a disabled button drops it (#833).
                   onClick={() => handleRemoveTag(tag)}
-                  disabled={isSavingTags}
                   className="ml-0.5 rounded-full transition-colors hover:bg-[var(--surface)]"
                   style={{ color: 'var(--text-muted)', cursor: 'pointer' }}
                   title={`Remove tag "${tag}"`}
