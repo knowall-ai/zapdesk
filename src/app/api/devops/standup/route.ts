@@ -10,6 +10,7 @@ import { gitHubAvailable, gitHubSourceFor, type GitHubSource } from '@/lib/githu
 import { gitHubPeopleFor } from '@/lib/github-people';
 import { addGitHubTicketsToStandup, boardGitHubTickets } from '@/lib/github-kanban';
 import { closedWindowEndDay, closedWindowStartDay, parseClosedWindow } from '@/lib/closed-window';
+import { uniqueNames } from '@/lib/unique-names';
 import type {
   StandupData,
   StandupWorkItem,
@@ -287,12 +288,12 @@ export async function GET(request: NextRequest) {
           closedWindowEndDay(targetDate)
         );
         projects = addGitHubTicketsToStandup(devOpsProjects, displayColumns, boardTickets);
-        failedGitHubRepos = [...gitHubConfig.failed, ...gitHub.failedRepos];
+        failedGitHubRepos = uniqueNames([...gitHubConfig.failed, ...gitHub.failedRepos]);
         truncatedGitHubRepos = gitHub.truncatedRepos;
       } catch (error) {
         console.error('Error adding GitHub issues to the standup board:', error);
         failedGitHubRepos = gitHubConfig
-          ? Object.values(gitHubConfig.projectRepos).flat()
+          ? uniqueNames(Object.values(gitHubConfig.projectRepos).flat())
           : ['GitHub'];
       }
     }
