@@ -366,32 +366,56 @@ export default function TicketDetail({
   const [newTagInput, setNewTagInput] = useState('');
   const [isAddingTag, setIsAddingTag] = useState(false);
   const [isSavingTags, setIsSavingTags] = useState(false);
+  // Read synchronously, so a blur that lands in the same tick as Enter cannot
+  // save the tag a second time before the state above re-renders (#828).
+  const savingTagsRef = useRef(false);
+  // Set by Escape, so the blur that follows cancels rather than saves.
+  const discardTagRef = useRef(false);
 
   const handleAddTag = async () => {
+    if (!onTagsChange || savingTagsRef.current) return;
     const tag = newTagInput.trim();
-    if (!tag || !onTagsChange || isSavingTags) return;
+    if (!tag) {
+      setIsAddingTag(false);
+      return;
+    }
     if (ticket.tags.includes(tag)) {
       setNewTagInput('');
       setIsAddingTag(false);
       return;
     }
+    savingTagsRef.current = true;
     setIsSavingTags(true);
     try {
       await onTagsChange([...ticket.tags, tag]);
       setNewTagInput('');
       setIsAddingTag(false);
+    } catch {
+      // The caller has already shown the error. The text stays in the field,
+      // so the tag can be tried again rather than retyped.
     } finally {
+      savingTagsRef.current = false;
       setIsSavingTags(false);
     }
   };
 
+  const cancelAddTag = () => {
+    discardTagRef.current = true;
+    setIsAddingTag(false);
+    setNewTagInput('');
+  };
+
   const handleRemoveTag = async (tagToRemove: string) => {
-    if (!onTagsChange || isSavingTags) return;
+    if (!onTagsChange || savingTagsRef.current) return;
     if (tagToRemove.toLowerCase() === 'ticket') return;
+    savingTagsRef.current = true;
     setIsSavingTags(true);
     try {
       await onTagsChange(ticket.tags.filter((t) => t !== tagToRemove));
+    } catch {
+      // The caller has already shown the error; the chip stays.
     } finally {
+      savingTagsRef.current = false;
       setIsSavingTags(false);
     }
   };
@@ -2233,11 +2257,24 @@ export default function TicketDetail({
                           value={newTagInput}
                           onChange={(e) => setNewTagInput(e.target.value)}
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleAddTag();
+                            if (e.key === 'Enter') void handleAddTag();
                             if (e.key === 'Escape') {
-                              setIsAddingTag(false);
-                              setNewTagInput('');
+                              // Escape cancels the tag and nothing else: it
+                              // stops here, so no page-level Escape handler
+                              // acts on it too.
+                              e.stopPropagation();
+                              cancelAddTag();
                             }
+                          }}
+                          // Only Enter used to save. A tag typed and then left --
+                          // clicking elsewhere, or navigating away -- was dropped
+                          // without a word, so it never reached DevOps (#828).
+                          onBlur={() => {
+                            if (discardTagRef.current) {
+                              discardTagRef.current = false;
+                              return;
+                            }
+                            void handleAddTag();
                           }}
                           placeholder="New tag..."
                           autoFocus
@@ -2260,7 +2297,11 @@ export default function TicketDetail({
                       </div>
                     ) : (
                       <button
-                        onClick={() => setIsAddingTag(true)}
+                        type="button"
+                        onClick={() => {
+                          discardTagRef.current = false;
+                          setIsAddingTag(true);
+                        }}
                         className="flex items-center gap-0.5 rounded px-2 py-0.5 text-xs transition-colors hover:bg-[var(--surface-hover)]"
                         style={{
                           color: 'var(--color-brand)',
