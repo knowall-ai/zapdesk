@@ -6,6 +6,7 @@ import {
   recordPollFailure,
   recordPollSuccess,
   resetPollHealth,
+  startPollHealthClock,
 } from './poll-health';
 
 const pollMailbox = vi.fn();
@@ -171,5 +172,27 @@ describe('pollHadServerFailures', () => {
     expect(pollHadServerFailures(poll({ success: true }, { success: false, status: 502 }))).toBe(
       true
     );
+  });
+});
+
+describe('startPollHealthClock', () => {
+  it('starts the grace period at app start, not at the first request', () => {
+    delete (globalThis as Record<symbol, unknown>)[Symbol.for('zapdesk.pollHealth')];
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(t0);
+      startPollHealthClock();
+      // First look comes 20 minutes later: already stale, not a fresh 15 minutes.
+      expect(pollHealth(true, later(20 * 60 * 1000)).state).toBe('stale');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not reset a clock that is already running', () => {
+    resetPollHealth(t0);
+    recordPollSuccess(t0);
+    startPollHealthClock();
+    expect(pollHealth(true, later(60_000)).lastSuccessAt).toBe(t0.toISOString());
   });
 });

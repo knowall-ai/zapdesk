@@ -48,6 +48,18 @@ function record(): PollRecord {
   return store[KEY];
 }
 
+/**
+ * Start the clock at server start, from `src/instrumentation.ts`.
+ *
+ * Route modules load on their first request, so without this the grace
+ * period would count from the first poll or status check rather than from
+ * app start, and a poller that never ran would read `ok` for 15 minutes
+ * after someone first looked.
+ */
+export function startPollHealthClock(): void {
+  record();
+}
+
 export function recordPollSuccess(at: Date = new Date()): void {
   const r = record();
   r.lastCheckedAt = at.getTime();
