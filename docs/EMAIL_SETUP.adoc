@@ -240,6 +240,32 @@ failed call (non-`200`, timeout) and a poll that reports failed messages. A
 mailbox that has stopped being drained looks exactly like a mailbox with
 nothing in it.
 
+=== Alerting When the Poller Stops
+
+A *Runs Failed* alert says nothing when the Logic App is disabled or deleted,
+or its trigger stops firing: there are no runs to fail. ZapDesk therefore
+records each poll itself (#807):
+
+* `GET /api/email/poll` (no secret needed) returns `health.state`: `ok`,
+  `stale` (no poll for 15 minutes), `failing` (polls run but fail) or
+  `disabled` (inbound email not configured). It answers *503* for `stale`
+  and `failing`, and `200` otherwise. It gives times only, never the error
+  or the mailbox address.
+* The admin page shows *Mailbox last checked* under Inbound (Mailbox Poll),
+  in red once it is stale or failing.
+
+To be told, add an availability test in the App Service's Application
+Insights (*Availability* > *Add Standard test*): URL
+`https://<your-zapdesk>/api/email/poll`, every 5 minutes, *Expected status
+code* `200`. Then add an alert rule on it that emails the support team.
+After a restart the clock starts again, so a poller that never comes back
+still turns the check red within 15 minutes.
+
+The record is kept in the app's memory. With more than one App Service
+instance, each one reports only the polls it served, so the check can show
+`stale` on an instance the scheduler didn't reach; keep the app on one
+instance, or alert only after several failed checks in a row.
+
 === Run Exactly One Poller
 
 Whichever you pick, *run exactly one*. Each poll lists unread messages and
@@ -309,6 +335,9 @@ The new title is shown in the email's list of changes.
 
 |Poll returns `401 Invalid webhook secret`
 |`EMAIL_WEBHOOK_SECRET` mismatch between the GitHub secret and App Service.
+
+|Admin page shows *Mailbox last checked* in red, or `GET /api/email/poll` answers 503
+|`stale`: no accepted poll for 15 minutes. Check the Logic App is enabled, its trigger is running, and its runs get `200`, not `401` (a changed `EMAIL_WEBHOOK_SECRET`); see <<Setting Up the Logic App>>. `failing`: polls arrive but fail; the app log (`[Poll] failed for ...`) gives the reason, e.g. an expired mail app secret.
 
 |Poll returns `MAIL_POLL_MAILBOX not configured`
 |Set the `MAIL_POLL_MAILBOX` env var on App Service and restart.

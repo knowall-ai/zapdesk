@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerSessionWithToken } from '@/lib/server-session';
 import { isEmailConfigured, mailGraphCredentials } from '@/lib/email';
 import { pollMailboxFromEnv } from '@/lib/email-poll';
+import { pollHealth } from '@/lib/poll-health';
 import { verifyMailCredentials, type MailCredentialCheck } from '@/lib/mail-credentials';
 
 /**
@@ -56,6 +57,8 @@ export async function GET(request: NextRequest) {
         patConfigured,
         pollMailbox: pollMailbox ? pollMailbox.replace(/^[^@]+/, '***') : null,
         pollConfigured: Boolean(pollMailbox && webhookConfigured && patConfigured && outboundReady),
+        // When the mailbox was last checked, so a stopped poller shows (#807).
+        pollHealth: pollHealth(Boolean(pollMailbox && webhookConfigured)),
         ready: webhookConfigured && patConfigured,
       },
     });
