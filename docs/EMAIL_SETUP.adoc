@@ -17,6 +17,9 @@ changes.
   it is never logged again, even if someone marks it unread. With
   `MAIL_POLL_SINCE` set, an email someone opened in Outlook before ZapDesk
   polled is still logged (see <<Environment Variables>>).
+  Emails that already have the category are skipped, and the poll reads on
+  past them (a few pages at most per poll), so they never hide older mail.
+  Of the emails it picks, it logs the oldest first.
 * *Outbound*: confirmations, agent replies, status-change notifications and
   title/priority update notifications go out via Microsoft Graph `sendMail`
   from the same support mailbox.
@@ -173,7 +176,7 @@ x-webhook-secret: <EMAIL_WEBHOOK_SECRET>
 * Use the custom domain, never the `*.azurewebsites.net` hostname: the App
   Service only accepts traffic through Front Door (see `SETUP.adoc`).
 * Allow at least 90 seconds for a response. A poll works through up to 25
-  unread messages, one at a time, before it answers, and there is no overall
+  messages, one at a time, before it answers, and there is no overall
   deadline. If the caller gives up first, the poll carries on in the app
   regardless.
 * `200` returns a summary: `mailbox`, `fetched`, `ingested`, `failed` and a

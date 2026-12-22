@@ -372,3 +372,135 @@ describe('pollMailbox — what counts as already logged (#804)', () => {
     expect(catchUpStart('next tuesday', now)).toBeNull();
   });
 });
+
+describe('pollMailbox — handled mail does not hide older mail', () => {
+  const GRAPH = 'https://graph.microsoft.com/v1.0';
+  const handled = (n: number, prefix: string) =>
+    Array.from({ length: n }, (_, i) =>
+      message({
+        id: `${prefix}-${i}`,
+        categories: [HANDLED_CATEGORY],
+        receivedDateTime: new Date(Date.now() - i * 1000).toISOString(),
+      })
+    );
+
+  /**
+   * Each list is served as pages: the first request gets page 0, and each
+   * page links to the next with `@odata.nextLink`, as Graph does.
+   */
+  function stubPages(unread: unknown[][], recent: unknown[][], nextBase = GRAPH) {
+    const lists: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const u = String(url);
+        if (init?.method === 'PATCH' || u.includes('/attachments')) {
+          return { ok: true, status: 200, json: async () => ({ value: [] }) } as Response;
+        }
+        lists.push(u);
+        const pages =
+          u.includes('list=recent') || u.includes('receivedDateTime ge ') ? recent : unread;
+        const name = pages === recent ? 'recent' : 'unread';
+        const page = Number(/[?&]page=(\d+)/.exec(u)?.[1] ?? 0);
+        const body: Record<string, unknown> = { value: pages[page] ?? [] };
+        if (page + 1 < pages.length) {
+          body['@odata.nextLink'] = `${nextBase}/users/x/messages?list=${name}&page=${page + 1}`;
+        }
+        return { ok: true, status: 200, json: async () => body } as Response;
+      })
+    );
+    return lists;
+  }
+
+  beforeEach(() => {
+    ingestEmail.mockClear();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it('reads past a page of handled mail marked unread again', async () => {
+    vi.stubEnv('MAIL_POLL_SINCE', '');
+    const older = message({ id: 'older-1', receivedDateTime: '2026-01-01T00:00:00Z' });
+    const lists = stubPages([handled(25, 'h'), [older]], []);
+
+    const summary = await pollMailbox(MAILBOX);
+
+    expect(lists).toHaveLength(2);
+    expect(summary.ingested).toBe(1);
+    expect(summary.results[0].messageId).toBe('older-1');
+  });
+
+  it('reads past 100 newer handled emails in the catch-up window', async () => {
+    vi.stubEnv('MAIL_POLL_SINCE', new Date(Date.now() - 60 * 60 * 1000).toISOString());
+    const older = message({
+      id: 'read-older',
+      isRead: true,
+      receivedDateTime: new Date(Date.now() - 30 * 60 * 1000).toISOString(),
+    });
+    stubPages([[]], [handled(100, 'h'), [older]]);
+
+    const summary = await pollMailbox(MAILBOX);
+
+    expect(summary.ingested).toBe(1);
+    expect(summary.results[0].messageId).toBe('read-older');
+  });
+
+  it('stops after a fixed number of pages so one poll is bounded', async () => {
+    vi.stubEnv('MAIL_POLL_SINCE', '');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const lists = stubPages(
+      Array.from({ length: 20 }, (_, p) => handled(25, `p${p}`)),
+      []
+    );
+
+    const summary = await pollMailbox(MAILBOX);
+
+    expect(lists).toHaveLength(8);
+    expect(summary.fetched).toBe(0);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('8 pages'));
+    warn.mockRestore();
+  });
+
+  it('stops reading once it has 25 emails to log', async () => {
+    vi.stubEnv('MAIL_POLL_SINCE', '');
+    const fresh = Array.from({ length: 25 }, (_, i) =>
+      message({ id: `new-${i}`, receivedDateTime: new Date(Date.now() - i * 1000).toISOString() })
+    );
+    const lists = stubPages([fresh, [message({ id: 'next-page' })]], []);
+
+    const summary = await pollMailbox(MAILBOX);
+
+    expect(lists).toHaveLength(1);
+    expect(summary.fetched).toBe(25);
+  });
+
+  it('logs the emails it picked oldest first', async () => {
+    vi.stubEnv('MAIL_POLL_SINCE', '');
+    stubPages(
+      [
+        [
+          message({ id: 'reply', receivedDateTime: '2026-12-18T10:05:00Z' }),
+          message({ id: 'first', receivedDateTime: '2026-12-18T10:00:00Z' }),
+        ],
+      ],
+      []
+    );
+
+    const summary = await pollMailbox(MAILBOX);
+
+    expect(summary.results.map((r) => r.messageId)).toEqual(['first', 'reply']);
+  });
+
+  it('does not follow a next link that leaves Microsoft Graph', async () => {
+    vi.stubEnv('MAIL_POLL_SINCE', '');
+    const lists = stubPages([handled(25, 'h'), [message()]], [], 'https://attacker.example.com');
+
+    await pollMailbox(MAILBOX);
+
+    expect(lists).toHaveLength(1);
+    expect(ingestEmail).not.toHaveBeenCalled();
+  });
+});

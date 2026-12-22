@@ -41,6 +41,16 @@ export const CATCH_UP_DAYS = 7;
  */
 const CATCH_UP_PAGE = 100;
 
+/**
+ * Most list pages one poll reads, per list, while looking for mail ZapDesk
+ * has not handled. The category can't be filtered out in the Graph query (see
+ * `listUnhandled`), so handled mail still takes up room in each page; reading
+ * on through `@odata.nextLink` stops a page full of it hiding older mail. The
+ * bound keeps one poll from running unbounded: 8 x 25 unread and 5 x 100
+ * catch-up messages.
+ */
+const MAX_LIST_PAGES = { unread: 8, catchUp: 5 } as const;
+
 const SELECT = 'id,subject,from,uniqueBody,receivedDateTime,categories';
 
 /**
@@ -141,12 +151,16 @@ export async function pollMailbox(mailbox: string): Promise<PollSummary> {
     listUnread(token, mailbox),
     start ? listReceivedSince(token, mailbox, start) : Promise.resolve([]),
   ]);
-  // Newest first, once each, and never one ZapDesk has already dealt with.
+  // The newest 25 ZapDesk has not dealt with, once each (both lists are
+  // already free of handled mail). Newest are chosen so mail that keeps
+  // failing can't crowd out fresh mail; they are then logged oldest first, so
+  // an email that opens a ticket is logged before a reply to it.
   const seen = new Set<string>();
   const messages = [...unread, ...recent]
-    .filter((m) => !isHandled(m) && !seen.has(m.id) && seen.add(m.id))
+    .filter((m) => !seen.has(m.id) && seen.add(m.id))
     .sort((a, b) => (b.receivedDateTime ?? '').localeCompare(a.receivedDateTime ?? ''))
-    .slice(0, MAX_PER_POLL);
+    .slice(0, MAX_PER_POLL)
+    .reverse();
 
   const summary: PollSummary = {
     mailbox,
@@ -251,14 +265,12 @@ async function listUnread(token: string, mailbox: string): Promise<GraphMessage[
     `&$select=${SELECT}` +
     `&$orderby=receivedDateTime desc` +
     `&$top=${MAX_PER_POLL}`;
-  return listMessages(token, url);
+  return listUnhandled(token, url, MAX_LIST_PAGES.unread);
 }
 
 /**
  * Inbox mail received since `start`, read or not. Read mail with no category
- * is mail someone opened before ZapDesk logged it (#804). Filtering on the
- * category is done here rather than in the query, which keeps the query to
- * the one filter-and-order pair Graph handles reliably.
+ * is mail someone opened before ZapDesk logged it (#804).
  */
 async function listReceivedSince(
   token: string,
@@ -271,10 +283,46 @@ async function listReceivedSince(
     `&$select=${SELECT}` +
     `&$orderby=receivedDateTime desc` +
     `&$top=${CATCH_UP_PAGE}`;
-  return listMessages(token, url);
+  return listUnhandled(token, url, MAX_LIST_PAGES.catchUp);
 }
 
-async function listMessages(token: string, url: string): Promise<GraphMessage[]> {
+/**
+ * Up to `MAX_PER_POLL` messages from a list, newest first, skipping any
+ * ZapDesk has already handled, reading on through `@odata.nextLink` for at
+ * most `maxPages` pages.
+ *
+ * The category is skipped here rather than in the query. Graph documents
+ * `not(collection/any(...))` only for directory objects, not for messages, and
+ * a message query that sorts must filter on the sort property first or fail
+ * with `InefficientFilter`. So handled mail still fills list pages, and
+ * stopping at the first page let 25 handled messages that were marked unread
+ * again (or 100 newer handled ones in the catch-up window) hide older mail on
+ * every poll.
+ */
+async function listUnhandled(
+  token: string,
+  firstUrl: string,
+  maxPages: number
+): Promise<GraphMessage[]> {
+  const found: GraphMessage[] = [];
+  let url: string | undefined = firstUrl;
+  for (let page = 0; url && page < maxPages && found.length < MAX_PER_POLL; page++) {
+    const { messages, nextLink } = await listMessages(token, url);
+    found.push(...messages.filter((m) => !isHandled(m)));
+    url = nextLink;
+  }
+  if (url && found.length < MAX_PER_POLL) {
+    console.warn(
+      `[Poll] read ${maxPages} pages of mail ZapDesk has mostly handled; older mail waits for a later poll`
+    );
+  }
+  return found.slice(0, MAX_PER_POLL);
+}
+
+async function listMessages(
+  token: string,
+  url: string
+): Promise<{ messages: GraphMessage[]; nextLink?: string }> {
   const res = await fetch(url, {
     signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
     headers: {
@@ -289,8 +337,11 @@ async function listMessages(token: string, url: string): Promise<GraphMessage[]>
     const text = await res.text();
     throw new Error(`Graph list-messages failed (${res.status}): ${text}`);
   }
-  const json = (await res.json()) as { value?: GraphMessage[] };
-  return json.value || [];
+  const json = (await res.json()) as { value?: GraphMessage[]; '@odata.nextLink'?: string };
+  const next = json['@odata.nextLink'];
+  // The token goes with the request, so only ever follow a link back to Graph.
+  const nextLink = next?.startsWith(`${GRAPH_BASE_URL}/`) ? next : undefined;
+  return { messages: json.value || [], nextLink };
 }
 
 /**
