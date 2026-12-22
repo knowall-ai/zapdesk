@@ -127,8 +127,15 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
 
     // The lookup fetched the work item with its relations, so the attachments
     // are already in hand; fetching it again only for them doubled the wait.
-    const comments = await devopsService.getWorkItemComments(found.project.name, ticketId);
-    const attachments = attachmentsFromRelations(found.workItem);
+    const { comments, complete } = await devopsService.readWorkItemComments(
+      found.project.name,
+      ticketId
+    );
+    // Only a complete comment list can date the Zendesk-imported files.
+    const attachments = attachmentsFromRelations(
+      found.workItem,
+      complete ? comments.map((c) => c.content) : null
+    );
 
     return NextResponse.json({
       ticket: { ...ticket, attachments },
