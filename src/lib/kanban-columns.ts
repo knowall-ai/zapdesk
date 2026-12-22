@@ -64,12 +64,63 @@ export function canTypeEnterColumn(
   project: string | undefined,
   workItemType: string | undefined,
   columnName: string,
-  allowedStates: AllowedStates | undefined
+  allowedStates: AllowedStates | undefined,
+  fallback?: CategoryFallback
 ): boolean {
   const states = statesFor(project, workItemType, allowedStates);
   if (!states) return true;
+  return matchColumnState(states, project, workItemType, columnName, fallback) !== undefined;
+}
+
+/** Project -> work item type -> state name -> that state's category for that type. */
+export type StateCategories = Record<string, Record<string, Record<string, string>>>;
+
+/**
+ * Lets a column take a card whose type has no state of the column's name.
+ *
+ * The board's columns are one fixed set (New, To Do, Active, Blocked,
+ * Resolved, Closed), and the server puts a state no column is named after in
+ * the first column of its category: a Scrum or Basic Task in "Done" is shown
+ * under Closed, one in "In Progress" or "Doing" under Active. Matching by
+ * name alone then refused the drop back into the column the card would be
+ * drawn in, so a Task could not be dragged from Active to Closed (#685).
+ */
+export interface CategoryFallback {
+  /** The column's category, set only when it is that category's home column. */
+  category: string | undefined;
+  /** Every column on the board. A state named after one of them lives there. */
+  columnNames: readonly string[];
+  /** Each type's state categories, per project. */
+  categories: StateCategories | undefined;
+}
+
+/**
+ * The type's state a drop on `columnName` should write, or undefined if none.
+ *
+ * 1. A state with the column's name (ignoring case and spacing).
+ * 2. Otherwise, on its category's home column only, the type's one state in
+ *    that category -- unless that state is named after another column, where
+ *    the server would draw it instead.
+ */
+function matchColumnState(
+  states: string[],
+  project: string | undefined,
+  workItemType: string | undefined,
+  columnName: string,
+  fallback: CategoryFallback | undefined
+): string | undefined {
   const target = normalizeStateName(columnName);
-  return states.some((state) => normalizeStateName(state) === target);
+  const named = states.find((state) => normalizeStateName(state) === target);
+  if (named) return named;
+
+  if (!fallback?.category || !project || !workItemType) return undefined;
+  const byState = fallback.categories?.[project]?.[workItemType];
+  if (!byState) return undefined;
+  const columns = new Set(fallback.columnNames.map(normalizeStateName));
+  const sameCategory = states.filter((state) => byState[state] === fallback.category);
+  if (sameCategory.length !== 1) return undefined;
+  const [only] = sameCategory;
+  return columns.has(normalizeStateName(only)) ? undefined : only;
 }
 
 /**
@@ -88,10 +139,10 @@ export function resolveStateForColumn(
   project: string | undefined,
   workItemType: string | undefined,
   columnName: string,
-  allowedStates: AllowedStates | undefined
+  allowedStates: AllowedStates | undefined,
+  fallback?: CategoryFallback
 ): string {
   const states = statesFor(project, workItemType, allowedStates);
   if (!states) return columnName;
-  const target = normalizeStateName(columnName);
-  return states.find((state) => normalizeStateName(state) === target) ?? columnName;
+  return matchColumnState(states, project, workItemType, columnName, fallback) ?? columnName;
 }

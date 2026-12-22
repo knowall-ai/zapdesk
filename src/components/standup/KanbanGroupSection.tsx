@@ -30,6 +30,8 @@ import {
   canTypeEnterColumn,
   resolveStateForColumn,
   type AllowedStates,
+  type CategoryFallback,
+  type StateCategories,
 } from '@/lib/kanban-columns';
 import { formatLastUpdated, summarizeGroup } from '@/lib/kanban-summary';
 import type { ActivityScope } from '@/lib/pull-request-filters';
@@ -160,7 +162,10 @@ function DroppableColumn({
   /** How far back the Closed column reaches, for its hint (#6713). */
   closedWindow: ClosedWindow;
 }) {
-  const { setNodeRef, isOver } = useDroppable({ id: name, disabled: isBlocked });
+  // Not disabled when blocked: a disabled column is invisible to the drop, so
+  // letting go over it put the card back with nothing said. Enabled, the drop
+  // reaches handleDragEnd, which refuses it and says why (#685).
+  const { setNodeRef, isOver } = useDroppable({ id: name });
   const color = getColumnColor(name, category);
   const isDoneColumn = category === 'Completed';
   const doneHint = doneWindowHint(closedWindow);
@@ -212,7 +217,7 @@ function DroppableColumn({
 
       <div
         ref={setNodeRef}
-        className={`kanban-column-content ${isOver ? 'kanban-column-over' : ''}`}
+        className={`kanban-column-content ${isOver && !isBlocked ? 'kanban-column-over' : ''}`}
       >
         <SortableContext items={ordered.map((i) => i.id)} strategy={verticalListSortingStrategy}>
           {ordered.map((item) => (
@@ -264,6 +269,12 @@ interface KanbanGroupSectionProps {
   columns: StandupColumn[];
   /** Project -> work item type -> states that type defines there. Omit to allow every drop. */
   allowedStatesByProjectType?: AllowedStates;
+  /**
+   * Project -> work item type -> state -> category. Lets a column take a type
+   * whose state there has another name: a Scrum Task's "Done" under Closed
+   * (#685). Omit to match by name alone.
+   */
+  stateCategoriesByProjectType?: StateCategories;
   /** `project` is the card's own project; passing it on saves the server a search. */
   onStateChange?: (itemId: number, targetState: string, project?: string) => Promise<void>;
   /**
@@ -284,6 +295,7 @@ export default function KanbanGroupSection({
   focusedColumn = null,
   columns,
   allowedStatesByProjectType,
+  stateCategoriesByProjectType,
   onStateChange,
   onStateChangeAbandoned,
   onItemClick,
@@ -291,6 +303,25 @@ export default function KanbanGroupSection({
   closedWindow = 'recent',
 }: KanbanGroupSectionProps) {
   const columnNames = useMemo(() => columns.map((c) => c.name), [columns]);
+  /**
+   * Per column, what lets it take a state of another name (#685). Only the
+   * first column of each category is that category's home: it is where the
+   * server draws a state no column is named after, so a drop there sets it.
+   */
+  const fallbackFor = useMemo(() => {
+    const seen = new Set<string>();
+    const byColumn = new Map<string, CategoryFallback>();
+    for (const col of columns) {
+      const home = !seen.has(col.category);
+      seen.add(col.category);
+      byColumn.set(col.name, {
+        category: home ? col.category : undefined,
+        columnNames,
+        categories: stateCategoriesByProjectType,
+      });
+    }
+    return byColumn;
+  }, [columns, columnNames, stateCategoriesByProjectType]);
   const summary = useMemo(() => summarizeGroup(columns), [columns]);
   const totalItems = summary.total;
 
@@ -405,11 +436,12 @@ export default function KanbanGroupSection({
             activeItem.project,
             activeItem.workItemType,
             name,
-            allowedStatesByProjectType
+            allowedStatesByProjectType,
+            fallbackFor.get(name)
           )
       )
     );
-  }, [activeItem, columnNames, allowedStatesByProjectType]);
+  }, [activeItem, columnNames, allowedStatesByProjectType, fallbackFor]);
 
   /**
    * Where the dragged card was when this drag began. A drag that goes
@@ -450,6 +482,9 @@ export default function KanbanGroupSection({
       const targetCol = columnNames.includes(overId) ? overId : findColumn(overId);
 
       if (!sourceCol || !targetCol || sourceCol === targetCol) return;
+      // A column the card cannot enter does not take it, even for a moment:
+      // the drop there is refused, with its reason, on release (#685).
+      if (blockedColumns.has(targetCol)) return;
 
       setLocalItems((prev) => {
         const item = prev[sourceCol]?.find((i) => i.id === activeItemId);
@@ -461,7 +496,7 @@ export default function KanbanGroupSection({
         };
       });
     },
-    [findColumn, columnNames]
+    [findColumn, columnNames, blockedColumns]
   );
 
   const handleDragEnd = useCallback(
@@ -528,9 +563,10 @@ export default function KanbanGroupSection({
         return;
       }
 
-      // Blocked columns are already disabled as drop targets, so this only
-      // trips if the cached state list went stale mid-session. Say so plainly
-      // rather than letting DevOps answer with a raw rule error.
+      // A column the card's type has no state for. It is greyed out while
+      // dragging but still a drop target, so letting go over it ends here and
+      // the user is told why, rather than the card silently springing back or
+      // DevOps answering with a raw rule error (#685).
       const dragged = originalCol?.items.find((i) => i.id === activeItemId);
       if (
         dragged &&
@@ -538,12 +574,13 @@ export default function KanbanGroupSection({
           dragged.project,
           dragged.workItemType,
           targetCol,
-          allowedStatesByProjectType
+          allowedStatesByProjectType,
+          fallbackFor.get(targetCol)
         )
       ) {
         putBackDragged(activeItemId);
         // Gated, unlike the fault above: a blocked drop is an ordinary,
-        // expected outcome — the column is already disabled as a drop target
+        // expected outcome — the column is already greyed out while dragging
         // and the user gets a toast — so logging it every time is exactly the
         // per-drag noise this PR set out to remove.
         debugWarn('[Standup DnD] drop blocked by the type’s state list', {
@@ -566,7 +603,8 @@ export default function KanbanGroupSection({
         dragged?.project,
         dragged?.workItemType,
         targetCol,
-        allowedStatesByProjectType
+        allowedStatesByProjectType,
+        fallbackFor.get(targetCol)
       );
 
       debugLog('[Standup DnD] drag end', {
@@ -642,6 +680,7 @@ export default function KanbanGroupSection({
       columnNames,
       columns,
       allowedStatesByProjectType,
+      fallbackFor,
       putBackDragged,
       propItems,
       blockedColumns,

@@ -1477,6 +1477,7 @@ function StandupPageContent() {
                       focusedColumn={focusedColumn}
                       columns={group.columns}
                       allowedStatesByProjectType={standupData.allowedStatesByProjectType}
+                      stateCategoriesByProjectType={standupData.stateCategoriesByProjectType}
                       onStateChange={handleStateChange}
                       onStateChangeAbandoned={boardStateChange.supersede}
                       onItemClick={handleItemClick}
