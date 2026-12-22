@@ -59,14 +59,16 @@ function decode(value: string, depth: number): string {
 export function linkedFileNames(html: string): Set<string> {
   const names = new Set<string>();
   for (const [, sep, raw] of html.replace(/&amp;/g, '&').matchAll(NAMED_LINK)) {
-    // A scanner's `-XX` stands for `%XX`, and its link is encoded twice.
-    const plain = sep === '=';
-    const value = plain ? raw : raw.replace(/-([0-9A-F]{2})/gi, '%$1');
-    names.add(
-      decode(value, plain ? 1 : 2)
-        .trim()
-        .toLowerCase()
-    );
+    // A plain link's name already stops at the next `&`, so one decode gives it.
+    // A scanner's `-XX` stands for `%XX`, and its link is encoded twice. The
+    // first decode restores the original link, whose `&` starts the next query
+    // parameter (`name=a.pdf&download=1`); an `&` inside the name is still
+    // encoded at that point, so the name is cut there and decoded once more.
+    const name =
+      sep === '='
+        ? decode(raw, 1)
+        : decode(decode(raw.replace(/-([0-9A-F]{2})/gi, '%$1'), 1).split('&')[0], 1);
+    names.add(name.trim().toLowerCase());
   }
   return names;
 }

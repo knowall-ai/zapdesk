@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { importedStamp, linkedFileNames, zendeskFileTimes } from './zendesk-file-dates';
+import {
+  ZENDESK_FILE_COMMENT,
+  importedStamp,
+  linkedFileNames,
+  zendeskFileTimes,
+} from './zendesk-file-dates';
 import { AzureDevOpsService, attachmentsFromRelations, hasZendeskFiles } from './devops';
 
 const header = (stamp: string, sep = '·') =>
@@ -43,6 +48,16 @@ describe('importedStamp', () => {
 });
 
 describe('linkedFileNames', () => {
+  it('leaves the link query parameters a scanner rewrote out of the name', () => {
+    // Original: ?name=a.pdf&download=1, rewritten by the scanner.
+    expect([...linkedFileNames(scanned('a.pdf-26download-3D1'))]).toEqual(['a.pdf']);
+  });
+
+  it('keeps an encoded ampersand that is part of a scanner-rewritten name', () => {
+    // Original: ?name=a%26b.pdf&download=1 (the file a&b.pdf).
+    expect([...linkedFileNames(scanned('a-2526b.pdf-26download-3D1'))]).toEqual(['a&b.pdf']);
+  });
+
   it('finds plain and scanner-rewritten attachment links, decoded and lower-cased', () => {
     const html = link('Screen%20Shot.PNG') + scanned('0.1.png') + scanned('Q3-2520report.docx');
     expect([...linkedFileNames(html)].sort()).toEqual([
@@ -80,7 +95,7 @@ describe('attachmentsFromRelations with imported comments', () => {
 
   it('dates a Zendesk-imported file by the comment that links it', () => {
     const [a] = attachmentsFromRelations(
-      { relations: [relation('image.png', 'From Zendesk')] },
+      { relations: [relation('image.png', ZENDESK_FILE_COMMENT)] },
       comments
     );
     expect(a.createdAt?.toISOString()).toBe('2025-11-17T10:46:00.000Z');
@@ -88,7 +103,7 @@ describe('attachmentsFromRelations with imported comments', () => {
 
   it('dates a file the imported description links by the ticket creation time', () => {
     const [a] = attachmentsFromRelations({
-      relations: [relation('first.png', 'From Zendesk')],
+      relations: [relation('first.png', ZENDESK_FILE_COMMENT)],
       fields: {
         'System.Description':
           '<p><em>Imported from Zendesk #28 &middot; created 2025-11-13 07:40 UTC</em></p>' +
@@ -100,7 +115,7 @@ describe('attachmentsFromRelations with imported comments', () => {
 
   it('keeps the DevOps date for a file no comment links', () => {
     const [a] = attachmentsFromRelations(
-      { relations: [relation('notes.docx', 'From Zendesk')] },
+      { relations: [relation('notes.docx', ZENDESK_FILE_COMMENT)] },
       comments
     );
     expect(a.createdAt?.toISOString()).toBe('2025-12-05T08:36:22.000Z');
@@ -113,7 +128,7 @@ describe('attachmentsFromRelations with imported comments', () => {
 
   it('keeps the DevOps date when the comments could not all be read', () => {
     const [a] = attachmentsFromRelations(
-      { relations: [relation('image.png', 'From Zendesk')] },
+      { relations: [relation('image.png', ZENDESK_FILE_COMMENT)] },
       null
     );
     expect(a.createdAt?.toISOString()).toBe('2025-12-05T08:36:22.000Z');
@@ -121,7 +136,7 @@ describe('attachmentsFromRelations with imported comments', () => {
 
   it('knows whether any file came from the import', () => {
     expect(hasZendeskFiles({ relations: [relation('x.png')] })).toBe(false);
-    expect(hasZendeskFiles({ relations: [relation('x.png', 'From Zendesk')] })).toBe(true);
+    expect(hasZendeskFiles({ relations: [relation('x.png', ZENDESK_FILE_COMMENT)] })).toBe(true);
   });
 });
 
@@ -131,7 +146,7 @@ describe('getWorkItemAttachments reads the comments before dating files', () => 
   afterEach(() => vi.unstubAllGlobals());
 
   const workItem = {
-    relations: [relation('image.png', 'From Zendesk')],
+    relations: [relation('image.png', ZENDESK_FILE_COMMENT)],
     fields: {
       'System.Description':
         '<p><em>Imported from Zendesk #1 &middot; created 2025-11-13 07:40 UTC</em></p>' +
