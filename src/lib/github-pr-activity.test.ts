@@ -2,10 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   getGitHubPullRequestActivity,
   gitHubActivity,
-  linkedIssueRefs,
   linkedWorkItemIds,
   type GitHubPullRequest,
 } from './github-pr-activity';
+import { linkedIssueRefs } from './github-linked-issues';
 import { pullRequestsForGroup, assigneeEmails } from './activity-summary';
 import type { DevOpsProject, PullRequestActivity, StandupColumn } from '@/types';
 

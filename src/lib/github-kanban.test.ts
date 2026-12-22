@@ -74,6 +74,12 @@ describe('gitHubColumnFor', () => {
     expect(gitHubColumnFor('New', COLUMNS)).toBe('New');
   });
 
+  it('puts an assigned issue nobody has started in To Do', () => {
+    expect(gitHubColumnFor('To Do', COLUMNS)).toBe('To Do');
+    // A board with no To Do column keeps it out of the In Progress one.
+    expect(gitHubColumnFor('To Do', [COLUMNS[0], COLUMNS[2]])).toBe('New');
+  });
+
   it('puts a column of the same name before the category (#567)', () => {
     // A board with a Pending column should show a pending issue there, even
     // though DevOps files that column under InProgress with the others.
@@ -135,6 +141,11 @@ describe('gitHubTicketToStandupItem', () => {
       createdAt: '2026-10-01T09:00:00.000Z',
     });
     expect(card.remainingWork).toBeUndefined();
+  });
+
+  it('says when whether an issue was started is not known', () => {
+    expect(gitHubTicketToStandupItem(issue({ startUnknown: true })).startUnknown).toBe(true);
+    expect(gitHubTicketToStandupItem(issue())).not.toHaveProperty('startUnknown');
   });
 
   it('marks a closed issue as Completed', () => {

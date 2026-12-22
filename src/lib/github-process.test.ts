@@ -3,9 +3,12 @@ import {
   GITHUB_MANAGED_LABELS,
   GITHUB_STATES,
   gitHubLabelChanges,
+  gitHubStartUnknown,
   gitHubStateCategory,
   gitHubStatusFor,
+  gitHubTicketStatus,
   gitHubWriteForStatus,
+  type GitHubStateName,
 } from './github-process';
 import type { TicketStatus } from '@/types';
 
@@ -22,8 +25,42 @@ describe('gitHubStatusFor', () => {
     expect(gitHubStatusFor({ state: 'open' })).toBe('New');
   });
 
-  it('calls an assigned issue Open: somebody has picked it up', () => {
-    expect(gitHubStatusFor({ state: 'open', hasAssignee: true })).toBe('Open');
+  it('calls an assigned issue To Do until somebody starts it', () => {
+    expect(gitHubStatusFor({ state: 'open', hasAssignee: true, hasOpenPullRequest: false })).toBe(
+      'To Do'
+    );
+  });
+
+  it('calls an assigned issue Open once it has an open pull request', () => {
+    expect(gitHubStatusFor({ state: 'open', hasAssignee: true, hasOpenPullRequest: true })).toBe(
+      'Open'
+    );
+  });
+
+  it('keeps an unassigned issue New, pull request or not', () => {
+    expect(gitHubStatusFor({ state: 'open', hasOpenPullRequest: true })).toBe('New');
+  });
+
+  it('leaves an assigned issue Open when its pull requests could not be checked', () => {
+    const unknown = { state: 'open', hasAssignee: true };
+    expect(gitHubStatusFor(unknown)).toBe('Open');
+    expect(gitHubStartUnknown(unknown)).toBe(true);
+    // Nothing is unknown once the pull requests were read, or somebody chose.
+    expect(gitHubStartUnknown({ ...unknown, hasOpenPullRequest: false })).toBe(false);
+    expect(gitHubStartUnknown({ ...unknown, labels: ['status: open'] })).toBe(false);
+    expect(gitHubStartUnknown({ state: 'open' })).toBe(false);
+    expect(gitHubStartUnknown({ ...unknown, state: 'closed' })).toBe(false);
+  });
+
+  it('lets a status somebody set beat the pull request, either way', () => {
+    const assigned = { state: 'open', hasAssignee: true };
+    const started = { ...assigned, hasOpenPullRequest: true };
+    const idle = { ...assigned, hasOpenPullRequest: false };
+    expect(gitHubStatusFor({ ...started, labels: ['status: to do'] })).toBe('To Do');
+    expect(gitHubStatusFor({ ...started, labels: ['status: new'] })).toBe('New');
+    expect(gitHubStatusFor({ ...idle, labels: ['status: open'] })).toBe('Open');
+    expect(gitHubStatusFor({ ...idle, labels: ['status: in progress'] })).toBe('In Progress');
+    expect(gitHubStatusFor({ ...idle, labels: ['blocked'] })).toBe('Pending');
   });
 
   it('reads In Progress and Pending out of the labels', () => {
@@ -99,8 +136,10 @@ describe('gitHubWriteForStatus', () => {
   it('writes the label the status needs, and no label where the state says it', () => {
     expect(gitHubWriteForStatus('Pending').addLabel).toBe('status: pending');
     expect(gitHubWriteForStatus('Resolved').addLabel).toBe('status: resolved');
-    // New is an open issue nobody has picked up; Closed is simply closed.
-    expect(gitHubWriteForStatus('New').addLabel).toBeUndefined();
+    // Worked out from the assignee and pull requests unless they are labelled.
+    expect(gitHubWriteForStatus('New').addLabel).toBe('status: new');
+    expect(gitHubWriteForStatus('To Do').addLabel).toBe('status: to do');
+    // Closed is simply closed.
     expect(gitHubWriteForStatus('Closed').addLabel).toBeUndefined();
   });
 
@@ -129,7 +168,7 @@ describe('gitHubLabelChanges', () => {
   });
 
   it('removes every status label for a status that needs none', () => {
-    expect(gitHubLabelChanges(['ticket', 'status: in progress', 'blocked'], 'New')).toEqual({
+    expect(gitHubLabelChanges(['ticket', 'status: in progress', 'blocked'], 'Closed')).toEqual({
       remove: ['status: in progress', 'blocked'],
     });
   });
@@ -147,32 +186,38 @@ describe('the template itself', () => {
     // change would appear to do nothing -- or something else.
     for (const status of [
       'New',
+      'To Do',
       'Open',
       'In Progress',
       'Pending',
       'Resolved',
       'Closed',
-    ] as TicketStatus[]) {
+    ] as GitHubStateName[]) {
       const write = gitHubWriteForStatus(status);
       const { add } = gitHubLabelChanges(['ticket'], status);
       const labels = add ? ['ticket', add] : ['ticket'];
 
-      expect(
-        gitHubStatusFor({
-          state: write.state,
-          stateReason: write.stateReason,
-          labels,
-          // Open is the one status that can also be reached by assigning
-          // somebody, so it is the only one where this matters.
-          hasAssignee: status === 'Open',
-        })
-      ).toBe(status);
+      // Whoever is assigned and whatever pull requests there are.
+      for (const hasAssignee of [true, false]) {
+        for (const hasOpenPullRequest of [true, false, undefined]) {
+          expect(
+            gitHubStatusFor({
+              state: write.state,
+              stateReason: write.stateReason,
+              labels,
+              hasAssignee,
+              hasOpenPullRequest,
+            })
+          ).toBe(status);
+        }
+      }
     }
   });
 
   it('gives every state a category the Kanban columns understand', () => {
     expect(GITHUB_STATES.map((s) => s.name)).toEqual([
       'New',
+      'To Do',
       'Open',
       'In Progress',
       'Pending',
@@ -180,9 +225,15 @@ describe('the template itself', () => {
       'Closed',
     ]);
     expect(gitHubStateCategory('New')).toBe('Proposed');
+    expect(gitHubStateCategory('To Do')).toBe('Proposed');
     expect(gitHubStateCategory('Pending')).toBe('InProgress');
     expect(gitHubStateCategory('Resolved')).toBe('Resolved');
     expect(gitHubStateCategory('Closed')).toBe('Completed');
+  });
+
+  it('counts To Do as New, as an Azure DevOps To Do is, and the rest as themselves', () => {
+    expect(gitHubTicketStatus('To Do')).toBe('New');
+    expect(gitHubTicketStatus('Pending')).toBe('Pending');
   });
 
   it('treats a state it does not know as Proposed rather than guessing', () => {

@@ -28,6 +28,7 @@ import {
   missingFieldsInBody,
   missingFieldsProjectInBody,
 } from '@/lib/missing-fields-error';
+import { gitHubTicketStatus, type GitHubStateName } from '@/lib/github-process';
 import { gitHubTruncationMessage } from '@/lib/github-truncation';
 import type {
   Ticket,
@@ -439,7 +440,11 @@ function TicketsPageContent() {
       // with "Invalid ticket ID".
       if (open?.source === 'github') {
         await updateGitHubIssue(open, { status: state });
-        const applied = { devOpsState: state, status: state as Ticket['status'] };
+        const applied = {
+          devOpsState: state,
+          status: gitHubTicketStatus(state as GitHubStateName),
+          startUnknown: undefined,
+        };
         setTickets((prev) =>
           prev.map((t) =>
             t.source === 'github' && t.sourceRef === open.sourceRef ? { ...t, ...applied } : t

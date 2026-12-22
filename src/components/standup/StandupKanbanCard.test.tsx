@@ -53,6 +53,18 @@ describe('a GitHub card on the Kanban board', () => {
     expect(link.getAttribute('target')).toBe('_blank');
   });
 
+  it('describes an unknown start to a screen reader, beside the recent activity', () => {
+    render(<StandupKanbanCard item={card({ startUnknown: true })} recent onClick={vi.fn()} />);
+
+    const button = screen.getByRole('button', { name: 'Open acme/portal#12' });
+    const description = (button.getAttribute('aria-describedby') ?? '')
+      .split(' ')
+      .map((id) => document.getElementById(id)?.textContent)
+      .join(' ');
+    expect(description).toContain('72 working hours');
+    expect(description).toContain('may not have been started');
+  });
+
   it('opens a DevOps card the same way', () => {
     const onClick = vi.fn();
     render(

@@ -54,7 +54,7 @@ describe('the states match the mapping they are read from', () => {
   // derives its states from `lib/github-process.ts`. These check it stayed
   // derived, and that each bucket holds what its category means.
   it('places every state under the category the mapping gives it', () => {
-    expect(gitHubConfig.states.new).toEqual(['New']);
+    expect(gitHubConfig.states.new).toEqual(['New', 'To Do']);
     expect(gitHubConfig.states.active).toEqual(['Open', 'In Progress', 'Pending']);
     expect(gitHubConfig.states.resolved).toEqual(['Resolved']);
     expect(gitHubConfig.states.closed).toEqual(['Closed']);

@@ -8,7 +8,7 @@ import {
   type IssueEdit,
 } from '@/lib/github-issue-detail';
 import { GitHubApiError, gitHubIssueToTicket } from '@/lib/github-issues';
-import type { TicketStatus } from '@/types';
+import { GITHUB_STATES, type GitHubStateName } from '@/lib/github-process';
 
 /**
  * One GitHub issue, for the ZapDesk detail pop-up (#566).
@@ -46,14 +46,7 @@ export async function GET(request: NextRequest) {
   }
 }
 
-const STATUSES: readonly TicketStatus[] = [
-  'New',
-  'Open',
-  'In Progress',
-  'Pending',
-  'Resolved',
-  'Closed',
-];
+const STATUSES: readonly string[] = GITHUB_STATES.map((state) => state.name);
 
 /**
  * Change an issue from the pop-up: its status, its title or its assignee.
@@ -98,7 +91,7 @@ export async function PATCH(request: NextRequest) {
     edit.assignees = body.assignees;
   }
 
-  if (body.status !== undefined && !STATUSES.includes(body.status as TicketStatus)) {
+  if (body.status !== undefined && !STATUSES.includes(body.status)) {
     return NextResponse.json(
       { error: `Status must be one of: ${STATUSES.join(', ')}` },
       { status: 400 }
@@ -113,7 +106,12 @@ export async function PATCH(request: NextRequest) {
     // After the edit, so a title change and a status change in one request do
     // not race each other onto the same issue.
     const issue = body.status
-      ? await setIssueStatus(access.repo, access.number, access.token, body.status as TicketStatus)
+      ? await setIssueStatus(
+          access.repo,
+          access.number,
+          access.token,
+          body.status as GitHubStateName
+        )
       : null;
 
     return NextResponse.json({

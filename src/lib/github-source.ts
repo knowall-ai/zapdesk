@@ -31,6 +31,8 @@ export interface GitHubSource extends GitHubIssuesConfig {
   credentialFor?: (repo: string) => GitHubCredential | undefined;
   /** Installations that could not be read; shown like unreadable repositories. */
   failed: string[];
+  /** Projects whose GitHub App repositories could not be listed, by name. */
+  failedProjects?: string[];
 }
 
 /**
@@ -65,5 +67,6 @@ export async function gitHubSourceFor(
       return token ? { token, id: installationCredential(mapping.installations[key]) } : undefined;
     },
     failed: mapping.failed,
+    failedProjects: mapping.failedProjects,
   };
 }

@@ -20,18 +20,29 @@ import type { WorkItemStateDef } from './state-categories';
  * development process this one exists to describe a support desk.
  */
 
+/**
+ * A state of this template. ZapDesk's six statuses, plus To Do: an issue
+ * somebody owns but has not started. It is a board state rather than a status
+ * of its own, as an Azure DevOps To Do is, and `gitHubTicketStatus` gives the
+ * status it counts as.
+ */
+export type GitHubStateName = TicketStatus | 'To Do';
+
 /** The template's name, as the projects and admin pages show it. */
 export const GITHUB_PROCESS_NAME = 'GitHub';
 
 /**
  * The labels that carry the statuses GitHub's own state cannot express.
  *
- * `open` covers New, Open, In Progress and Pending; `closed` covers Resolved
+ * `open` covers New, To Do, Open, In Progress and Pending; `closed` covers Resolved
  * and Closed. The difference within each is held in a label. `blocked` is
  * accepted beside `status: pending` because it is what repositories already
  * use for the same thing.
  */
-export const GITHUB_STATUS_LABELS: Readonly<Record<string, TicketStatus>> = {
+export const GITHUB_STATUS_LABELS: Readonly<Record<string, GitHubStateName>> = {
+  'status: new': 'New',
+  'status: to do': 'To Do',
+  'status: todo': 'To Do',
   'status: open': 'Open',
   'status: in progress': 'In Progress',
   'status: in-progress': 'In Progress',
@@ -44,10 +55,14 @@ export const GITHUB_STATUS_LABELS: Readonly<Record<string, TicketStatus>> = {
  * The label written for a status, or undefined when the GitHub state says it
  * on its own.
  *
- * New needs no label: it is an open issue nobody has picked up. Closed needs
- * none either, because `state: closed` with no `status: resolved` is it.
+ * Closed needs none, because `state: closed` with no `status: resolved` is it.
+ * New and To Do do need one: without a label the state is worked out from the
+ * assignee and the open pull requests, so choosing New or To Do on an issue
+ * that has a pull request would otherwise be undone on the next load.
  */
-export const GITHUB_LABEL_FOR_STATUS: Readonly<Partial<Record<TicketStatus, string>>> = {
+export const GITHUB_LABEL_FOR_STATUS: Readonly<Partial<Record<GitHubStateName, string>>> = {
+  New: 'status: new',
+  'To Do': 'status: to do',
   Open: 'status: open',
   'In Progress': 'status: in progress',
   Pending: 'status: pending',
@@ -66,6 +81,7 @@ export const GITHUB_MANAGED_LABELS: readonly string[] = Object.keys(GITHUB_STATU
  */
 export const GITHUB_STATES: readonly WorkItemStateDef[] = [
   { name: 'New', category: 'Proposed' },
+  { name: 'To Do', category: 'Proposed' },
   { name: 'Open', category: 'InProgress' },
   { name: 'In Progress', category: 'InProgress' },
   { name: 'Pending', category: 'InProgress' },
@@ -79,10 +95,11 @@ export const GITHUB_STATES: readonly WorkItemStateDef[] = [
  * Offered instead of the project's DevOps states when the item is a GitHub
  * issue: a board whose process calls its states Committed and Doing would
  * otherwise put those in front of somebody looking at an issue that can only
- * take these six, and the write would be refused after they had chosen.
+ * take these, and the write would be refused after they had chosen.
  */
 export const GITHUB_WORK_ITEM_STATES: readonly WorkItemState[] = [
   { name: 'New', color: 'b2b2b2', category: 'Proposed' },
+  { name: 'To Do', color: 'b2b2b2', category: 'Proposed' },
   { name: 'Open', color: '007acc', category: 'InProgress' },
   { name: 'In Progress', color: '007acc', category: 'InProgress' },
   { name: 'Pending', color: 'f5a623', category: 'InProgress' },
@@ -97,10 +114,18 @@ export function gitHubStateCategory(state: string): string {
   return CATEGORY_OF.get(state) ?? 'Proposed';
 }
 
+/**
+ * The ZapDesk status a state of this template counts as. To Do is New, as it
+ * is for an Azure DevOps work item: both are Proposed, not in progress.
+ */
+export function gitHubTicketStatus(state: GitHubStateName): TicketStatus {
+  return state === 'To Do' ? 'New' : state;
+}
+
 const normalize = (value: string) => value.trim().toLowerCase().replace(/\s+/g, ' ');
 
 /** The status a label names, if it names one. */
-function statusFromLabel(label: string): TicketStatus | undefined {
+function statusFromLabel(label: string): GitHubStateName | undefined {
   return GITHUB_STATUS_LABELS[normalize(label)];
 }
 
@@ -112,36 +137,72 @@ function statusFromLabel(label: string): TicketStatus | undefined {
  * off `status: open`. The furthest along wins, since that is the one somebody
  * set most recently in every ordinary sequence of events.
  */
-const OPEN_PRECEDENCE: readonly TicketStatus[] = ['Pending', 'In Progress', 'Open'];
+const OPEN_PRECEDENCE: readonly GitHubStateName[] = [
+  'Pending',
+  'In Progress',
+  'Open',
+  'To Do',
+  'New',
+];
 
 export interface GitHubIssueState {
   state: string;
   stateReason?: string | null;
   labels?: readonly string[] | null;
   hasAssignee?: boolean;
+  /**
+   * Whether an open pull request, draft or not, says it closes the issue.
+   * Undefined when that could not be checked, which is not the same as no.
+   */
+  hasOpenPullRequest?: boolean;
+}
+
+/** The state somebody chose, held in a status label, if there is one. */
+function labelledState(issue: GitHubIssueState): GitHubStateName | undefined {
+  const labels = (issue.labels ?? []).map(statusFromLabel);
+  return OPEN_PRECEDENCE.find((state) => labels.includes(state));
 }
 
 /**
- * GitHub -> ZapDesk. The status an issue is in.
+ * True for an issue shown as Open only because its pull requests could not be
+ * checked: it is assigned, nobody set a status, and whether it was started is
+ * unknown.
+ */
+export function gitHubStartUnknown(issue: GitHubIssueState): boolean {
+  return (
+    issue.state.toLowerCase() !== 'closed' &&
+    issue.hasAssignee === true &&
+    issue.hasOpenPullRequest === undefined &&
+    labelledState(issue) === undefined
+  );
+}
+
+/**
+ * GitHub -> ZapDesk. The state an issue is in.
  *
  * A closed issue is Resolved only when it is labelled so; otherwise it is
  * Closed, whether it was completed or dropped as not planned. An open issue
- * takes its status from its labels, then from whether anyone is assigned: an
- * assigned issue is Open, an unassigned one is New, which is what "raised,
- * not yet triaged" means on a support desk.
+ * takes its state from its status label, which is what somebody chose, and so
+ * always wins. With no such label:
+ *
+ *  - unassigned is New: raised, not yet triaged;
+ *  - assigned with an open pull request is Open: somebody started it;
+ *  - assigned without one is To Do. Being given an issue is not starting it.
+ *
+ * An assigned issue whose pull requests could not be checked stays Open, as
+ * every assigned issue once was, and `gitHubStartUnknown` marks it. Moving it
+ * to To Do on a failed read would hide work in progress.
  */
-export function gitHubStatusFor(issue: GitHubIssueState): TicketStatus {
-  const labels = (issue.labels ?? []).map(statusFromLabel).filter(Boolean) as TicketStatus[];
-
+export function gitHubStatusFor(issue: GitHubIssueState): GitHubStateName {
   if (issue.state.toLowerCase() === 'closed') {
-    return labels.includes('Resolved') ? 'Resolved' : 'Closed';
+    const resolved = (issue.labels ?? []).some((label) => statusFromLabel(label) === 'Resolved');
+    return resolved ? 'Resolved' : 'Closed';
   }
 
-  for (const status of OPEN_PRECEDENCE) {
-    if (labels.includes(status)) return status;
-  }
-
-  return issue.hasAssignee ? 'Open' : 'New';
+  const chosen = labelledState(issue);
+  if (chosen) return chosen;
+  if (!issue.hasAssignee) return 'New';
+  return issue.hasOpenPullRequest === false ? 'To Do' : 'Open';
 }
 
 /** The change to make on GitHub to put an issue into `status`. */
@@ -163,7 +224,7 @@ export interface GitHubStatusWrite {
  * those on a closed issue reopens it -- which is what moving a card out of the
  * last column means.
  */
-export function gitHubWriteForStatus(status: TicketStatus): GitHubStatusWrite {
+export function gitHubWriteForStatus(status: GitHubStateName): GitHubStatusWrite {
   const closed = status === 'Resolved' || status === 'Closed';
   const addLabel = GITHUB_LABEL_FOR_STATUS[status];
 
@@ -194,7 +255,7 @@ export interface GitHubLabelChanges {
  */
 export function gitHubLabelChanges(
   current: readonly string[],
-  status: TicketStatus
+  status: GitHubStateName
 ): GitHubLabelChanges {
   const { addLabel, removeLabels } = gitHubWriteForStatus(status);
   const removed = new Set(removeLabels.map(normalize));

@@ -64,6 +64,7 @@ export default function TicketList({
     source: ticket.source,
     sourceUrl: ticket.sourceUrl,
     sourceRef: ticket.sourceRef,
+    startUnknown: ticket.startUnknown,
   }));
 
   return (
