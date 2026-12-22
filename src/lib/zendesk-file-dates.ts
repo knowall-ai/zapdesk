@@ -36,9 +36,14 @@ export function importedStamp(html: string): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-function decode(value: string): string {
+/**
+ * Percent-decode `value` up to `depth` times. A plain link is encoded once, so
+ * one pass gives the name (`report%2520final.pdf` is the file
+ * `report%20final.pdf`); a scanner encodes the link it wraps once more.
+ */
+function decode(value: string, depth: number): string {
   let out = value.replace(/\+/g, ' ');
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < depth; i++) {
     try {
       const next = decodeURIComponent(out);
       if (next === out) break;
@@ -54,9 +59,14 @@ function decode(value: string): string {
 export function linkedFileNames(html: string): Set<string> {
   const names = new Set<string>();
   for (const [, sep, raw] of html.replace(/&amp;/g, '&').matchAll(NAMED_LINK)) {
-    // A scanner's `-XX` stands for `%XX`.
-    const value = sep === '=' ? raw : raw.replace(/-([0-9A-F]{2})/gi, '%$1');
-    names.add(decode(value).trim().toLowerCase());
+    // A scanner's `-XX` stands for `%XX`, and its link is encoded twice.
+    const plain = sep === '=';
+    const value = plain ? raw : raw.replace(/-([0-9A-F]{2})/gi, '%$1');
+    names.add(
+      decode(value, plain ? 1 : 2)
+        .trim()
+        .toLowerCase()
+    );
   }
   return names;
 }

@@ -1,6 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { importedStamp, linkedFileNames, zendeskFileTimes } from './zendesk-file-dates';
-import { attachmentsFromRelations, hasZendeskFiles } from './devops';
+import { AzureDevOpsService, attachmentsFromRelations, hasZendeskFiles } from './devops';
 
 const header = (stamp: string, sep = '·') =>
   `<p><em>From Zendesk ${sep} Alex Morgan ${sep} ${stamp} UTC ${sep} public reply</em></p>`;
@@ -50,6 +50,10 @@ describe('linkedFileNames', () => {
       'q3 report.docx',
       'screen shot.png',
     ]);
+  });
+
+  it('decodes a plain link once, so a literal %20 in a file name survives', () => {
+    expect([...linkedFileNames(link('report%2520final.pdf'))]).toEqual(['report%20final.pdf']);
   });
 
   it('ignores links that are not Zendesk attachments', () => {
@@ -107,8 +111,69 @@ describe('attachmentsFromRelations with imported comments', () => {
     expect(a.createdAt?.toISOString()).toBe('2025-12-05T08:36:22.000Z');
   });
 
+  it('keeps the DevOps date when the comments could not all be read', () => {
+    const [a] = attachmentsFromRelations(
+      { relations: [relation('image.png', 'From Zendesk')] },
+      null
+    );
+    expect(a.createdAt?.toISOString()).toBe('2025-12-05T08:36:22.000Z');
+  });
+
   it('knows whether any file came from the import', () => {
     expect(hasZendeskFiles({ relations: [relation('x.png')] })).toBe(false);
     expect(hasZendeskFiles({ relations: [relation('x.png', 'From Zendesk')] })).toBe(true);
+  });
+});
+
+// The description links image.png at one time; a comment on a page that was
+// not read, or a comment read that failed, may link it at another.
+describe('getWorkItemAttachments reads the comments before dating files', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const workItem = {
+    relations: [relation('image.png', 'From Zendesk')],
+    fields: {
+      'System.Description':
+        '<p><em>Imported from Zendesk #1 &middot; created 2025-11-13 07:40 UTC</em></p>' +
+        link('image.png'),
+    },
+  };
+
+  function stubFetch(comments: () => Response | Promise<Response>) {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes('/comments')) return comments();
+      if (url.includes('/updates')) return Response.json({ value: [] });
+      return Response.json(workItem);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+  const read = () => new AzureDevOpsService('token', 'contoso').getWorkItemAttachments('Proj', 1);
+
+  it('dates the file when every comment was read', async () => {
+    stubFetch(() => Response.json({ comments: [] }));
+    const [a] = await read();
+    expect(a.createdAt?.toISOString()).toBe('2025-11-13T07:40:00.000Z');
+  });
+
+  it('keeps the DevOps date when the comment read fails', async () => {
+    stubFetch(() => new Response('nope', { status: 500 }));
+    const [a] = await read();
+    expect(a.createdAt?.toISOString()).toBe('2025-12-05T08:36:22.000Z');
+  });
+
+  it('keeps the DevOps date when more comments remain unread', async () => {
+    stubFetch(() => Response.json({ comments: [], continuationToken: 'next' }));
+    const [a] = await read();
+    expect(a.createdAt?.toISOString()).toBe('2025-12-05T08:36:22.000Z');
+  });
+
+  it('bounds the comment request with a deadline', async () => {
+    const fetchMock = stubFetch(() => Response.json({ comments: [] }));
+    await read();
+    const call = fetchMock.mock.calls.find(([url]) => String(url).includes('/comments')) as
+      | unknown[]
+      | undefined;
+    expect((call?.[1] as RequestInit | undefined)?.signal).toBeInstanceOf(AbortSignal);
   });
 });
