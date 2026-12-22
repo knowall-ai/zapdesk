@@ -1,6 +1,7 @@
 'use client';
 
 import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useSession } from 'next-auth/react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { formatDistanceToNow } from 'date-fns';
@@ -12,13 +13,21 @@ import { useOrganization } from '@/components/providers/OrganizationProvider';
 import { useSourceFilter } from '@/components/providers/SourceProvider';
 import { loginHref } from '@/lib/login-redirect';
 import {
+  filterActivity,
+  parseActivity,
   countPullRequestViews,
   filterPullRequests,
   parseRepositoryFilter,
   parsePullRequestView,
   type PullRequestView,
 } from '@/lib/pull-request-filters';
-import type { OpenPullRequestsResponse, PullRequestAttention, PullRequestReviewer } from '@/types';
+import { activityWindowStart } from '@/lib/activity-summary';
+import type {
+  PullRequestActivityResponse,
+  OpenPullRequestsResponse,
+  PullRequestAttention,
+  PullRequestReviewer,
+} from '@/types';
 
 const VIEW_LABELS: Record<PullRequestView, string> = {
   attention: 'Needs my attention',
@@ -111,13 +120,34 @@ function PullRequestsPageContent() {
   const { selectedOrganization } = useOrganization();
   const { sourceFilter, sourceReady } = useSourceFilter();
 
+  const activity = parseActivity(searchParams.get('activity'));
+  // URL values describe the count. Only the current providers may choose the API scope.
+  const linkedOrg = searchParams.get('org');
+  const linkedSources = searchParams.get('sources');
+  const scopeMismatch =
+    !!activity &&
+    sourceReady &&
+    !!selectedOrganization &&
+    ((linkedOrg !== null && linkedOrg !== selectedOrganization.accountName) ||
+      (linkedSources !== null && linkedSources !== sourceFilter));
+  const person = searchParams.get('person') ?? '';
+  const [defaultSince] = useState(() => activityWindowStart(new Date()).toISOString());
+  const since = activity ? searchParams.get('since') || defaultSince : '';
+  const params = new URLSearchParams();
+  if (since) params.set('since', since);
+  if (sourceFilter !== 'both') params.set('sources', sourceFilter);
+  const endpoint =
+    '/api/devops/' +
+    (activity ? 'pr-activity' : 'pull-requests') +
+    (params.size ? '?' + params.toString() : '');
+
   /** The last answer, and which organisation and sources it was for. */
   const [loaded, setLoaded] = useState<{
     key: string;
-    data?: OpenPullRequestsResponse;
+    data?: OpenPullRequestsResponse | PullRequestActivityResponse;
     error?: string;
   } | null>(null);
-  const requestKey = `${selectedOrganization?.accountName ?? ''}|${sourceFilter}`;
+  const requestKey = `${selectedOrganization?.accountName ?? ''}|${endpoint}`;
   const current = loaded?.key === requestKey ? loaded : null;
   const loading = !current;
   const data = current?.data ?? null;
@@ -134,17 +164,16 @@ function PullRequestsPageContent() {
   }, [status, router]);
 
   useEffect(() => {
-    if (!session?.hasDevOpsToken || !selectedOrganization || !sourceReady) return;
+    if (!session?.hasDevOpsToken || !selectedOrganization || !sourceReady || scopeMismatch) return;
     const controller = new AbortController();
-    const key = `${selectedOrganization.accountName}|${sourceFilter}`;
-    const sources = sourceFilter === 'both' ? '' : `?sources=${sourceFilter}`;
-    fetch(`/api/devops/pull-requests${sources}`, {
+    const key = requestKey;
+    fetch(endpoint, {
       headers: { 'x-devops-org': selectedOrganization.accountName },
       signal: controller.signal,
     })
       .then(async (response) => {
         if (!response.ok) throw new Error(`Pull requests: ${response.status}`);
-        setLoaded({ key, data: (await response.json()) as OpenPullRequestsResponse });
+        setLoaded({ key, data: await response.json() });
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
@@ -152,12 +181,29 @@ function PullRequestsPageContent() {
         setLoaded({ key, error: 'Could not load pull requests. Try again in a moment.' });
       });
     return () => controller.abort();
-  }, [session?.hasDevOpsToken, selectedOrganization, sourceFilter, sourceReady]);
+  }, [
+    session?.hasDevOpsToken,
+    selectedOrganization,
+    endpoint,
+    requestKey,
+    sourceReady,
+    scopeMismatch,
+  ]);
 
   /** Change one search parameter, keeping the rest, without a new history entry. */
   const setParam = useCallback(
     (key: string, value: string) => {
       const params = new URLSearchParams(searchParams.toString());
+      if (key === 'person') params.delete('authorId');
+      if (key === 'activity') {
+        params.set('view', 'all');
+        if (!value) {
+          params.delete('since');
+          params.delete('org');
+          params.delete('sources');
+        } else if (!params.get('since'))
+          params.set('since', activityWindowStart(new Date()).toISOString());
+      }
       if (value) params.set(key, value);
       else params.delete(key);
       const search = params.toString();
@@ -172,15 +218,23 @@ function PullRequestsPageContent() {
     if (project) names.add(project);
     return [...names].sort((a, b) => a.localeCompare(b));
   }, [pullRequests, project]);
-  const reviewsUnknown = pullRequests.filter((pr) => pr.reviewsUnknown).length;
-  const shown = filterPullRequests(pullRequests, {
-    view,
+  const people = new Set(pullRequests.map((pr) => pr.author.displayName));
+  if (person) people.add(person);
+  const open = data && 'truncatedProjects' in data ? data.pullRequests : [];
+  const reviewsUnknown = open.filter((pr) => pr.reviewsUnknown).length;
+  const filters = {
     project,
+    person,
+    authorIds: searchParams.getAll('authorId'),
     query,
     showDrafts,
     repository,
-  });
-  const counts = countPullRequestViews(pullRequests, { project, query, showDrafts, repository });
+  };
+  const shown =
+    activity && data && 'since' in data
+      ? filterActivity(data.pullRequests, activity, filters)
+      : filterPullRequests(open, { view, ...filters });
+  const counts = countPullRequestViews(open, filters);
   /** Drop the repository filter, keeping the others. */
   const clearRepository = () => {
     const params = new URLSearchParams(searchParams.toString());
@@ -200,6 +254,27 @@ function PullRequestsPageContent() {
     );
   }
 
+  // The activity API substitutes a rolling day for invalid or expired timestamps.
+  const replacedWindow =
+    activity && data && 'since' in data && Date.parse(data.since) !== Date.parse(since);
+  if (scopeMismatch || replacedWindow) {
+    return (
+      <MainLayout>
+        <div className="p-6">
+          <h1 className="mb-2 text-2xl font-bold">Pull requests</h1>
+          <p role="alert" className="mb-4">
+            {scopeMismatch
+              ? 'This Kanban link uses a different organisation or source selection. Restore the original selection or open the current board.'
+              : 'This activity window has expired or is invalid. Open the current board to see recent activity.'}
+          </p>
+          <Link href="/kanban" className="underline">
+            Open Kanban board
+          </Link>
+        </div>
+      </MainLayout>
+    );
+  }
+
   return (
     <MainLayout>
       <div className="p-6">
@@ -208,41 +283,84 @@ function PullRequestsPageContent() {
             Pull requests
           </h1>
           <p style={{ color: 'var(--text-secondary)' }}>
-            Open pull requests in Azure DevOps and GitHub. Each one opens where it lives.
+            {activity ? (
+              <>
+                Activity since{' '}
+                {data && 'since' in data ? new Date(data.since).toLocaleString() : '…'} ·{' '}
+                {shown.length} matching pull request{shown.length === 1 ? '' : 's'}
+              </>
+            ) : (
+              'Open pull requests in Azure DevOps and GitHub. Each one opens where it lives.'
+            )}
           </p>
         </div>
 
-        <div
-          role="tablist"
-          aria-label="Which pull requests"
-          className="mb-4 flex flex-wrap gap-2 border-b"
-          style={{ borderColor: 'var(--border)' }}
-        >
-          {(['attention', 'mine', 'all'] as const).map((key) => (
-            <button
-              key={key}
-              type="button"
-              role="tab"
-              aria-selected={view === key}
-              onClick={() => setParam('view', key === 'attention' ? '' : key)}
-              className="-mb-px flex items-center gap-2 border-b-2 px-3 py-2 text-sm font-medium"
-              style={{
-                borderColor: view === key ? 'var(--color-brand)' : 'transparent',
-                color: view === key ? 'var(--text-primary)' : 'var(--text-secondary)',
-              }}
-            >
-              {VIEW_LABELS[key]}
-              <span
-                className={`rounded-full px-2 text-xs ${view === key ? 'badge-brand' : ''}`}
-                style={view === key ? undefined : { color: 'var(--text-muted)' }}
+        {!activity && (
+          <div
+            role="tablist"
+            aria-label="Which pull requests"
+            className="mb-4 flex flex-wrap gap-2 border-b"
+            style={{ borderColor: 'var(--border)' }}
+          >
+            {(['attention', 'mine', 'all'] as const).map((key) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                data-testid={`pr-tab-${key}`}
+                aria-selected={view === key}
+                onClick={() => setParam('view', key === 'attention' ? '' : key)}
+                className="-mb-px flex items-center gap-2 border-b-2 px-3 py-2 text-sm font-medium"
+                style={{
+                  borderColor: view === key ? 'var(--color-brand)' : 'transparent',
+                  color: view === key ? 'var(--text-primary)' : 'var(--text-secondary)',
+                }}
               >
-                {loading ? '…' : counts[key]}
-              </span>
-            </button>
-          ))}
-        </div>
+                {VIEW_LABELS[key]}
+                <span
+                  className={`rounded-full px-2 text-xs ${view === key ? 'badge-brand' : ''}`}
+                  style={view === key ? undefined : { color: 'var(--text-muted)' }}
+                >
+                  {loading ? '…' : counts[key]}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
 
         <div className="mb-4 flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-2 text-sm">
+            State
+            <select
+              className="input py-1.5 text-sm"
+              value={activity ?? ''}
+              onChange={(event) => setParam('activity', event.target.value)}
+            >
+              <option value="">Open</option>
+              <optgroup label="Last 24 working hours">
+                <option value="created">Created</option>
+                <option value="updated">Updated</option>
+                <option value="merged">Merged</option>
+              </optgroup>
+            </select>
+          </label>
+          <label className="flex items-center gap-2 text-sm">
+            Person
+            <select
+              className="input py-1.5 text-sm"
+              value={person}
+              onChange={(event) => setParam('person', event.target.value)}
+            >
+              <option value="">All authors</option>
+              {[...people]
+                .sort((a, b) => a.localeCompare(b))
+                .map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+            </select>
+          </label>
           <label className="relative">
             <span className="sr-only">Search pull requests</span>
             <Search
@@ -277,17 +395,19 @@ function PullRequestsPageContent() {
               ))}
             </select>
           </label>
-          <label
-            className="flex items-center gap-2 text-sm"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            <input
-              type="checkbox"
-              checked={showDrafts}
-              onChange={(event) => setShowDrafts(event.target.checked)}
-            />
-            Show drafts
-          </label>
+          {!activity && (
+            <label
+              className="flex items-center gap-2 text-sm"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              <input
+                type="checkbox"
+                checked={showDrafts}
+                onChange={(event) => setShowDrafts(event.target.checked)}
+              />
+              Show drafts
+            </label>
+          )}
           {repository && (
             <span
               className="badge-brand-subtle inline-flex items-center gap-1 rounded-full py-0.5 pr-1 pl-2 text-sm"
@@ -322,7 +442,7 @@ function PullRequestsPageContent() {
             {reviewsUnknown === 1 ? '' : 's'}, so Needs my attention may be missing some.
           </p>
         )}
-        {data && data.truncatedProjects.length > 0 && (
+        {data && 'truncatedProjects' in data && data.truncatedProjects.length > 0 && (
           <p className="mb-4 text-sm" style={{ color: 'var(--text-muted)' }}>
             Only the newest open pull requests were read for {data.truncatedProjects.join(', ')}.
           </p>
@@ -332,19 +452,23 @@ function PullRequestsPageContent() {
           <table className="w-full">
             <thead className="table-header">
               <tr>
-                {['', 'Pull request', 'Project', 'Author', 'Reviewers', 'Opened', ''].map(
-                  (heading, index) => (
-                    <th
-                      key={index}
-                      className="px-4 py-3 text-left text-xs font-medium uppercase"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      {heading || (
-                        <span className="sr-only">{index === 0 ? 'Source' : 'Open'}</span>
-                      )}
-                    </th>
-                  )
-                )}
+                {[
+                  '',
+                  'Pull request',
+                  'Project',
+                  'Author',
+                  activity ? 'Activity' : 'Reviewers',
+                  'Opened',
+                  '',
+                ].map((heading, index) => (
+                  <th
+                    key={index}
+                    className="px-4 py-3 text-left text-xs font-medium uppercase"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {heading || <span className="sr-only">{index === 0 ? 'Source' : 'Open'}</span>}
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>
@@ -371,16 +495,18 @@ function PullRequestsPageContent() {
                     className="px-4 py-8 text-center"
                     style={{ color: 'var(--text-muted)' }}
                   >
-                    {view === 'attention'
-                      ? 'Nothing needs you right now.'
-                      : 'No open pull requests match.'}
+                    {activity
+                      ? 'No pull requests match this activity.'
+                      : view === 'attention'
+                        ? 'Nothing needs you right now.'
+                        : 'No open pull requests match.'}
                   </td>
                 </tr>
               ) : (
                 shown.map((pr) => (
                   <tr key={`${pr.source}:${pr.repository}:${pr.id}`} className="table-row">
                     <td className="px-4 py-3">
-                      <SourceMark source={pr.source} />
+                      <SourceMark source={pr.source ?? 'devops'} />
                     </td>
                     <td className="px-4 py-3">
                       <a
@@ -399,7 +525,7 @@ function PullRequestsPageContent() {
                         <span>
                           {pr.repository} #{pr.id}
                         </span>
-                        {pr.isDraft && (
+                        {'isDraft' in pr && pr.isDraft && (
                           <span
                             className="rounded border px-1.5"
                             style={{ borderColor: 'var(--border)' }}
@@ -407,7 +533,7 @@ function PullRequestsPageContent() {
                             Draft
                           </span>
                         )}
-                        {pr.attention && (
+                        {'attention' in pr && pr.attention && (
                           <span
                             className="font-medium"
                             style={{ color: ATTENTION[pr.attention].color }}
@@ -434,7 +560,11 @@ function PullRequestsPageContent() {
                       </div>
                     </td>
                     <td className="px-4 py-3">
-                      <Reviewers reviewers={pr.reviewers} unknown={pr.reviewsUnknown} />
+                      {'activity' in pr ? (
+                        <span className="text-sm capitalize">{pr.activity.join(', ')}</span>
+                      ) : (
+                        <Reviewers reviewers={pr.reviewers} unknown={pr.reviewsUnknown} />
+                      )}
                     </td>
                     <td
                       className="px-4 py-3 text-sm whitespace-nowrap"
