@@ -202,6 +202,9 @@
 
 |**"GitHub is limiting how often ZapDesk can call it"**
 |GitHub's rate limit was reached (a 429, or a 403 with `x-ratelimit-remaining: 0`, a `retry-after` header, or a secondary-rate-limit message). Nothing is wrong with the permissions. Wait the time shown and try again.
+
+|**A person is missing from the Team card on a project page**
+|The card lists the members of the project's teams in Azure DevOps (Project settings > Teams). Add the person to one of the project's teams. Clicking a member shows the work items assigned to them in that project, newest first (up to 200), with the hours in their *Completed Work*; Epics and Features are left out.
 |===
 
 == Debugging Tips

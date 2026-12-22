@@ -2961,6 +2961,69 @@ export class AzureDevOpsService {
     return workItemsData.value.map((wi: DevOpsWorkItem) => this.mapToEpic(wi));
   }
 
+  /**
+   * The work items one person is assigned in one project, most recently
+   * changed first, with the hours they logged (Completed Work). Shown when a
+   * team member is clicked on the project page (#282). Epics and Features are
+   * left out: they are containers, not tasks anyone logs time against.
+   */
+  async getProjectWorkItemsAssignedTo(
+    projectName: string,
+    assignee: string,
+    top = 200
+  ): Promise<WorkItem[]> {
+    const wiql = {
+      query: `
+        SELECT [System.Id]
+        FROM WorkItems
+        WHERE [System.TeamProject] = '${escapeWiql(projectName)}'
+          AND [System.AssignedTo] = '${escapeWiql(assignee)}'
+          AND [System.WorkItemType] NOT IN ('Epic', 'Feature')
+        ORDER BY [System.ChangedDate] DESC
+      `,
+    };
+
+    const queryResponse = await fetch(
+      `${this.baseUrl}/${encodeURIComponent(projectName)}/_apis/wit/wiql?$top=${top}&api-version=7.0`,
+      {
+        method: 'POST',
+        headers: this.headers,
+        body: JSON.stringify(wiql),
+      }
+    );
+
+    if (!queryResponse.ok) {
+      throw new Error(`Failed to query work items: ${queryResponse.statusText}`);
+    }
+
+    const queryData = await queryResponse.json();
+    const workItemIds: number[] =
+      queryData.workItems?.map((wi: { id: number }) => wi.id).slice(0, top) || [];
+
+    if (workItemIds.length === 0) {
+      return [];
+    }
+
+    const workItemsResponse = await fetch(
+      `${this.baseUrl}/_apis/wit/workitems?ids=${workItemIds.join(',')}&api-version=7.0`,
+      { headers: this.headers }
+    );
+
+    if (!workItemsResponse.ok) {
+      throw new Error(`Failed to fetch work items: ${workItemsResponse.statusText}`);
+    }
+
+    const workItemsData = await workItemsResponse.json();
+    // The batch endpoint does not keep the query's order; restore it.
+    const byId = new Map<number, DevOpsWorkItem>(
+      (workItemsData.value as DevOpsWorkItem[]).map((wi) => [wi.id, wi])
+    );
+    return workItemIds
+      .map((id) => byId.get(id))
+      .filter((wi): wi is DevOpsWorkItem => Boolean(wi))
+      .map((wi) => this.mapToWorkItem(wi));
+  }
+
   // Get Features under an Epic
   async getFeaturesByEpic(projectName: string, epicId: number): Promise<Feature[]> {
     // Use work item links to get children
