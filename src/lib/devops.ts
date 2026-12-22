@@ -4101,6 +4101,18 @@ export function parseEmailDomainsFromDescription(description: string): string[] 
 }
 
 // Fetch domain map from DevOps project descriptions
+/**
+ * Reads every project's email domains from its description.
+ *
+ * Throws `DevOpsApiError` when Azure DevOps can't be read, rather than
+ * returning an empty map (#819). An empty map reads as "no project is mapped
+ * to this sender", so an expired PAT failed every new email as "No project
+ * mapping found" and sent the investigation the wrong way.
+ *
+ * `X-TFS-FedAuthRedirect: Suppress` makes DevOps answer a bad PAT with 401.
+ * Without it the answer is a 302 to a sign-in page, which fetch follows to an
+ * HTML 200 that only fails later, as a JSON parse error.
+ */
 async function fetchDomainMapFromDevOps(): Promise<Record<string, string>> {
   const pat = process.env.AZURE_DEVOPS_PAT;
   const org = configuredDevOpsOrg();
@@ -4110,45 +4122,62 @@ async function fetchDomainMapFromDevOps(): Promise<Record<string, string>> {
     return {};
   }
 
+  let response: Response;
   try {
-    const response = await fetch(
+    response = await fetch(
       `https://dev.azure.com/${encodeURIComponent(org)}/_apis/projects?api-version=7.0&$expand=description`,
       {
         headers: {
           Authorization: `Basic ${Buffer.from(':' + pat).toString('base64')}`,
           'Content-Type': 'application/json',
+          'X-TFS-FedAuthRedirect': 'Suppress',
         },
+        redirect: 'manual',
       }
     );
-
-    if (!response.ok) {
-      throw new Error(`Failed to fetch projects: ${response.statusText}`);
-    }
-
-    const data = await response.json();
-    const domainMap: Record<string, string> = {};
-
-    for (const project of data.value || []) {
-      const domains = parseEmailDomainsFromDescription(project.description || '');
-      for (const domain of domains) {
-        domainMap[domain] = project.name;
-      }
-    }
-
-    if (Object.keys(domainMap).length === 0) {
-      console.warn(
-        'No email domains found in DevOps project descriptions; add "Email: example.com" to a project to route its mail'
-      );
-    }
-
-    return domainMap;
   } catch (error) {
-    console.error('Failed to fetch domain map from DevOps:', error);
-    return {};
+    throw new DevOpsApiError(
+      0,
+      `Could not reach Azure DevOps: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
+
+  if (!response.ok) {
+    throw new DevOpsApiError(
+      response.status,
+      `Azure DevOps refused the project list (${response.status} ${response.statusText})`
+    );
+  }
+
+  let data: { value?: Array<{ name: string; description?: string }> };
+  try {
+    data = await response.json();
+  } catch {
+    throw new DevOpsApiError(
+      response.status,
+      'Azure DevOps answered the project list with something other than JSON (a sign-in page?)'
+    );
+  }
+
+  const domainMap: Record<string, string> = {};
+  for (const project of data.value || []) {
+    const domains = parseEmailDomainsFromDescription(project.description || '');
+    for (const domain of domains) {
+      domainMap[domain] = project.name;
+    }
+  }
+
+  if (Object.keys(domainMap).length === 0) {
+    console.warn(
+      'No email domains found in DevOps project descriptions; add "Email: example.com" to a project to route its mail'
+    );
+  }
+
+  return domainMap;
 }
 
-// Get domain map with caching
+// Get domain map with caching. A failed read throws and is not cached, so the
+// next email tries again instead of seeing an empty map for the cache's life.
 export async function getProjectDomainMap(): Promise<Record<string, string>> {
   const now = Date.now();
 

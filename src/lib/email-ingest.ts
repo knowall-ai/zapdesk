@@ -134,7 +134,16 @@ async function handleNewTicket(
   senderEmail: string,
   email: IngestableEmail
 ): Promise<IngestResult> {
-  const projectName = await getProjectFromEmail(senderEmail);
+  let projectName: string | undefined;
+  try {
+    projectName = await getProjectFromEmail(senderEmail);
+  } catch (error) {
+    // Not "no mapping": DevOps could not be read at all, usually an expired
+    // AZURE_DEVOPS_PAT (#819). Said as such so the poll result points at it.
+    const reason = describeError(error);
+    console.error(`[Ingest] could not read project mappings from Azure DevOps: ${reason}`);
+    return { success: false, status: 502, error: `Azure DevOps unavailable: ${reason}` };
+  }
   if (!projectName) {
     console.warn(`No project mapping for email domain: ${senderEmail}`);
     return { success: false, status: 400, error: 'No project mapping found for sender domain' };
@@ -262,7 +271,13 @@ async function handleThreadReply(
     return { success: true, action: 'comment_added', ticketId };
   } catch (error) {
     console.error(`Failed to add comment to ticket #${ticketId}:`, error);
-    return { success: false, status: 500, error: 'Failed to add comment to ticket' };
+    // The reason goes back in the poll result (#819): with application
+    // logging off, a bare "Failed to add comment" was all anyone could see.
+    return {
+      success: false,
+      status: 500,
+      error: `Failed to add comment to ticket: ${describeError(error)}`,
+    };
   }
 }
 
@@ -487,6 +502,8 @@ class AzureDevOpsServiceWithPAT {
     return {
       Authorization: `Basic ${this.encodedPat}`,
       'Content-Type': 'application/json',
+      // A bad PAT answers 401 instead of redirecting to a sign-in page (#819).
+      'X-TFS-FedAuthRedirect': 'Suppress',
     };
   }
 
@@ -1016,4 +1033,17 @@ export function storedDescriptionHtml(senderEmail: string, body: string): string
   ${body}
 </div>
   `.trim();
+}
+
+/**
+ * One line naming why a DevOps call failed, for the poll result.
+ *
+ * Capped, because a DevOps error body can be long and the result goes back to
+ * the scheduler that called the poll. The PAT is never in it: neither the
+ * messages built here nor DevOps' own errors include the request headers.
+ */
+export function describeError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  const oneLine = message.replace(/\s+/g, ' ').trim() || 'unknown error';
+  return oneLine.length > 300 ? `${oneLine.slice(0, 297)}...` : oneLine;
 }
