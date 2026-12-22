@@ -38,7 +38,7 @@ import type {
 } from '@/types';
 import { ALLOWED_ATTACHMENT_TYPES } from '@/types';
 import { ensureActiveState } from '@/types';
-import { sanitizeUserHtml, htmlToPlainText } from '@/lib/sanitize-html';
+import { sanitizeUserHtml } from '@/lib/sanitize-html';
 import UserHtml from '@/components/common/UserHtml';
 import { useImageViewer } from '@/components/common/ImageViewer';
 import {
@@ -433,6 +433,10 @@ export default function TicketDetail({
   const [isEditingMitigation, setIsEditingMitigation] = useState(false);
   const [isSavingMitigation, setIsSavingMitigation] = useState(false);
   const [editMitigation, setEditMitigation] = useState('');
+  // Rich like the Resolution, so a pasted picture is kept (#791).
+  const [isReadingMitigationPaste, setIsReadingMitigationPaste] = useState(false);
+  const mitigationSession = useEditSession();
+  const latestMitigationEditor = useRef<HTMLElement | null>(null);
 
   // Attachment state
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
@@ -924,15 +928,20 @@ export default function TicketDetail({
   };
 
   const handleStartEditMitigation = () => {
-    setEditMitigation(htmlToPlainText(ticket.mitigation));
+    // The HTML itself, as for the Resolution: as plain text its pictures were
+    // lost on save (#791).
+    mitigationSession.next();
+    setIsReadingMitigationPaste(false);
+    setEditMitigation(ticket.mitigation ?? '');
     setIsEditingMitigation(true);
   };
 
   const handleSaveMitigation = async () => {
-    if (!onMitigationChange) return;
+    if (!onMitigationChange || isReadingMitigationPaste) return;
     setIsSavingMitigation(true);
     try {
       await onMitigationChange(editMitigation);
+      mitigationSession.next();
       setIsEditingMitigation(false);
     } catch (error) {
       console.error('Failed to save mitigation:', error);
@@ -943,6 +952,8 @@ export default function TicketDetail({
   };
 
   const handleCancelMitigation = () => {
+    mitigationSession.next();
+    setIsReadingMitigationPaste(false);
     setIsEditingMitigation(false);
     setEditMitigation('');
   };
@@ -1529,7 +1540,7 @@ export default function TicketDetail({
                         </button>
                         <button
                           onClick={handleSaveMitigation}
-                          disabled={isSavingMitigation}
+                          disabled={isSavingMitigation || isReadingMitigationPaste}
                           className="btn-primary flex items-center gap-1 px-3 py-1 text-sm"
                         >
                           {isSavingMitigation ? (
@@ -1555,21 +1566,26 @@ export default function TicketDetail({
                 )}
               </div>
               {isEditingMitigation ? (
-                <textarea
-                  value={editMitigation}
-                  onChange={(e) => setEditMitigation(e.target.value)}
-                  className="input w-full text-sm"
-                  rows={3}
+                <RichFieldEditor
+                  // The draft, not the stored value: switching tabs remounts
+                  // the editor, and the draft must survive it (#789 review).
+                  initialHtml={editMitigation}
+                  onChange={mitigationSession.bind(setEditMitigation)}
+                  onPendingChange={mitigationSession.bind(setIsReadingMitigationPaste)}
+                  readOnly={isSavingMitigation}
+                  latestEditor={latestMitigationEditor}
+                  isCurrent={mitigationSession.owns}
+                  label="Mitigation"
                   placeholder="Enter mitigation..."
                   autoFocus
                 />
               ) : ticket.mitigation ? (
-                <p
-                  className="text-sm whitespace-pre-wrap"
+                // Sanitised HTML, so a picture added in DevOps shows (#791).
+                <UserHtml
+                  className="prose prose-sm prose-invert user-content max-w-none"
                   style={{ color: 'var(--text-secondary)' }}
-                >
-                  {ticket.mitigation}
-                </p>
+                  html={ticket.mitigation}
+                />
               ) : (
                 <button
                   type="button"
