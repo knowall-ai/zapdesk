@@ -38,6 +38,7 @@ import { historyFieldValue } from './history-values';
 // Server-only module, and devops.ts is too -- no client component imports it,
 // so pulling in the Graph helpers alongside the parser costs nothing here.
 import { extractRequesterEmail } from './email';
+import { ZENDESK_FILE_COMMENT, zendeskFileTimes } from './zendesk-file-dates';
 import {
   getMitigationFieldRef,
   getResolutionFieldRef,
@@ -1210,10 +1211,23 @@ export class AzureDevOpsService {
 
   // Get comments for a work item
   async getWorkItemComments(projectName: string, workItemId: number): Promise<TicketComment[]> {
+    return (await this.readWorkItemComments(projectName, workItemId)).comments;
+  }
+
+  /**
+   * A work item's comments, and whether they are all of them: DevOps returns
+   * one page and a continuation token when more remain. `signal` bounds the
+   * comments request, body read included.
+   */
+  async readWorkItemComments(
+    projectName: string,
+    workItemId: number,
+    signal?: AbortSignal
+  ): Promise<{ comments: TicketComment[]; complete: boolean }> {
     const [response, recorded] = await Promise.all([
       fetch(
         `${this.baseUrl}/${encodeURIComponent(projectName)}/_apis/wit/workitems/${workItemId}/comments?api-version=7.0-preview`,
-        { headers: this.headers }
+        { headers: this.headers, signal }
       ),
       this.getRecordedCommentAuthors(projectName, workItemId),
     ]);
@@ -1223,7 +1237,8 @@ export class AzureDevOpsService {
     }
 
     const data = await response.json();
-    return (
+    const complete = !data.continuationToken && !data.nextPage;
+    const comments: TicketComment[] =
       data.comments?.map(
         (c: {
           id: number;
@@ -1248,8 +1263,8 @@ export class AzureDevOpsService {
             isInternal: isInternalNote(c.text),
           };
         }
-      ) || []
-    );
+      ) || [];
+    return { comments, complete };
   }
 
   /**
@@ -2391,7 +2406,21 @@ export class AzureDevOpsService {
       throw new Error(`Failed to fetch work item relations: ${response.statusText}`);
     }
 
-    return attachmentsFromRelations(await response.json());
+    const workItem = await response.json();
+    // Only a Zendesk-imported item needs its comments to date its files. A
+    // read that fails, times out or stops at a page could miss a second time
+    // a file was linked, so then (null) the files keep their DevOps dates.
+    const commentHtmls = hasZendeskFiles(workItem)
+      ? await this.readWorkItemComments(
+          projectName,
+          workItemId,
+          AbortSignal.timeout(ORG_LOOKUP_TIMEOUT_MS)
+        ).then(
+          ({ comments, complete }) => (complete ? comments.map((c) => c.content) : null),
+          () => null
+        )
+      : [];
+    return attachmentsFromRelations(workItem, commentHtmls);
   }
 
   /**
@@ -4288,11 +4317,28 @@ export function clearSLAMapCache(): void {
  *
  * Exported so a caller that already holds the work item (fetched with
  * `$expand=all` or `relations`) need not fetch it again.
+ *
+ * `commentHtmls`, the work item's comments, date the files the Zendesk import
+ * attached: DevOps dates them all to the import, and the imported comment that
+ * links a file says when it was really sent (#800). Pass null when the
+ * comments could not all be read: the files then keep their DevOps dates.
  */
-export function attachmentsFromRelations(workItem: {
-  relations?: DevOpsWorkItemRelation[];
-}): Attachment[] {
+export function attachmentsFromRelations(
+  workItem: {
+    relations?: DevOpsWorkItemRelation[];
+    fields?: Record<string, unknown>;
+  },
+  commentHtmls: string[] | null = []
+): Attachment[] {
   const attachments: Attachment[] = [];
+  const description = workItem.fields?.['System.Description'];
+  const sent =
+    commentHtmls && hasZendeskFiles(workItem)
+      ? zendeskFileTimes([
+          ...(typeof description === 'string' ? [description] : []),
+          ...commentHtmls,
+        ])
+      : new Map<string, Date>();
 
   // Filter relations for AttachedFile type
   for (const relation of workItem.relations || []) {
@@ -4321,6 +4367,9 @@ export function attachmentsFromRelations(workItem: {
         // Each parsed on its own, so an unreadable attach date still falls
         // back to a readable upload date.
         createdAt:
+          (relation.attributes?.comment === ZENDESK_FILE_COMMENT
+            ? sent.get(fileName.trim().toLowerCase())
+            : undefined) ??
           dateOrUndefined(relation.attributes?.authorizedDate) ??
           dateOrUndefined(relation.attributes?.resourceCreatedDate),
       });
@@ -4328,6 +4377,13 @@ export function attachmentsFromRelations(workItem: {
   }
 
   return attachments;
+}
+
+/** Whether the Zendesk import attached any of the work item's files. */
+export function hasZendeskFiles(workItem: { relations?: DevOpsWorkItemRelation[] }): boolean {
+  return (workItem.relations ?? []).some(
+    (r) => r.rel === 'AttachedFile' && r.attributes?.comment === ZENDESK_FILE_COMMENT
+  );
 }
 
 /** A date from a DevOps attribute, or undefined when it is missing or unparseable. */
