@@ -16,6 +16,7 @@ import {
 } from '@/lib/email';
 import type { TicketFieldChange } from '@/lib/email-templates';
 import { titleProblem } from '@/lib/ticket-title';
+import { isZendeskImport } from '@/lib/zendesk-origin';
 import { updateFailureStatus } from '@/lib/devops-error';
 import { InlineImageError, checkInlineImages, uploadInlineImages } from '@/lib/inline-images';
 import {
@@ -129,7 +130,9 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     // are already in hand; fetching it again only for them doubled the wait.
     const { comments, complete } = await devopsService.readWorkItemComments(
       found.project.name,
-      ticketId
+      ticketId,
+      undefined,
+      { zendeskImport: isZendeskImport(found.workItem.fields?.['System.Tags']) }
     );
     // Only a complete comment list can date the Zendesk-imported files.
     const attachments = attachmentsFromRelations(
