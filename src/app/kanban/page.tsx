@@ -38,6 +38,7 @@ import {
 } from '@/lib/closed-window';
 import { useSourceFilter } from '@/components/providers/SourceProvider';
 import SourceLegend from '@/components/common/SourceLegend';
+import ActivityLegend from '@/components/standup/ActivityLegend';
 import { sourceKindOf, type SourceKind } from '@/lib/source-colors';
 import { readScrollTop, sessionPositionStorage, writeScrollTop } from '@/lib/kanban-position';
 import { ticketToWorkItem } from '@/lib/devops';
@@ -1232,6 +1233,8 @@ function StandupPageContent() {
                 })}
               </p>
               <SourceLegend sources={sourcesOnBoard} className="mt-2" />
+              {/* What the green and amber card rings mean (#684). */}
+              <ActivityLegend className="mt-2" />
             </div>
 
             <div className="flex flex-wrap items-center gap-3 md:ml-auto">
