@@ -237,3 +237,37 @@ describe('PATCH /api/devops/tickets/[id]/status: the requester is told', () => {
     expect(fromBulk).toEqual(fromTicketPage);
   });
 });
+
+describe('PATCH /api/devops/tickets/[id]/status: body validation (#412)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getServerSession.mockResolvedValue({ accessToken: 'token' });
+  });
+
+  const patchRaw = async (body: string) => {
+    const { PATCH } = await import('@/app/api/devops/tickets/[id]/status/route');
+    const response = await PATCH(
+      new NextRequest('https://zapdesk.test/api/devops/tickets/101/status', {
+        method: 'PATCH',
+        body,
+        headers: { 'Content-Type': 'application/json', 'x-devops-org': 'KnowAll' },
+      }),
+      { params: Promise.resolve({ id: '101' }) }
+    );
+    return response.status;
+  };
+
+  it.each([
+    ['malformed JSON', '{not json'],
+    ['a non-object body', '["Resolved"]'],
+    ['an unexpected field', '{"status":"Resolved","state":"Closed"}'],
+    ['a status outside the list', '{"status":"Done"}'],
+    ['a non-string project', '{"status":"Resolved","project":1}'],
+    ['an over-long project', JSON.stringify({ status: 'Resolved', project: 'x'.repeat(65) })],
+  ])('returns 400 for %s, before reading DevOps', async (_label, body) => {
+    expect(await patchRaw(body)).toBe(400);
+    expect(getWorkItem).not.toHaveBeenCalled();
+    expect(findProjectForWorkItem).not.toHaveBeenCalled();
+    expect(updateTicketState).not.toHaveBeenCalled();
+  });
+});
