@@ -31,10 +31,15 @@ export async function resolveAllowedValues(
     return field.allowedValues;
   }
 
-  // Approach 1: Fetch the specific field from work item type definition
+  // Approach 1: Fetch the specific field from work item type definition.
+  // DevOps only includes `allowedValues` here when asked to expand them.
+  // Without it a rule-constrained field such as Severity, which is not a
+  // picklist and so is not found by the approaches below either, came back
+  // with no values and the required-fields dialog drew it as a free-text box
+  // (#801).
   try {
     const fieldResponse = await bounded(
-      `https://dev.azure.com/${organization}/${encodeURIComponent(projectName)}/_apis/wit/workitemtypes/${encodeURIComponent(workItemType)}/fields/${encodeURIComponent(field.referenceName)}?api-version=7.0`,
+      `https://dev.azure.com/${organization}/${encodeURIComponent(projectName)}/_apis/wit/workitemtypes/${encodeURIComponent(workItemType)}/fields/${encodeURIComponent(field.referenceName)}?$expand=allowedValues&api-version=7.0`,
       authHeaders
     );
 
