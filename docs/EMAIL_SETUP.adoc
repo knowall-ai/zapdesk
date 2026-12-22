@@ -250,9 +250,11 @@ records each poll itself (#807):
   `stale` (no poll for 15 minutes), `failing` (polls run but fail) or
   `disabled` (inbound email not configured). It answers *503* for `stale`
   and `failing`, and `200` otherwise. It gives times only, never the error
-  or the mailbox address.
+  or the full mailbox address.
 * The admin page shows *Mailbox last checked* under Inbound (Mailbox Poll),
-  in red once it is stale or failing.
+  in red once it is stale or failing. It also shows the full *From* and
+  *Mailbox* addresses (#733), to signed-in users of an approved organisation
+  only; `GET /api/email/poll` masks the mailbox.
 
 To be told, add an availability test in the App Service's Application
 Insights (*Availability* > *Add Standard test*): URL
