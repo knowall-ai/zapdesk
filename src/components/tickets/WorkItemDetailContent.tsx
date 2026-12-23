@@ -184,7 +184,10 @@ function ResolutionField({
   );
 }
 
-/** The Mitigation field (Risk work items). Plain text, so no HTML sink here. */
+/**
+ * The Mitigation field (Risk work items): read-only sanitised HTML, or the
+ * Resolution's editor when editing, so a pasted picture is kept (#791).
+ */
 function MitigationField({
   workItem,
   onUpdate,
@@ -199,18 +202,26 @@ function MitigationField({
   const [editValue, setEditValue] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // A pasted picture is still being read into the editor (#789 review).
+  const [isReadingPaste, setIsReadingPaste] = useState(false);
+  const editSession = useEditSession();
+  const latestEditor = useRef<HTMLElement | null>(null);
 
   const handleStartEdit = () => {
-    setEditValue(htmlToPlainText(workItem.mitigation));
+    editSession.next();
+    setIsReadingPaste(false);
+    // The HTML itself: as plain text, its pictures were lost on save (#791).
+    setEditValue(workItem.mitigation ?? '');
     setIsEditing(true);
   };
 
   const handleSave = async () => {
-    if (!onUpdate) return;
+    if (!onUpdate || isReadingPaste) return;
     setIsSaving(true);
     try {
       setSaveError(null);
       await onUpdate({ mitigation: editValue });
+      editSession.next();
       setIsEditing(false);
     } catch (err) {
       console.error('Failed to save mitigation:', err);
@@ -222,6 +233,8 @@ function MitigationField({
   };
 
   const handleCancel = () => {
+    editSession.next();
+    setIsReadingPaste(false);
     setIsEditing(false);
     setEditValue('');
     setSaveError(null);
@@ -246,7 +259,7 @@ function MitigationField({
           <div className="flex items-center gap-1">
             <button
               onClick={handleSave}
-              disabled={isSaving}
+              disabled={isSaving || isReadingPaste}
               className="rounded p-1 transition-colors hover:bg-[var(--surface-hover)]"
               title="Save"
             >
@@ -262,6 +275,7 @@ function MitigationField({
             </button>
             <button
               onClick={handleCancel}
+              disabled={isSaving}
               className="rounded p-1 transition-colors hover:bg-[var(--surface-hover)]"
               title="Cancel"
             >
@@ -271,18 +285,23 @@ function MitigationField({
         )}
       </div>
       {isEditing ? (
-        <textarea
-          value={editValue}
-          onChange={(e) => setEditValue(e.target.value)}
-          className="input w-full text-sm"
-          rows={3}
+        <RichFieldEditor
+          initialHtml={editValue}
+          onChange={editSession.bind(setEditValue)}
+          onPendingChange={editSession.bind(setIsReadingPaste)}
+          readOnly={isSaving}
+          latestEditor={latestEditor}
+          isCurrent={editSession.owns}
+          label="Mitigation"
           placeholder="Enter mitigation..."
           autoFocus
         />
       ) : workItem.mitigation ? (
-        <p className="text-sm whitespace-pre-wrap" style={{ color: 'var(--text-secondary)' }}>
-          {workItem.mitigation}
-        </p>
+        <UserHtml
+          className="prose prose-sm prose-invert user-content max-w-none"
+          style={{ color: 'var(--text-secondary)' }}
+          html={workItem.mitigation}
+        />
       ) : (
         <button
           type="button"
