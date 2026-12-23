@@ -16,21 +16,135 @@
 /** The tag the Zendesk import puts on every ticket it writes. */
 export const ZENDESK_IMPORT_TAG = 'zendesk-import';
 
-const SEP = '(?:&middot;|·)';
-// Only the header the import opens a description or comment with: nothing but
-// tags and whitespace before it. A header quoted later in a body is somebody
-// else's (#821).
-const OPENING = '^(?:\\s|<[^>]*>)*';
-const STAMP = '(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}) UTC';
-// A name never holds `<` (the import escapes it); the address, in brackets, is
-// optional and only taken when it looks like one.
-const REQUESTER = new RegExp(
-  `${OPENING}Imported from Zendesk #\\d+\\s*${SEP}\\s*requester ([^<]+?)` +
-    `(?: \\(([^()\\s<]+@[^()\\s<]+)\\))?\\s*${SEP}\\s*created ${STAMP}`
-);
-const COMMENT = new RegExp(
-  `${OPENING}From Zendesk\\s*${SEP}\\s*([^<]+?)\\s*${SEP}\\s*${STAMP}\\s*${SEP}\\s*(public reply|internal note)`
-);
+// The headers are read by hand, not by one regular expression: the text is
+// whatever a caller sends, and a pattern whose name and whitespace overlap
+// took quadratic time on a long run of spaces (#712 review, CWE-1333). Only
+// the opening of the text is looked at, and each step below moves forward.
+//
+//   Imported from Zendesk #N · requester Name (address) · created STAMP …
+//   From Zendesk · Name · STAMP · public reply | internal note
+
+/** More than any header the import writes; nothing past it is read. */
+const MAX_HEADER = 1000;
+const SEPARATORS = ['&middot;', '·'];
+const STAMP = /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}) UTC/;
+const SPACE = /\s/;
+
+/**
+ * The header text a description or comment opens with: past the tags and
+ * whitespace before it, up to the next tag. Only the opening counts; a header
+ * quoted later in a body is somebody else's (#821). A name never holds `<`
+ * (the import escapes it), so the header ends at the next tag.
+ */
+function headerLine(html: string): string {
+  const head = html.slice(0, MAX_HEADER);
+  let i = 0;
+  while (i < head.length) {
+    if (SPACE.test(head[i])) {
+      i++;
+    } else if (head[i] === '<') {
+      const end = head.indexOf('>', i);
+      if (end < 0) return '';
+      i = end + 1;
+    } else {
+      break;
+    }
+  }
+  const tag = head.indexOf('<', i);
+  return head.slice(i, tag < 0 ? head.length : tag);
+}
+
+function skipSpace(text: string, i: number): number {
+  while (i < text.length && SPACE.test(text[i])) i++;
+  return i;
+}
+
+/** The length of the separator at `i`, or 0 when there is none. */
+function separatorAt(text: string, i: number): number {
+  return SEPARATORS.find((s) => text.startsWith(s, i))?.length ?? 0;
+}
+
+/** Where the next separator starts, at or after `from`, or -1. */
+function nextSeparator(text: string, from: number): number {
+  for (let i = from; i < text.length; i++) if (separatorAt(text, i)) return i;
+  return -1;
+}
+
+/** What follows `text` at `i` once the whitespace there, if any, is passed. */
+function afterSpace(text: string, i: number, expected: string): number {
+  const at = skipSpace(text, i);
+  return text.startsWith(expected, at) ? at + expected.length : -1;
+}
+
+/**
+ * A requester the header names, raw: the name, then the address in brackets
+ * when there is one that looks like an address.
+ */
+function splitRequester(raw: string): { name: string; email: string | null } {
+  const text = raw.trimEnd();
+  const open = text.lastIndexOf('(');
+  if (open >= 2 && text[open - 1] === ' ' && text.endsWith(')')) {
+    const address = text.slice(open + 1, -1);
+    if (!/[()\s<]/.test(address) && address.slice(1, -1).includes('@')) {
+      return { name: text.slice(0, open - 1), email: address };
+    }
+  }
+  return { name: text || raw, email: null };
+}
+
+/** The requester header a description opens with, raw, or null. */
+function parseRequester(html: string): { name: string; email: string | null } | null {
+  const line = headerLine(html);
+  const prefix = 'Imported from Zendesk #';
+  if (!line.startsWith(prefix)) return null;
+  let i = prefix.length;
+  while (i < line.length && line[i] >= '0' && line[i] <= '9') i++;
+  if (i === prefix.length) return null;
+  i = skipSpace(line, i);
+  const separator = separatorAt(line, i);
+  if (!separator) return null;
+  i = afterSpace(line, i + separator, 'requester ');
+  if (i < 0) return null;
+  const rest = line.slice(i);
+  // The name ends at the first separator that `created STAMP` follows.
+  for (let j = nextSeparator(rest, 1); j >= 0; j = nextSeparator(rest, j + 1)) {
+    const at = afterSpace(rest, j + separatorAt(rest, j), 'created ');
+    if (at >= 0 && STAMP.test(rest.slice(at, at + 20))) return splitRequester(rest.slice(0, j));
+  }
+  return null;
+}
+
+/** The comment header a comment opens with, raw, or null. */
+function parseComment(html: string): { author: string; stamp: string; kind: string } | null {
+  const line = headerLine(html);
+  const prefix = 'From Zendesk';
+  if (!line.startsWith(prefix)) return null;
+  const i = skipSpace(line, prefix.length);
+  const separator = separatorAt(line, i);
+  if (!separator) return null;
+  const rest = line.slice(i + separator);
+  // After the name: a separator, the time, a separator and the kind.
+  const tail = (j: number): { stamp: string; kind: string } | null => {
+    let at = skipSpace(rest, j + separatorAt(rest, j));
+    const stamp = STAMP.exec(rest.slice(at, at + 20));
+    if (!stamp) return null;
+    at = skipSpace(rest, at + stamp[0].length);
+    const next = separatorAt(rest, at);
+    if (!next) return null;
+    at = skipSpace(rest, at + next);
+    const kind = ['public reply', 'internal note'].find((k) => rest.startsWith(k, at));
+    return kind ? { stamp: stamp[1], kind } : null;
+  };
+  // A name is at least one character; one of only whitespace still counts as
+  // a header (the import's "unknown" reads as no author either way).
+  const lead = skipSpace(rest, 0);
+  for (let j = nextSeparator(rest, lead + 1); j >= 0; j = nextSeparator(rest, j + 1)) {
+    const found = tail(j);
+    if (found) return { author: rest.slice(0, j), ...found };
+  }
+  const found = lead >= 1 && separatorAt(rest, lead) ? tail(lead) : null;
+  return found ? { author: rest.slice(0, lead), ...found } : null;
+}
 
 const ENTITIES: Record<string, string> = {
   '&amp;': '&',
@@ -67,11 +181,11 @@ export function isZendeskImport(tags: string | string[] | undefined): boolean {
 export function zendeskRequester(
   descriptionHtml: string | undefined
 ): { name: string; email: string | null } | null {
-  const match = (descriptionHtml ?? '').match(REQUESTER);
-  if (!match) return null;
-  const name = nameOrNull(match[1]);
+  const header = parseRequester(descriptionHtml ?? '');
+  if (!header) return null;
+  const name = nameOrNull(header.name);
   if (!name) return null;
-  return { name, email: match[2] ? unescape(match[2]) : null };
+  return { name, email: header.email ? unescape(header.email) : null };
 }
 
 /**
@@ -81,12 +195,12 @@ export function zendeskRequester(
 export function zendeskCommentOrigin(
   html: string | undefined
 ): { author: string | null; at: Date | null; internal: boolean } | null {
-  const match = (html ?? '').match(COMMENT);
-  if (!match) return null;
+  const header = parseComment(html ?? '');
+  if (!header) return null;
   return {
-    author: nameOrNull(match[1]),
-    at: utcDate(match[2]),
-    internal: match[3] === 'internal note',
+    author: nameOrNull(header.author),
+    at: utcDate(header.stamp),
+    internal: header.kind === 'internal note',
   };
 }
 
@@ -106,7 +220,7 @@ export function claimsZendeskOrigin(text: string): boolean {
  * ZapDesk's own create and edit routes refuse it (#712 review).
  */
 export function claimsZendeskRequester(descriptionHtml: string): boolean {
-  return REQUESTER.test(descriptionHtml);
+  return parseRequester(descriptionHtml) !== null;
 }
 
 /**
@@ -121,7 +235,39 @@ export function addsZendeskImportTag(
   return isZendeskImport(after) && !isZendeskImport(before);
 }
 
-/** The refusals the ticket routes give for the two claims above. */
+/**
+ * Kept or changed requester? An edit may send back the header a description
+ * already opens with, naming the same requester or, where the import recorded
+ * none ("requester unknown"), none; it may not add a header or change the
+ * name (#712 review).
+ */
+export function keepsZendeskRequester(before: string | undefined, after: string): boolean {
+  if (!parseRequester(before ?? '') || !parseRequester(after)) return false;
+  const was = zendeskRequester(before);
+  const now = zendeskRequester(after);
+  if (!was || !now) return !was && !now;
+  return was.name === now.name && was.email === now.email;
+}
+
+/**
+ * The refusal for required fields that carry an import header, or null. Field
+ * names are matched in any case, as DevOps does. A description may not open
+ * with the requester header, nor `System.History` (a comment) with the comment
+ * header: either would put the text under the header's name (#712 review).
+ */
+export function zendeskFieldsRefusal(fields: Record<string, string>): string | null {
+  for (const [field, value] of Object.entries(fields)) {
+    const name = field.toLowerCase();
+    if (name === 'system.description' && claimsZendeskRequester(value)) {
+      return ZENDESK_REQUESTER_REFUSAL;
+    }
+    if (name === 'system.history' && claimsZendeskOrigin(value)) return ZENDESK_COMMENT_REFUSAL;
+  }
+  return null;
+}
+
+/** The refusals the ticket routes give for the claims above. */
 export const ZENDESK_TAG_REFUSAL = `The ${ZENDESK_IMPORT_TAG} tag is set only by the Zendesk import.`;
 export const ZENDESK_REQUESTER_REFUSAL =
   'A description cannot begin with a Zendesk import header ("Imported from Zendesk #… · requester …").';
+export const ZENDESK_COMMENT_REFUSAL = 'A comment cannot begin with a Zendesk import header.';

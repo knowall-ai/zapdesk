@@ -49,6 +49,10 @@ const HEADER =
   '<p>Imported from Zendesk #101 &middot; requester Alex Morgan (alex@example.com) &middot; created 2025-11-17 10:46 UTC</p>';
 const OTHER_HEADER =
   '<p>Imported from Zendesk #101 &middot; requester Sam Taylor (sam@example.com) &middot; created 2025-11-17 10:46 UTC</p>';
+const UNKNOWN_HEADER =
+  '<p>Imported from Zendesk #101 &middot; requester unknown &middot; created 2025-11-17 10:46 UTC</p>';
+const COMMENT_HEADER =
+  '<p>From Zendesk &middot; Sam Taylor &middot; 2025-11-17 10:46 UTC &middot; internal note</p>';
 const IMPORTED_TAGS = 'ticket; zendesk-import; zendesk-101';
 
 const workItem = (fields: Record<string, unknown> = {}) => ({
@@ -187,6 +191,42 @@ describe('PATCH /api/devops/tickets/[id]', () => {
     expect(res.body.error).toMatch(/Zendesk import header/);
     expect(updateTicketFields).not.toHaveBeenCalled();
   });
+
+  it('lets an imported ticket with no recorded requester keep its header', async () => {
+    getWorkItem.mockResolvedValue(
+      workItem({ 'System.Tags': IMPORTED_TAGS, 'System.Description': UNKNOWN_HEADER })
+    );
+    const res = await edit({ description: `${UNKNOWN_HEADER}<p>Printer now replaced.</p>` });
+    expect(res.status).toBe(200);
+    expect(updateTicketFields).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses naming a requester where the import recorded none, or adding that header', async () => {
+    getWorkItem.mockResolvedValue(
+      workItem({ 'System.Tags': IMPORTED_TAGS, 'System.Description': UNKNOWN_HEADER })
+    );
+    expect((await edit({ description: HEADER })).status).toBe(400);
+    getWorkItem.mockResolvedValue(workItem());
+    expect((await edit({ description: UNKNOWN_HEADER })).status).toBe(400);
+    expect(updateTicketFields).not.toHaveBeenCalled();
+  });
+
+  it('refuses a comment header sent as System.History, in any case', async () => {
+    getWorkItem.mockResolvedValue(imported());
+    for (const field of ['System.History', 'system.history']) {
+      const res = await edit({ additionalFields: { [field]: `${COMMENT_HEADER}<p>Forged</p>` } });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatch(/comment cannot begin with a Zendesk import header/);
+    }
+    expect(updateTicketFields).not.toHaveBeenCalled();
+  });
+
+  it('still takes a plain comment as System.History', async () => {
+    getWorkItem.mockResolvedValue(imported());
+    const res = await edit({ additionalFields: { 'System.History': '<p>Printer replaced.</p>' } });
+    expect(res.status).toBe(200);
+    expect(updateTicketFields).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('PATCH /api/devops/tickets/[id]/state', () => {
@@ -199,5 +239,28 @@ describe('PATCH /api/devops/tickets/[id]/state', () => {
     expect(res.status).toBe(400);
     expect(res.body.error).toMatch(/Zendesk import header/);
     expect(updateTicketState).not.toHaveBeenCalled();
+  });
+
+  it('refuses a comment header sent as System.History', async () => {
+    getWorkItem.mockResolvedValue(imported());
+    const res = await move({
+      state: 'Resolved',
+      project: 'Internal',
+      additionalFields: { 'System.History': `${COMMENT_HEADER}<p>Forged</p>` },
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/comment cannot begin with a Zendesk import header/);
+    expect(updateTicketState).not.toHaveBeenCalled();
+  });
+
+  it('still takes a plain comment as System.History', async () => {
+    getWorkItem.mockResolvedValue(imported());
+    const res = await move({
+      state: 'Resolved',
+      project: 'Internal',
+      additionalFields: { 'System.History': '<p>Resolved by replacing the printer.</p>' },
+    });
+    expect(res.status).toBe(200);
+    expect(updateTicketState).toHaveBeenCalledTimes(1);
   });
 });

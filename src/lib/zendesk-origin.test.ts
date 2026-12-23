@@ -4,7 +4,9 @@ import {
   claimsZendeskOrigin,
   claimsZendeskRequester,
   isZendeskImport,
+  keepsZendeskRequester,
   zendeskCommentOrigin,
+  zendeskFieldsRefusal,
   zendeskRequester,
 } from './zendesk-origin';
 import { commentHeader, descriptionHeader, type ZendeskTicket } from './zendesk-import';
@@ -198,6 +200,29 @@ describe('what ZapDesk routes refuse to write (#712 review)', () => {
     expect(claimsZendeskRequester('<p>Body</p>')).toBe(false);
   });
 
+  it('lets a header be kept, also one with no recorded requester, but not added or changed', () => {
+    const alex = descriptionHeader(zTicket, ALEX);
+    const unknown = descriptionHeader(zTicket, undefined);
+    expect(keepsZendeskRequester(alex, alex + '<p>Edited</p>')).toBe(true);
+    expect(keepsZendeskRequester(unknown, unknown + '<p>Edited</p>')).toBe(true);
+    expect(keepsZendeskRequester(unknown, alex)).toBe(false);
+    expect(keepsZendeskRequester(alex, unknown)).toBe(false);
+    expect(keepsZendeskRequester(alex, descriptionHeader(zTicket, SAM))).toBe(false);
+    expect(keepsZendeskRequester('<p>Body</p>', unknown)).toBe(false);
+    expect(keepsZendeskRequester(undefined, alex)).toBe(false);
+  });
+
+  it('refuses either header in required fields, in any case of field name', () => {
+    const comment = commentHeader(reply(true), SAM) + '<p>Forged</p>';
+    expect(zendeskFieldsRefusal({ 'System.History': comment })).toMatch(/comment cannot begin/);
+    expect(zendeskFieldsRefusal({ 'system.history': comment })).toMatch(/comment cannot begin/);
+    expect(
+      zendeskFieldsRefusal({ 'SYSTEM.DESCRIPTION': descriptionHeader(zTicket, ALEX) })
+    ).toMatch(/description cannot begin/);
+    expect(zendeskFieldsRefusal({ 'System.History': '<p>Done, from Zendesk too</p>' })).toBeNull();
+    expect(zendeskFieldsRefusal({ 'Custom.Notes': comment })).toBeNull();
+  });
+
   it('counts only adding the import tag, not keeping it', () => {
     expect(addsZendeskImportTag('ticket', ['ticket', 'ZENDESK-IMPORT'])).toBe(true);
     expect(addsZendeskImportTag('ticket; zendesk-import', ['ticket', 'zendesk-import'])).toBe(
@@ -205,5 +230,36 @@ describe('what ZapDesk routes refuse to write (#712 review)', () => {
     );
     expect(addsZendeskImportTag('ticket; zendesk-import', ['ticket'])).toBe(false);
     expect(addsZendeskImportTag(undefined, ['ticket'])).toBe(false);
+  });
+});
+
+describe('reading a header is linear in the text (#712 review, CWE-1333)', () => {
+  // A header cut short after a long run of spaces made the old patterns try
+  // every split of the run between the name and the whitespace after it.
+  const spaces = ' '.repeat(50_000);
+  const inputs = [
+    `Imported from Zendesk #1 &middot; requester A${spaces}x`,
+    `Imported from Zendesk #1 · requester A${' ·'.repeat(25_000)}x`,
+    `From Zendesk &middot; A${spaces}x`,
+    `From Zendesk · A${' · 2025-11-17 10:46 UTC'.repeat(2_500)}`,
+    `<p>${'<'.repeat(50_000)}`,
+  ];
+
+  it.each(inputs.map((input, n) => [n, input]))(
+    'parses adversarial input %i in well under 100ms',
+    (_n, input) => {
+      const started = performance.now();
+      expect(zendeskRequester(input)).toBeNull();
+      expect(claimsZendeskRequester(input)).toBe(false);
+      expect(zendeskCommentOrigin(input)).toBeNull();
+      expect(performance.now() - started).toBeLessThan(100);
+    }
+  );
+
+  it('still refuses a header whose name is only whitespace', () => {
+    const header =
+      '<p>From Zendesk &middot;   &middot; 2025-11-17 10:46 UTC &middot; public reply</p>';
+    expect(claimsZendeskOrigin(header)).toBe(true);
+    expect(zendeskCommentOrigin(header)?.author).toBeNull();
   });
 });

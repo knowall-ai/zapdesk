@@ -22,7 +22,8 @@ import {
   addsZendeskImportTag,
   claimsZendeskRequester,
   isZendeskImport,
-  zendeskRequester,
+  keepsZendeskRequester,
+  zendeskFieldsRefusal,
 } from '@/lib/zendesk-origin';
 import { updateFailureStatus } from '@/lib/devops-error';
 import { InlineImageError, checkInlineImages, uploadInlineImages } from '@/lib/inline-images';
@@ -267,11 +268,12 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     if ('error' in parsedFields) {
       return NextResponse.json({ error: parsedFields.error }, { status: 400 });
     }
-    // The description can also come as a required field; it must not carry
-    // the Zendesk import header that way either (#712 review).
-    const requiredDescription = parsedFields.fields['System.Description'];
-    if (requiredDescription !== undefined && claimsZendeskRequester(requiredDescription)) {
-      return NextResponse.json({ error: ZENDESK_REQUESTER_REFUSAL }, { status: 400 });
+    // The description can also come as a required field, and a comment as
+    // System.History; neither may carry the Zendesk import header that way
+    // (#712 review).
+    const headerRefusal = zendeskFieldsRefusal(parsedFields.fields);
+    if (headerRefusal) {
+      return NextResponse.json({ error: headerRefusal }, { status: 400 });
     }
     // A required field this route has its own key for goes through that key,
     // so it gets the same checks and the same normalisation: a person as
@@ -490,7 +492,8 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     // names the requester shown (#712), and only the Zendesk import may write
     // either. A ticket that already has them stays editable: sending its tag
     // list back, or its description with the header naming the same
-    // requester, puts nobody else's name on it (#712 review).
+    // requester (or, as the import recorded, none), puts nobody else's name on
+    // it (#712 review).
     const claimsRequester =
       typeof updates.description === 'string' && claimsZendeskRequester(updates.description);
     if (claimsRequester || isZendeskImport(updates.tags)) {
@@ -498,12 +501,11 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
       if (updates.tags && addsZendeskImportTag(current['System.Tags'], updates.tags)) {
         return NextResponse.json({ error: ZENDESK_TAG_REFUSAL }, { status: 400 });
       }
-      if (claimsRequester) {
-        const was = zendeskRequester(current['System.Description']);
-        const now = zendeskRequester(updates.description);
-        if (!was || !now || was.name !== now.name || was.email !== now.email) {
-          return NextResponse.json({ error: ZENDESK_REQUESTER_REFUSAL }, { status: 400 });
-        }
+      if (
+        claimsRequester &&
+        !keepsZendeskRequester(current['System.Description'], updates.description as string)
+      ) {
+        return NextResponse.json({ error: ZENDESK_REQUESTER_REFUSAL }, { status: 400 });
       }
     }
 
