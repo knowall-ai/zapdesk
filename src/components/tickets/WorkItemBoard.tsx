@@ -199,8 +199,14 @@ interface Filters {
  * they disagreed, a project present only as a non-ticket item was offered as
  * a customer and picking it emptied the list.
  */
-function passesTicketsOnly(item: WorkItem, ticketsOnly: boolean): boolean {
+/**
+ * Whether "Tickets only" keeps an item. A ticket is a work item tagged
+ * `ticket` or of the Ticket work item type -- the same rule the server query
+ * uses -- so a Ticket-type item without the tag is not hidden here.
+ */
+export function passesTicketsOnly(item: WorkItem, ticketsOnly: boolean): boolean {
   if (!ticketsOnly || isGitHubItem(item)) return true;
+  if (item.workItemType?.toLowerCase() === 'ticket') return true;
   return item.tags?.some((tag) => tag.toLowerCase() === 'ticket') ?? false;
 }
 

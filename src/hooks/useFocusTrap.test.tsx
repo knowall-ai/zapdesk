@@ -247,3 +247,204 @@ describe('one dialog over another', () => {
     expect(screen.getByTestId('Beta layer').closest('[inert]')).toBeNull();
   });
 });
+
+describe('the page behind, as it changes (#834)', () => {
+  // MutationObserver callbacks run as a microtask, after the insertion.
+  const flush = () => act(async () => {});
+
+  it('makes content added while the dialog is open inert, and undoes it on close', async () => {
+    const { unmount } = render(<Dialog name="Alpha" />);
+
+    const late = addToPage('Late');
+    await flush();
+    expect(late.hasAttribute('inert')).toBe(true);
+
+    unmount();
+    expect(late.hasAttribute('inert')).toBe(false);
+  });
+
+  it('makes content added beside the layer, deeper in the page, inert', async () => {
+    const { unmount } = render(<Dialog name="Alpha" />);
+    const layer = screen.getByTestId('Alpha layer');
+
+    const late = document.createElement('button');
+    layer.parentElement!.appendChild(late);
+    await flush();
+    expect(late.hasAttribute('inert')).toBe(true);
+
+    unmount();
+    expect(late.hasAttribute('inert')).toBe(false);
+  });
+
+  it('keeps content that arrived inert, inert after the dialog closes', async () => {
+    const { unmount } = render(<Dialog name="Alpha" />);
+
+    const late = document.createElement('button');
+    late.setAttribute('inert', '');
+    document.body.appendChild(late);
+    extras.push(late);
+    await flush();
+
+    unmount();
+    expect(late.hasAttribute('inert')).toBe(true);
+  });
+
+  it('leaves content added inside the dialog and its layer alone', async () => {
+    render(<Dialog name="Alpha" />);
+
+    const inDialog = document.createElement('button');
+    screen.getByRole('dialog').appendChild(inDialog);
+    const inLayer = document.createElement('div');
+    screen.getByTestId('Alpha layer').appendChild(inLayer);
+    await flush();
+
+    expect(inDialog.closest('[inert]')).toBeNull();
+    expect(inLayer.hasAttribute('inert')).toBe(false);
+  });
+
+  it('stops watching once the last dialog closes', async () => {
+    const { unmount } = render(<Dialog name="Alpha" />);
+    unmount();
+
+    const late = addToPage('Late');
+    await flush();
+
+    expect(late.hasAttribute('inert')).toBe(false);
+  });
+
+  it('keeps content added under a dialog stack inert until the last one closes', async () => {
+    function Stack({ showBeta }: { showBeta: boolean }) {
+      return (
+        <>
+          <Dialog name="Alpha" />
+          {showBeta && <Dialog name="Beta" />}
+        </>
+      );
+    }
+    const { rerender, unmount } = render(<Stack showBeta />);
+
+    const late = addToPage('Late');
+    await flush();
+    expect(late.hasAttribute('inert')).toBe(true);
+
+    rerender(<Stack showBeta={false} />);
+    expect(late.hasAttribute('inert')).toBe(true);
+    expect(screen.getByTestId('Alpha layer').hasAttribute('inert')).toBe(false);
+
+    unmount();
+    expect(late.hasAttribute('inert')).toBe(false);
+  });
+
+  it('makes content added beside a dialog nested in another inert', async () => {
+    render(
+      <Dialog name="Alpha">
+        <Dialog name="Beta" />
+      </Dialog>
+    );
+
+    const late = document.createElement('button');
+    screen.getByRole('dialog', { name: 'Alpha' }).appendChild(late);
+    await flush();
+
+    expect(late.hasAttribute('inert')).toBe(true);
+    expect(screen.getByTestId('Beta layer').closest('[inert]')).toBeNull();
+  });
+});
+
+describe('controls that cannot take focus (#834)', () => {
+  // Each sits after "Alpha last", so Shift+Tab from the first control would
+  // pick it as the last one if it were not skipped.
+  it.each([
+    [
+      'display: none',
+      <button key="x" type="button" style={{ display: 'none' }}>
+        x
+      </button>,
+    ],
+    [
+      'inside display: none',
+      <div key="x" style={{ display: 'none' }}>
+        <button type="button">x</button>
+      </div>,
+    ],
+    [
+      'visibility: hidden',
+      <button key="x" type="button" style={{ visibility: 'hidden' }}>
+        x
+      </button>,
+    ],
+    [
+      'the hidden attribute',
+      <div key="x" hidden>
+        <button type="button">x</button>
+      </div>,
+    ],
+    [
+      'inside an inert subtree',
+      <div key="x" inert>
+        <button type="button">x</button>
+      </div>,
+    ],
+    [
+      'tabindex -1',
+      <button key="x" type="button" tabIndex={-1}>
+        x
+      </button>,
+    ],
+    ['a hidden input', <input key="x" type="hidden" />],
+    [
+      'inside a closed details',
+      <details key="x">
+        <summary tabIndex={-1}>More</summary>
+        <button type="button">x</button>
+      </details>,
+    ],
+    [
+      'disabled through a fieldset',
+      <fieldset key="x" disabled>
+        <input aria-label="x" />
+      </fieldset>,
+    ],
+  ])('skips a control with %s', (_, extra) => {
+    render(<Dialog name="Alpha">{extra}</Dialog>);
+    button('Alpha first').focus();
+
+    fireEvent.keyDown(button('Alpha first'), { key: 'Tab', shiftKey: true });
+
+    expect(document.activeElement).toBe(button('Alpha last'));
+  });
+
+  it("keeps a control in a disabled fieldset's legend, which stays enabled", () => {
+    render(
+      <Dialog name="Alpha">
+        <fieldset disabled>
+          <legend>
+            <button type="button">Legend</button>
+          </legend>
+          <input aria-label="Disabled field" />
+        </fieldset>
+      </Dialog>
+    );
+    button('Alpha first').focus();
+
+    fireEvent.keyDown(button('Alpha first'), { key: 'Tab', shiftKey: true });
+
+    expect(document.activeElement).toBe(button('Legend'));
+  });
+
+  it('keeps controls inside an open details', () => {
+    render(
+      <Dialog name="Alpha">
+        <details open>
+          <summary tabIndex={-1}>More</summary>
+          <button type="button">Inside</button>
+        </details>
+      </Dialog>
+    );
+    button('Alpha first').focus();
+
+    fireEvent.keyDown(button('Alpha first'), { key: 'Tab', shiftKey: true });
+
+    expect(document.activeElement).toBe(button('Inside'));
+  });
+});
