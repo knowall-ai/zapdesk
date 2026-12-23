@@ -98,9 +98,11 @@ async function fetchAndCacheStateCategories(accessToken: string, organization: s
  * Create a ticket (or, with `asTicket: false`, an internal work item).
  *
  * Body: `project` and `title` are required; `description`, `priority`,
- * `priorityFieldRef`, `assignee`, `tags`, `workItemType`, `iterationPath`,
- * `areaPath`, `additionalFields` and `parentId` are optional and validated
- * before reaching DevOps. The organisation comes from the `x-devops-org`
+ * `priorityFieldRef`, `builtInPriority`, `assignee`, `tags`, `workItemType`,
+ * `iterationPath`, `areaPath`, `additionalFields` and `parentId` are optional
+ * and validated before reaching DevOps. `builtInPriority: true` says the type
+ * also has Microsoft.VSTS.Common.Priority, so a label priority field is
+ * mirrored into it (#242). The organisation comes from the `x-devops-org`
  * header and must be one the caller can access.
  *
  * When the new ticket has an assignee, they are emailed that it is theirs
@@ -125,6 +127,7 @@ export async function POST(request: NextRequest) {
       description,
       priority,
       priorityFieldRef,
+      builtInPriority,
       assignee,
       tags,
       workItemType,
@@ -288,6 +291,7 @@ export async function POST(request: NextRequest) {
         workItemType: resolvedWorkItemType,
         hasPriority: Boolean(validatedFieldRef),
         priorityFieldRef: validatedFieldRef,
+        mirrorBuiltInPriority: builtInPriority === true,
         additionalFields: validatedAdditionalFields,
         iterationPath: typeof iterationPath === 'string' ? iterationPath : undefined,
         areaPath: typeof areaPath === 'string' ? areaPath : undefined,

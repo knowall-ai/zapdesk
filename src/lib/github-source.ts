@@ -14,7 +14,7 @@ import {
   type GitHubCredential,
   type GitHubIssuesConfig,
 } from '@/lib/github-issues';
-import type { DevOpsProject } from '@/types';
+import type { DevOpsProject, GitHubAppProblem } from '@/types';
 
 /** True when GitHub issues can be shown at all, so the UI offers the source toggle. */
 export function gitHubAvailable(): boolean {
@@ -31,6 +31,8 @@ export interface GitHubSource extends GitHubIssuesConfig {
   credentialFor?: (repo: string) => GitHubCredential | undefined;
   /** Installations that could not be read; shown like unreadable repositories. */
   failed: string[];
+  /** Entries of `failed` whose installation was removed or suspended on GitHub (#735). */
+  problems: GitHubAppProblem[];
 }
 
 /**
@@ -47,7 +49,7 @@ export async function gitHubSourceFor(
   if (!server && !app) return null;
   // Only the server mapping's entries for this organisation (#771)
   const env = server && { ...server, projectRepos: projectReposForOrg(server.projectRepos, org) };
-  if (!app) return { ...env!, failed: [] };
+  if (!app) return { ...env!, failed: [], problems: [] };
 
   const mapping = await appProjectRepos(org, projects, accessToken);
   const projectRepos: Record<string, string[]> = { ...(env?.projectRepos ?? {}) };
@@ -65,5 +67,6 @@ export async function gitHubSourceFor(
       return token ? { token, id: installationCredential(mapping.installations[key]) } : undefined;
     },
     failed: mapping.failed,
+    problems: mapping.problems,
   };
 }

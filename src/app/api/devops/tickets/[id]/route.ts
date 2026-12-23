@@ -520,12 +520,16 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     // inline data: image, and the picture was lost. Done after every check
     // above, so a request that is refused uploads nothing (#697 review). Both
     // fields are checked before either uploads, so a refused resolution
-    // leaves no orphan description attachment (#789 review).
+    // leaves no orphan description attachment (#789 review). The mitigation
+    // is checked with them (#791).
     if (typeof updates.description === 'string') {
       checkInlineImages(updates.description, 'description');
     }
     if (typeof updates.resolution === 'string') {
       checkInlineImages(updates.resolution, 'resolution');
+    }
+    if (typeof updates.mitigation === 'string') {
+      checkInlineImages(updates.mitigation, 'mitigation');
     }
     if (typeof updates.description === 'string') {
       updates.description = await uploadInlineImages(
@@ -541,6 +545,15 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
         projectName,
         devopsService,
         'resolution'
+      );
+    }
+    // And so does a Risk's mitigation (#791).
+    if (typeof updates.mitigation === 'string') {
+      updates.mitigation = await uploadInlineImages(
+        updates.mitigation,
+        projectName,
+        devopsService,
+        'mitigation'
       );
     }
 

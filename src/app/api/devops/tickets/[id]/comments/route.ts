@@ -15,6 +15,19 @@ import {
   sendInternalNoteNotification,
 } from '@/lib/email';
 import { supportTeamRecipients } from '@/lib/support-team';
+import {
+  badRequest,
+  optionalBoolean,
+  readJsonObjectBody,
+  requiredString,
+} from '@/lib/request-body';
+
+/**
+ * The longest comment accepted, in characters of HTML. Far past anything typed
+ * by hand -- pasted images are uploaded as attachments, not inlined -- but it
+ * stops an unbounded body being forwarded to DevOps and emailed on (#412).
+ */
+const MAX_COMMENT_LENGTH = 1_000_000;
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -68,7 +81,8 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
  * to the assignee. The email is sent after responding and cannot fail the
  * comment.
  *
- * 400 for an empty comment or one forging the email-origin marker, 401 without
+ * 400 for a body that is not a JSON object of `comment` and `isInternal`, an
+ * empty or overlong comment, or one forging the email-origin marker, 401 without
  * a session, 404 when the ticket cannot be found, 500 otherwise.
  */
 export async function POST(request: NextRequest, { params }: RouteParams) {
@@ -86,12 +100,19 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: 'Invalid ticket ID' }, { status: 400 });
     }
 
-    const body = await request.json();
-    const { comment, isInternal } = body;
+    // Malformed JSON used to throw into the catch below and come back a 500;
+    // a non-boolean isInternal was read as truthy; and the comment had no
+    // upper bound (#412). The shared checks make all three a 400.
+    const read = await readJsonObjectBody(request, ['comment', 'isInternal']);
+    if ('error' in read) return badRequest(read.error);
 
-    if (typeof comment !== 'string' || comment.trim() === '') {
-      return NextResponse.json({ error: 'Comment is required' }, { status: 400 });
-    }
+    const checkedComment = requiredString(read.body.comment, 'Comment', MAX_COMMENT_LENGTH);
+    if ('error' in checkedComment) return badRequest(checkedComment.error);
+    const comment = checkedComment.value;
+
+    const checkedInternal = optionalBoolean(read.body.isInternal, 'isInternal');
+    if ('error' in checkedInternal) return badRequest(checkedInternal.error);
+    const isInternal = checkedInternal.value;
 
     // The author shown against a comment is read from an email-origin marker in
     // its own text, so a caller able to write that marker could post under

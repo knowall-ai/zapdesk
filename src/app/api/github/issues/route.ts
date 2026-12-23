@@ -109,6 +109,8 @@ export async function GET(request: NextRequest) {
       tickets: filtered,
       total: filtered.length,
       failedRepos,
+      // So the warning can say why an installation fails and what to do (#735)
+      gitHubAppProblems: config.problems,
       // Lets the Tickets tab say "no issue carries the label" instead of
       // showing an empty list that looks like a failed connection (#607).
       ticketLabel: gitHubTicketLabel(),
