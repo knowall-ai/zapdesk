@@ -2611,14 +2611,23 @@ export class AzureDevOpsService {
     return users;
   }
 
-  // Get team members from a project
-  async getTeamMembers(projectName: string): Promise<User[]> {
+  /**
+   * Get team members from a project. By default a failed request leaves its
+   * teams out, which suits callers merging people from many projects. With
+   * `strict`, any failed request throws, so a page showing one project's team
+   * reports an error instead of an empty or partial list (#282).
+   */
+  async getTeamMembers(
+    projectName: string,
+    { strict = false }: { strict?: boolean } = {}
+  ): Promise<User[]> {
     const response = await fetch(
       `${this.baseUrl}/_apis/projects/${encodeURIComponent(projectName)}/teams?api-version=7.0`,
       { headers: this.headers }
     );
 
     if (!response.ok) {
+      if (strict) throw new Error(`Failed to fetch teams: ${response.status}`);
       return [];
     }
 
@@ -2631,6 +2640,9 @@ export class AzureDevOpsService {
         { headers: this.headers }
       );
 
+      if (!membersResponse.ok && strict) {
+        throw new Error(`Failed to fetch members of team ${team.id}: ${membersResponse.status}`);
+      }
       if (membersResponse.ok) {
         const membersData = await membersResponse.json();
         for (const member of membersData.value || []) {
@@ -2966,12 +2978,17 @@ export class AzureDevOpsService {
    * changed first, with the hours they logged (Completed Work). Shown when a
    * team member is clicked on the project page (#282). Epics and Features are
    * left out: they are containers, not tasks anyone logs time against.
+   *
+   * The card sums hours over these, so all matching items are read (details
+   * in batches of 200, the batch endpoint's limit), up to `limit`. Past that
+   * only the most recent `limit` come back and `truncated` is set, so the card
+   * can say its total is partial.
    */
   async getProjectWorkItemsAssignedTo(
     projectName: string,
     assignee: string,
-    top = 200
-  ): Promise<WorkItem[]> {
+    limit = 2000
+  ): Promise<{ workItems: WorkItem[]; truncated: boolean }> {
     const wiql = {
       query: `
         SELECT [System.Id]
@@ -2984,7 +3001,7 @@ export class AzureDevOpsService {
     };
 
     const queryResponse = await fetch(
-      `${this.baseUrl}/${encodeURIComponent(projectName)}/_apis/wit/wiql?$top=${top}&api-version=7.0`,
+      `${this.baseUrl}/${encodeURIComponent(projectName)}/_apis/wit/wiql?$top=${limit + 1}&api-version=7.0`,
       {
         method: 'POST',
         headers: this.headers,
@@ -2997,34 +3014,46 @@ export class AzureDevOpsService {
     }
 
     const queryData = await queryResponse.json();
-    const workItemIds: number[] =
-      queryData.workItems?.map((wi: { id: number }) => wi.id).slice(0, top) || [];
+    // One id past the limit tells us there are more than we read.
+    const allIds: number[] = queryData.workItems?.map((wi: { id: number }) => wi.id) || [];
+    const truncated = allIds.length > limit;
+    const workItemIds = allIds.slice(0, limit);
 
     if (workItemIds.length === 0) {
-      return [];
+      return { workItems: [], truncated: false };
     }
 
-    const workItemsResponse = await fetch(
-      `${this.baseUrl}/_apis/wit/workitems?ids=${workItemIds.join(',')}&errorPolicy=omit&api-version=7.0`,
-      { headers: this.headers }
+    const batches: number[][] = [];
+    for (let i = 0; i < workItemIds.length; i += 200) {
+      batches.push(workItemIds.slice(i, i + 200));
+    }
+    const batchResults = await Promise.all(
+      batches.map(async (ids) => {
+        const workItemsResponse = await fetch(
+          `${this.baseUrl}/_apis/wit/workitems?ids=${ids.join(',')}&errorPolicy=omit&api-version=7.0`,
+          { headers: this.headers }
+        );
+        if (!workItemsResponse.ok) {
+          throw new Error(`Failed to fetch work items: ${workItemsResponse.statusText}`);
+        }
+        const workItemsData = await workItemsResponse.json();
+        return (workItemsData.value || []) as (DevOpsWorkItem | null)[];
+      })
     );
 
-    if (!workItemsResponse.ok) {
-      throw new Error(`Failed to fetch work items: ${workItemsResponse.statusText}`);
-    }
-
-    const workItemsData = await workItemsResponse.json();
     // The batch endpoint does not keep the query's order; restore it.
     const byId = new Map<number, DevOpsWorkItem>(
       // errorPolicy=omit returns null for an item deleted or unreadable since the query
-      (workItemsData.value as (DevOpsWorkItem | null)[])
+      batchResults
+        .flat()
         .filter((wi): wi is DevOpsWorkItem => wi !== null)
         .map((wi) => [wi.id, wi])
     );
-    return workItemIds
+    const workItems = workItemIds
       .map((id) => byId.get(id))
       .filter((wi): wi is DevOpsWorkItem => Boolean(wi))
       .map((wi) => this.mapToWorkItem(wi));
+    return { workItems, truncated };
   }
 
   // Get Features under an Epic

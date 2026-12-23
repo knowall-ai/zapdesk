@@ -89,6 +89,21 @@ describe('ProjectTeamCard (#282)', () => {
     expect(await screen.findByText('Nothing assigned to Sam Taylor in this project')).toBeTruthy();
   });
 
+  it('says the hours cover only the most recent items when the list was truncated', async () => {
+    answer({
+      '/api/devops/projects/ABC%20Inc/team': { members },
+      '/api/devops/projects/ABC%20Inc/assigned-work': {
+        workItems: [workItem(11, 'Fix login', 3), workItem(12, 'Write docs', 1.5)],
+        truncated: true,
+      },
+    });
+    render(<ProjectTeamCard org="contoso" project="ABC Inc" />);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Alex Morgan/ }));
+    expect(await screen.findByText('4.5h logged on the most recent 2 items only')).toBeTruthy();
+    expect(screen.queryByText(/^2 items, /)).toBeNull();
+  });
+
   it('shows an error rather than an empty team when the team cannot be loaded', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     answer({});

@@ -204,7 +204,7 @@
 |GitHub's rate limit was reached (a 429, or a 403 with `x-ratelimit-remaining: 0`, a `retry-after` header, or a secondary-rate-limit message). Nothing is wrong with the permissions. Wait the time shown and try again.
 
 |**A person is missing from the Team card on a project page**
-|The card lists the members of the project's teams in Azure DevOps (Project settings > Teams). Add the person to one of the project's teams. Clicking a member shows the work items assigned to them in that project, newest first (up to 200), with the hours in their *Completed Work*; Epics and Features are left out.
+|The card lists the members of the project's teams in Azure DevOps (Project settings > Teams). Add the person to one of the project's teams. Clicking a member shows the work items assigned to them in that project, newest first, with the hours in their *Completed Work*; Epics and Features are left out. Past 2,000 items only the most recent 2,000 are read, and the card says its hours cover only those. If the card says *Could not load the team*, Azure DevOps refused or failed one of the team requests (permissions or throttling); reload later.
 |===
 
 == Debugging Tips

@@ -15,7 +15,7 @@ import type { User, WorkItem } from '@/types';
 type MemberWork =
   | { status: 'loading' }
   | { status: 'error' }
-  | { status: 'loaded'; workItems: WorkItem[] };
+  | { status: 'loaded'; workItems: WorkItem[]; truncated: boolean };
 
 /** Hours as Azure DevOps shows them: whole numbers bare, otherwise one decimal. */
 export function formatHours(hours: number): string {
@@ -75,7 +75,11 @@ export default function ProjectTeamCard({ org, project }: { org: string; project
         if (scopeRef.current !== scope) return;
         setWork((prev) => ({
           ...prev,
-          [key]: { status: 'loaded', workItems: data.workItems || [] },
+          [key]: {
+            status: 'loaded',
+            workItems: data.workItems || [],
+            truncated: Boolean(data.truncated),
+          },
         }));
       })
       .catch((error) => {
@@ -163,8 +167,10 @@ function MemberWorkList({ work, name }: { work: MemberWork | undefined; name: st
   return (
     <div className="pb-2 pl-9">
       <p className="mb-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-        {work.workItems.length} {work.workItems.length === 1 ? 'item' : 'items'},{' '}
-        {formatHours(totalHours)} logged
+        {work.truncated
+          ? // Older items were not read, so say the total is partial (#282)
+            `${formatHours(totalHours)} logged on the most recent ${work.workItems.length} items only`
+          : `${work.workItems.length} ${work.workItems.length === 1 ? 'item' : 'items'}, ${formatHours(totalHours)} logged`}
       </p>
       <ul className="space-y-1">
         {work.workItems.map((item) => (

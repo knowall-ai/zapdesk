@@ -37,9 +37,12 @@ export async function GET(
 
     const { project } = await params;
     const devopsService = new AzureDevOpsService(session.accessToken, organization);
-    const workItems = await devopsService.getProjectWorkItemsAssignedTo(project, assignee);
+    const { workItems, truncated } = await devopsService.getProjectWorkItemsAssignedTo(
+      project,
+      assignee
+    );
 
-    return NextResponse.json({ workItems, total: workItems.length });
+    return NextResponse.json({ workItems, total: workItems.length, truncated });
   } catch (error) {
     console.error('Error fetching assigned work items:', error);
     return NextResponse.json({ error: 'Failed to fetch assigned work items' }, { status: 500 });

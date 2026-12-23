@@ -31,7 +31,9 @@ export async function GET(
 
     const { project } = await params;
     const devopsService = new AzureDevOpsService(session.accessToken, organization);
-    const members = await devopsService.getTeamMembers(project);
+    // Strict: a failed teams or members request is an error the card shows,
+    // not an empty or partial team.
+    const members = await devopsService.getTeamMembers(project, { strict: true });
     members.sort((a, b) => a.displayName.localeCompare(b.displayName));
 
     return NextResponse.json({ members, total: members.length });
