@@ -43,7 +43,7 @@ vi.mock('@/lib/devops', async () => {
   };
 });
 
-const { DevOpsApiError } = await import('./devops');
+const { DevOpsApiError, StateValueRefusedError } = await import('./devops');
 
 const STATES = [
   { name: 'New', category: 'Proposed' },
@@ -235,5 +235,49 @@ describe('PATCH /api/devops/tickets/[id]/status: the requester is told', () => {
 
     expect(fromTicketPage).toHaveLength(1);
     expect(fromBulk).toEqual(fromTicketPage);
+  });
+});
+
+const REASON = 'TF401320: Rule Error for field State. Error code: InvalidListValue.';
+
+const refused = async () => {
+  const { PATCH } = await import('@/app/api/devops/tickets/[id]/status/route');
+  const response = await PATCH(request(42, 'status', { status: 'Resolved', project: 'ABC Inc' }), {
+    params: Promise.resolve({ id: '42' }),
+  });
+  return { status: response.status, body: await response.json() };
+};
+
+// The route picks the state from the work item type's own list, so a refusal
+// from DevOps there is never "the type has no such state": it is a rule
+// against the move from the current state (#725).
+describe('PATCH /api/devops/tickets/[id]/status, refused by DevOps', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    getServerSession.mockResolvedValue({ accessToken: 'token' });
+    getWorkItem.mockResolvedValue({
+      id: 42,
+      fields: { 'System.WorkItemType': 'Bug', 'System.State': 'New' },
+    });
+    getWorkItemTypeStates.mockResolvedValue(STATES);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('a state the type has, refused by a rule, is not reported as unavailable', async () => {
+    updateTicketState.mockRejectedValue(new StateValueRefusedError(400, 'Resolved', REASON));
+    const { status, body } = await refused();
+
+    expect(updateTicketState).toHaveBeenCalledWith('ABC Inc', 42, 'Resolved');
+    expect(status).toBe(400);
+    expect(body.error).not.toMatch(/not available/);
+    expect(body.error).toBe(`Cannot move this Bug from "New" to "Resolved". ${REASON}`);
+    // The list it already read is enough: no second lookup.
+    expect(getWorkItemTypeStates).toHaveBeenCalledTimes(1);
+    // Nothing moved, so the requester is told nothing.
+    expect(sendStatusChangeNotification).not.toHaveBeenCalled();
   });
 });
