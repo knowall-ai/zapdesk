@@ -1233,7 +1233,7 @@ function StandupPageContent() {
                 })}
               </p>
               <SourceLegend sources={sourcesOnBoard} className="mt-2" />
-              {/* What the green and amber card rings mean (#684). */}
+              {/* What the green, amber and purple card rings mean (#684). */}
               <ActivityLegend className="mt-2" />
             </div>
 

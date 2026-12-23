@@ -3,7 +3,11 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { render, screen, cleanup, within } from '@testing-library/react';
 import ActivityLegend from './ActivityLegend';
 import { ACTIVITY_WINDOW_MS, RECENT_ACTIVITY_WINDOW_MS } from '@/lib/activity-summary';
-import { ACTIVITY_HIGHLIGHT_COLOR, RECENT_HIGHLIGHT_COLOR } from '@/lib/activity-colors';
+import {
+  ACTIVITY_HIGHLIGHT_COLOR,
+  PR_ACTIVITY_COLORS,
+  RECENT_HIGHLIGHT_COLOR,
+} from '@/lib/activity-colors';
 
 /**
  * The legend explains the card rings (#684). Its hours come from the same
@@ -31,13 +35,19 @@ describe('ActivityLegend', () => {
     ).toBeDefined();
   });
 
+  it('names the purple ring cards get for pull request activity', () => {
+    render(<ActivityLegend />);
+    expect(screen.getByText('Purple: pull request activity')).toBeDefined();
+  });
+
   it('draws each swatch in the colour the cards are ringed with, green first', () => {
     render(<ActivityLegend />);
     const items = within(screen.getByTestId('activity-legend')).getAllByRole('listitem');
-    expect(items).toHaveLength(2);
+    expect(items).toHaveLength(3);
     const swatches = items.map((li) => (li.querySelector('span') as HTMLElement).style.boxShadow);
     expect(swatches[0]).toContain(ACTIVITY_HIGHLIGHT_COLOR);
     expect(swatches[1]).toContain(RECENT_HIGHLIGHT_COLOR);
+    expect(swatches[2]).toContain(PR_ACTIVITY_COLORS.merged);
   });
 
   it('hides the swatches from screen readers, which get the words instead', () => {
