@@ -147,6 +147,19 @@ describe('WorkItemDetailSidebar: adding a tag (#747)', () => {
 });
 
 /**
+ * A mouse press as a browser orders it: mouse-down moves focus to the button,
+ * which blurs whatever had it, and the click comes on release.
+ */
+function pressDown(button: HTMLElement) {
+  fireEvent.mouseDown(button);
+  act(() => button.focus());
+}
+function release(button: HTMLElement) {
+  fireEvent.mouseUp(button);
+  fireEvent.click(button);
+}
+
+/**
  * #833: clicking a chip's remove button moves focus off a typed tag, so its
  * blur starts saving the tag first. The removal used to be dropped because a
  * save was running; now it waits and is applied to the tags that save left.
@@ -163,11 +176,13 @@ describe('WorkItemDetailSidebar: removing a tag while a typed tag saves (#833)',
     const input = renderSidebar(onTagsChange);
 
     fireEvent.change(input, { target: { value: 'urgent' } });
-    // Mouse-down on the chip's button blurs the field before the click lands.
     const remove = screen.getByRole('button', { name: 'Remove tag billing' });
-    fireEvent.blur(input);
+    expect(document.activeElement).toBe(input);
+    // Mouse-down on the chip's button moves focus off the field, so its blur
+    // starts saving the typed tag before the click lands.
+    pressDown(remove);
     expect((remove as HTMLButtonElement).disabled).toBe(false);
-    fireEvent.click(remove);
+    release(remove);
 
     await waitFor(() => expect(onTagsChange).toHaveBeenCalledTimes(1));
     expect(onTagsChange).toHaveBeenNthCalledWith(1, ['ticket', 'billing', 'urgent']);
@@ -188,8 +203,10 @@ describe('WorkItemDetailSidebar: removing a tag while a typed tag saves (#833)',
     const input = renderSidebar(onTagsChange);
 
     fireEvent.change(input, { target: { value: 'urgent' } });
-    fireEvent.blur(input);
-    fireEvent.click(screen.getByRole('button', { name: 'Remove tag billing' }));
+    const remove = screen.getByRole('button', { name: 'Remove tag billing' });
+    expect(document.activeElement).toBe(input);
+    pressDown(remove);
+    release(remove);
 
     await waitFor(() => expect(onTagsChange).toHaveBeenCalledTimes(2));
     expect(onTagsChange).toHaveBeenNthCalledWith(2, ['ticket']);
