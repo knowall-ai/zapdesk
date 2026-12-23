@@ -179,8 +179,10 @@ export function activityHref(
   if (scope.person) {
     params.set('person', scope.person);
     // Kanban can also match by email. Retain those authors across display-name differences.
+    // An author with no id has nothing to carry over; one missing altogether
+    // threw in the Kanban person view, where these links are built (#792).
     const aliases = rows
-      .filter((pr) => pr.author.displayName !== scope.person)
+      .filter((pr) => pr.author?.id && pr.author.displayName !== scope.person)
       .map((pr) => pr.author.id);
     for (const id of new Set(aliases)) params.append('authorId', id);
   }

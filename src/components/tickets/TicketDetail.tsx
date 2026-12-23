@@ -38,7 +38,7 @@ import type {
 } from '@/types';
 import { ALLOWED_ATTACHMENT_TYPES } from '@/types';
 import { ensureActiveState } from '@/types';
-import { sanitizeUserHtml, htmlToPlainText } from '@/lib/sanitize-html';
+import { sanitizeUserHtml } from '@/lib/sanitize-html';
 import UserHtml from '@/components/common/UserHtml';
 import { useImageViewer } from '@/components/common/ImageViewer';
 import {
@@ -366,32 +366,56 @@ export default function TicketDetail({
   const [newTagInput, setNewTagInput] = useState('');
   const [isAddingTag, setIsAddingTag] = useState(false);
   const [isSavingTags, setIsSavingTags] = useState(false);
+  // Read synchronously, so a blur that lands in the same tick as Enter cannot
+  // save the tag a second time before the state above re-renders (#828).
+  const savingTagsRef = useRef(false);
+  // Set by Escape, so the blur that follows cancels rather than saves.
+  const discardTagRef = useRef(false);
 
   const handleAddTag = async () => {
+    if (!onTagsChange || savingTagsRef.current) return;
     const tag = newTagInput.trim();
-    if (!tag || !onTagsChange || isSavingTags) return;
+    if (!tag) {
+      setIsAddingTag(false);
+      return;
+    }
     if (ticket.tags.includes(tag)) {
       setNewTagInput('');
       setIsAddingTag(false);
       return;
     }
+    savingTagsRef.current = true;
     setIsSavingTags(true);
     try {
       await onTagsChange([...ticket.tags, tag]);
       setNewTagInput('');
       setIsAddingTag(false);
+    } catch {
+      // The caller has already shown the error. The text stays in the field,
+      // so the tag can be tried again rather than retyped.
     } finally {
+      savingTagsRef.current = false;
       setIsSavingTags(false);
     }
   };
 
+  const cancelAddTag = () => {
+    discardTagRef.current = true;
+    setIsAddingTag(false);
+    setNewTagInput('');
+  };
+
   const handleRemoveTag = async (tagToRemove: string) => {
-    if (!onTagsChange || isSavingTags) return;
+    if (!onTagsChange || savingTagsRef.current) return;
     if (tagToRemove.toLowerCase() === 'ticket') return;
+    savingTagsRef.current = true;
     setIsSavingTags(true);
     try {
       await onTagsChange(ticket.tags.filter((t) => t !== tagToRemove));
+    } catch {
+      // The caller has already shown the error; the chip stays.
     } finally {
+      savingTagsRef.current = false;
       setIsSavingTags(false);
     }
   };
@@ -409,6 +433,10 @@ export default function TicketDetail({
   const [isEditingMitigation, setIsEditingMitigation] = useState(false);
   const [isSavingMitigation, setIsSavingMitigation] = useState(false);
   const [editMitigation, setEditMitigation] = useState('');
+  // Rich like the Resolution, so a pasted picture is kept (#791).
+  const [isReadingMitigationPaste, setIsReadingMitigationPaste] = useState(false);
+  const mitigationSession = useEditSession();
+  const latestMitigationEditor = useRef<HTMLElement | null>(null);
 
   // Attachment state
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
@@ -900,15 +928,20 @@ export default function TicketDetail({
   };
 
   const handleStartEditMitigation = () => {
-    setEditMitigation(htmlToPlainText(ticket.mitigation));
+    // The HTML itself, as for the Resolution: as plain text its pictures were
+    // lost on save (#791).
+    mitigationSession.next();
+    setIsReadingMitigationPaste(false);
+    setEditMitigation(ticket.mitigation ?? '');
     setIsEditingMitigation(true);
   };
 
   const handleSaveMitigation = async () => {
-    if (!onMitigationChange) return;
+    if (!onMitigationChange || isReadingMitigationPaste) return;
     setIsSavingMitigation(true);
     try {
       await onMitigationChange(editMitigation);
+      mitigationSession.next();
       setIsEditingMitigation(false);
     } catch (error) {
       console.error('Failed to save mitigation:', error);
@@ -919,6 +952,8 @@ export default function TicketDetail({
   };
 
   const handleCancelMitigation = () => {
+    mitigationSession.next();
+    setIsReadingMitigationPaste(false);
     setIsEditingMitigation(false);
     setEditMitigation('');
   };
@@ -1447,8 +1482,10 @@ export default function TicketDetail({
               </div>
               {isEditingResolution ? (
                 <RichFieldEditor
-                  // The draft, not the stored value: switching tabs remounts
-                  // the editor, and the draft must survive it (#789 review).
+                  // Seeded with the draft, not the stored value, so the editor
+                  // starts from the text being edited (#789 review). Details
+                  // stays mounted while Timeline is shown, so a tab switch
+                  // keeps the editor and its text.
                   initialHtml={editResolution}
                   onChange={resolutionSession.bind(setEditResolution)}
                   onPendingChange={resolutionSession.bind(setIsReadingResolutionPaste)}
@@ -1505,7 +1542,7 @@ export default function TicketDetail({
                         </button>
                         <button
                           onClick={handleSaveMitigation}
-                          disabled={isSavingMitigation}
+                          disabled={isSavingMitigation || isReadingMitigationPaste}
                           className="btn-primary flex items-center gap-1 px-3 py-1 text-sm"
                         >
                           {isSavingMitigation ? (
@@ -1531,21 +1568,28 @@ export default function TicketDetail({
                 )}
               </div>
               {isEditingMitigation ? (
-                <textarea
-                  value={editMitigation}
-                  onChange={(e) => setEditMitigation(e.target.value)}
-                  className="input w-full text-sm"
-                  rows={3}
+                <RichFieldEditor
+                  // Seeded with the draft, not the stored value, so the editor
+                  // starts from the text being edited (#789 review). Details
+                  // stays mounted while Timeline is shown, so a tab switch
+                  // keeps the editor and its text.
+                  initialHtml={editMitigation}
+                  onChange={mitigationSession.bind(setEditMitigation)}
+                  onPendingChange={mitigationSession.bind(setIsReadingMitigationPaste)}
+                  readOnly={isSavingMitigation}
+                  latestEditor={latestMitigationEditor}
+                  isCurrent={mitigationSession.owns}
+                  label="Mitigation"
                   placeholder="Enter mitigation..."
                   autoFocus
                 />
               ) : ticket.mitigation ? (
-                <p
-                  className="text-sm whitespace-pre-wrap"
+                // Sanitised HTML, so a picture added in DevOps shows (#791).
+                <UserHtml
+                  className="prose prose-sm prose-invert user-content max-w-none"
                   style={{ color: 'var(--text-secondary)' }}
-                >
-                  {ticket.mitigation}
-                </p>
+                  html={ticket.mitigation}
+                />
               ) : (
                 <button
                   type="button"
@@ -2233,11 +2277,24 @@ export default function TicketDetail({
                           value={newTagInput}
                           onChange={(e) => setNewTagInput(e.target.value)}
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleAddTag();
+                            if (e.key === 'Enter') void handleAddTag();
                             if (e.key === 'Escape') {
-                              setIsAddingTag(false);
-                              setNewTagInput('');
+                              // Escape cancels the tag and nothing else: it
+                              // stops here, so no page-level Escape handler
+                              // acts on it too.
+                              e.stopPropagation();
+                              cancelAddTag();
                             }
+                          }}
+                          // Only Enter used to save. A tag typed and then left --
+                          // clicking elsewhere, or navigating away -- was dropped
+                          // without a word, so it never reached DevOps (#828).
+                          onBlur={() => {
+                            if (discardTagRef.current) {
+                              discardTagRef.current = false;
+                              return;
+                            }
+                            void handleAddTag();
                           }}
                           placeholder="New tag..."
                           autoFocus
@@ -2260,7 +2317,11 @@ export default function TicketDetail({
                       </div>
                     ) : (
                       <button
-                        onClick={() => setIsAddingTag(true)}
+                        type="button"
+                        onClick={() => {
+                          discardTagRef.current = false;
+                          setIsAddingTag(true);
+                        }}
                         className="flex items-center gap-0.5 rounded px-2 py-0.5 text-xs transition-colors hover:bg-[var(--surface-hover)]"
                         style={{
                           color: 'var(--color-brand)',

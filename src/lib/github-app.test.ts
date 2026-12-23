@@ -17,6 +17,7 @@ import {
   verifyConnectState,
   verifyInstallationGrant,
   verifyWebhookSignature,
+  withProjectLinkLock,
   writeProjectInstallation,
   type GitHubAppConfig,
 } from './github-app';
@@ -454,6 +455,64 @@ describe('with GitHub and Azure DevOps', () => {
     expect(mapping.projectRepos).toEqual({ 'Help Desk': ['acme-gh/API'] });
     expect(mapping.tokens).toEqual({ 'acme-gh/api': 'inst-12' });
   });
+
+  // #735: an App uninstalled or suspended on GitHub fails every load until
+  // someone acts, so the warning must be able to say which it was.
+  function gitHubWithToken(tokenResponse: () => Response) {
+    fetchMock.mockImplementation(async (url, init) => {
+      if (url.includes('/projects/p1/properties')) {
+        return Response.json({
+          value: [
+            {
+              name: 'ZapDesk.GitHubInstallation',
+              value: JSON.stringify({ installationId: 12, account: 'contoso-gh' }),
+            },
+          ],
+        });
+      }
+      if (url.includes('/app/installations/12/access_tokens') && init?.method === 'POST') {
+        return tokenResponse();
+      }
+      return new Response('{}', { status: 404 });
+    });
+  }
+  const helpDesk = [{ id: 'p1', name: 'Help Desk', url: '', state: 'wellFormed' }];
+
+  it('names an installation removed on GitHub as removed', async () => {
+    useApps(config);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    gitHubWithToken(() => Response.json({ message: 'Not Found' }, { status: 404 }));
+    const mapping = await appProjectRepos('acme', helpDesk, 'user-token');
+    expect(mapping.failed).toEqual(['contoso-gh/*']);
+    expect(mapping.problems).toEqual([{ name: 'contoso-gh/*', reason: 'removed' }]);
+  });
+
+  it('names an installation suspended on GitHub as suspended', async () => {
+    useApps(config);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    gitHubWithToken(() =>
+      Response.json({ message: 'This installation has been suspended' }, { status: 403 })
+    );
+    const mapping = await appProjectRepos('acme', helpDesk, 'user-token');
+    expect(mapping.problems).toEqual([{ name: 'contoso-gh/*', reason: 'suspended' }]);
+  });
+
+  it('gives no reason for a failure that may pass', async () => {
+    useApps(config);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    gitHubWithToken(() => new Response('{}', { status: 502 }));
+    const mapping = await appProjectRepos('acme', helpDesk, 'user-token');
+    expect(mapping.failed).toEqual(['contoso-gh/*']);
+    expect(mapping.problems).toEqual([]);
+  });
+
+  it('gives no reason for a 403 GitHub does not call a suspension', async () => {
+    useApps(config);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    gitHubWithToken(() => Response.json({ message: 'Forbidden' }, { status: 403 }));
+    const mapping = await appProjectRepos('acme', helpDesk, 'user-token');
+    expect(mapping.problems).toEqual([]);
+  });
 });
 
 describe('with more than one App', () => {
@@ -562,6 +621,28 @@ describe('with more than one App', () => {
     expect(mapping.failed).toEqual([]);
   });
 
+  it('names an installation no App has any more as removed (#735)', async () => {
+    fetchMock.mockImplementation(async (url) => {
+      if (url.includes('/projects/p1/properties')) {
+        return Response.json({
+          value: [
+            {
+              name: 'ZapDesk.GitHubInstallation',
+              value: JSON.stringify({ installationId: 77, account: 'fabrikam-gh' }),
+            },
+          ],
+        });
+      }
+      return new Response('{}', { status: 404 });
+    });
+    const mapping = await appProjectRepos(
+      'acme',
+      [{ id: 'p1', name: 'Help Desk', url: '', state: 'wellFormed' }],
+      'user-token'
+    );
+    expect(mapping.problems).toEqual([{ name: 'fabrikam-gh/*', reason: 'removed' }]);
+  });
+
   it('lists an organisation a sign-in found with the App it was made through', async () => {
     fetchMock.mockImplementation(async (url, init) => {
       if (url.includes('/login/oauth/access_token')) {
@@ -600,5 +681,130 @@ describe('with more than one App', () => {
       'secret'
     );
     expect(verifyConnectState(state, Date.now(), 'secret')?.appId).toBe('67890');
+  });
+});
+
+// Changes to one project's link run one after another on a server, so two
+// saves cannot both pass the "unchanged since loaded" check (#743)
+describe('project link lock', () => {
+  /** A change that waits until released, recording when it starts and ends. */
+  function gate(log: string[], name: string) {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const change = async () => {
+      log.push(`${name} start`);
+      await released;
+      log.push(`${name} end`);
+      return name;
+    };
+    return { change, release };
+  }
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it('runs two changes to the same project one after another', async () => {
+    const log: string[] = [];
+    const first = gate(log, 'first');
+    const second = gate(log, 'second');
+
+    const a = withProjectLinkLock('contoso', 'p1', first.change);
+    // The organisation and project id are matched whatever their case
+    const b = withProjectLinkLock('Contoso', 'P1', second.change);
+    try {
+      await tick();
+      expect(log).toEqual(['first start']);
+
+      second.release();
+      await tick();
+      expect(log).toEqual(['first start']);
+
+      first.release();
+      expect(await a).toBe('first');
+      expect(await b).toBe('second');
+      expect(log).toEqual(['first start', 'first end', 'second start', 'second end']);
+    } finally {
+      // A failed assertion must not leave the contoso/p1 queue held for later tests
+      first.release();
+      second.release();
+      await Promise.allSettled([a, b]);
+    }
+  });
+
+  it('does not make a different project wait', async () => {
+    const log: string[] = [];
+    const first = gate(log, 'p1');
+    const other = gate(log, 'p2');
+    const elsewhere = gate(log, 'fabrikam');
+
+    const a = withProjectLinkLock('contoso', 'p1', first.change);
+    const b = withProjectLinkLock('contoso', 'p2', other.change);
+    // The same project id in another organisation is another project
+    const c = withProjectLinkLock('fabrikam', 'p1', elsewhere.change);
+    try {
+      await tick();
+      expect(log).toEqual(['p1 start', 'p2 start', 'fabrikam start']);
+
+      other.release();
+      elsewhere.release();
+      expect(await b).toBe('p2');
+      expect(await c).toBe('fabrikam');
+      first.release();
+      expect(await a).toBe('p1');
+    } finally {
+      // A failed assertion must not leave any of the three queues held
+      first.release();
+      other.release();
+      elsewhere.release();
+      await Promise.allSettled([a, b, c]);
+    }
+  });
+
+  it('lets the next change run after one fails, and passes the failure on', async () => {
+    const log: string[] = [];
+    const failing = withProjectLinkLock('contoso', 'p1', async () => {
+      log.push('failing');
+      throw new Error('Azure DevOps returned 500');
+    });
+    const next = withProjectLinkLock('contoso', 'p1', async () => {
+      log.push('next');
+      return 'saved';
+    });
+
+    await expect(failing).rejects.toThrow('Azure DevOps returned 500');
+    expect(await next).toBe('saved');
+    expect(log).toEqual(['failing', 'next']);
+  });
+
+  // The race #742 left open: each save reads the link, finds it as loaded, and
+  // writes. Queued, the second save reads what the first wrote and stops.
+  it('makes the second of two saves see the first one', async () => {
+    let stored = JSON.stringify({ installationId: 12, account: 'contoso-gh' });
+    const fetchStub = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'PATCH') {
+        const [operation] = JSON.parse(String(init.body));
+        stored = operation.value;
+        return Response.json({});
+      }
+      return Response.json({ value: [{ name: 'ZapDesk.GitHubInstallation', value: stored }] });
+    });
+    vi.stubGlobal('fetch', fetchStub);
+    try {
+      const loaded = await readProjectInstallation('contoso', 'p1', 'token', { fresh: true });
+      const save = (repos: string[]) =>
+        withProjectLinkLock('contoso', 'p1', async () => {
+          const current = await readProjectInstallation('contoso', 'p1', 'token', {
+            fresh: true,
+          });
+          if (JSON.stringify(current) !== JSON.stringify(loaded)) return 'changed';
+          await writeProjectInstallation('contoso', 'p1', 'token', { ...loaded!, repos });
+          return 'saved';
+        });
+
+      const results = await Promise.all([save(['contoso/web']), save(['contoso/api'])]);
+      expect(results).toEqual(['saved', 'changed']);
+      expect(JSON.parse(stored).repos).toEqual(['contoso/web']);
+    } finally {
+      vi.unstubAllGlobals();
+      clearGitHubAppCaches();
+    }
   });
 });

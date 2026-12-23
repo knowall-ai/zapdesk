@@ -13,7 +13,7 @@
  */
 
 import { createHash, createHmac, createSign, timingSafeEqual } from 'crypto';
-import type { DevOpsProject } from '@/types';
+import type { DevOpsProject, GitHubAppProblem } from '@/types';
 
 const GITHUB_API_URL = 'https://api.github.com';
 const GITHUB_TIMEOUT_MS = 15_000;
@@ -311,6 +311,22 @@ export function forgetInstallation(installationId: number): void {
   reposCache.delete(installationId);
 }
 
+/**
+ * GitHub's answer when the App cannot act on an installation at all: it was
+ * uninstalled (404) or suspended (403) on GitHub. Kept apart from a failure to
+ * reach GitHub, which may pass, because this one lasts until someone on
+ * GitHub or in ZapDesk does something about it (#735).
+ */
+export class InstallationUnavailableError extends Error {
+  constructor(
+    readonly installationId: number,
+    readonly reason: GitHubAppProblem['reason']
+  ) {
+    super(`GitHub installation ${installationId} is ${reason}`);
+    this.name = 'InstallationUnavailableError';
+  }
+}
+
 /** An hour-long token for reading one installation's repositories. */
 export async function installationToken(
   config: GitHubAppConfig,
@@ -324,6 +340,15 @@ export async function installationToken(
     appJwt(config),
     { method: 'POST' }
   );
+  if (response.status === 404) throw new InstallationUnavailableError(installationId, 'removed');
+  if (response.status === 403) {
+    // 403 is also how GitHub refuses for other reasons; only say "suspended"
+    // when GitHub does
+    const body = await response.text().catch(() => '');
+    if (/suspended/i.test(body)) {
+      throw new InstallationUnavailableError(installationId, 'suspended');
+    }
+  }
   if (!response.ok) {
     throw new Error(`GitHub returned ${response.status} for an installation token`);
   }
@@ -811,6 +836,41 @@ export interface ProjectInstallation {
   repos?: string[];
 }
 
+/** The last change queued for each project's link on this server, by org/project. */
+const projectLinkQueues = new Map<string, Promise<void>>();
+
+/**
+ * Run a change to a project's GitHub link only after every change to the same
+ * link already started on this server has finished (#743). Azure DevOps has no
+ * lock or version check for project properties, so two saves at once could
+ * each read the link, both find it unchanged, and the later write overwrite
+ * the earlier one. Queued, the second save reads what the first wrote and is
+ * refused (409) as a change made in between. Different projects never wait
+ * for each other. Other servers are not covered: there the fresh read just
+ * before each write still catches all but a change landing in that one gap.
+ */
+export async function withProjectLinkLock<T>(
+  org: string,
+  projectId: string,
+  change: () => Promise<T>
+): Promise<T> {
+  const key = `${org.toLowerCase()}/${projectId.toLowerCase()}`;
+  const previous = projectLinkQueues.get(key) ?? Promise.resolve();
+  const run = previous.then(change);
+  // The next change waits for this one to finish, whether it worked or not
+  const done = run.then(
+    () => undefined,
+    () => undefined
+  );
+  projectLinkQueues.set(key, done);
+  try {
+    return await run;
+  } finally {
+    // Nothing queued behind it: forget the project, so the map does not grow
+    if (projectLinkQueues.get(key) === done) projectLinkQueues.delete(key);
+  }
+}
+
 function propertiesUrl(org: string, projectId: string): string {
   return `https://dev.azure.com/${encodeURIComponent(org)}/_apis/projects/${encodeURIComponent(projectId)}/properties`;
 }
@@ -982,6 +1042,11 @@ export interface AppRepoMapping {
   installations: Record<string, number>;
   /** Repositories (or installations) that could not be read. */
   failed: string[];
+  /**
+   * Entries of `failed` that failed because the installation was removed or
+   * suspended on GitHub, so the warning can say why and what to do (#735).
+   */
+  problems: GitHubAppProblem[];
 }
 
 /**
@@ -994,7 +1059,13 @@ export async function appProjectRepos(
   projects: DevOpsProject[],
   accessToken: string
 ): Promise<AppRepoMapping> {
-  const mapping: AppRepoMapping = { projectRepos: {}, tokens: {}, installations: {}, failed: [] };
+  const mapping: AppRepoMapping = {
+    projectRepos: {},
+    tokens: {},
+    installations: {},
+    failed: [],
+    problems: [],
+  };
 
   // In project name order, the order the GitHub page uses too: a repository
   // two projects claim then shows under the same project in both places,
@@ -1011,7 +1082,8 @@ export async function appProjectRepos(
       try {
         // Each installation is read through the App it belongs to
         const config = await installationApp(value.installationId);
-        if (!config) throw new Error('No App set up on this server has this installation');
+        // None of the server's Apps has it any more: it was uninstalled
+        if (!config) throw new InstallationUnavailableError(value.installationId, 'removed');
         const [repos, token] = await Promise.all([
           installationRepos(config, value.installationId),
           installationToken(config, value.installationId),
@@ -1022,7 +1094,8 @@ export async function appProjectRepos(
           `[GitHub App] Could not read installation ${value.installationId} for ${ordered[index].name}:`,
           error
         );
-        return { project: ordered[index], link: value, error: true as const };
+        const problem = error instanceof InstallationUnavailableError ? error.reason : null;
+        return { project: ordered[index], link: value, error: true as const, problem };
       }
     })
   );
@@ -1032,8 +1105,10 @@ export async function appProjectRepos(
     if ('error' in read) {
       const name = read.link.account ? `${read.link.account}/*` : read.project.name;
       // Projects connected to the same account fail together; list it once.
-      if (!mapping.failed.some((f) => f.toLowerCase() === name.toLowerCase()))
+      if (!mapping.failed.some((f) => f.toLowerCase() === name.toLowerCase())) {
         mapping.failed.push(name);
+        if (read.problem) mapping.problems.push({ name, reason: read.problem });
+      }
       continue;
     }
     // Only the repositories ticked for this project, when a choice was made.

@@ -173,7 +173,11 @@ export default function AdminPage() {
                         {config.name}
                       </h3>
                     </div>
-                    <CheckCircle size={18} className="text-success" />
+                    <CheckCircle
+                      size={18}
+                      className="text-brand"
+                      data-testid={`template-status-${config.id}`}
+                    />
                   </div>
 
                   {/* Ticket Types */}
@@ -270,7 +274,11 @@ export default function AdminPage() {
                     </p>
                     {config.fields.priority ? (
                       <div className="flex items-center gap-1.5">
-                        <CheckCircle size={14} className="text-success" />
+                        <CheckCircle
+                          size={14}
+                          className="text-brand"
+                          data-testid={`template-priority-${config.id}`}
+                        />
                         <span className="text-sm" style={{ color: 'var(--text-secondary)' }}>
                           Supported
                         </span>
@@ -377,9 +385,9 @@ export default function AdminPage() {
                     </h3>
                   </div>
                   {emailConfig?.outbound.configured && emailConfig?.credentials?.ok !== false ? (
-                    <CheckCircle size={18} className="text-success" />
+                    <CheckCircle size={18} className="text-brand" data-testid="outbound-status" />
                   ) : (
-                    <XCircle size={18} className="text-red-400" />
+                    <XCircle size={18} className="text-red-400" data-testid="outbound-status" />
                   )}
                 </div>
 
@@ -398,9 +406,13 @@ export default function AdminPage() {
                     <div className="flex items-center justify-between">
                       <span style={{ color: 'var(--text-muted)' }}>Azure AD App</span>
                       {emailConfig.credentials?.ok === false ? (
-                        <XCircle size={14} className="text-red-400" />
+                        <XCircle size={14} className="text-red-400" data-testid="azure-ad-status" />
                       ) : (
-                        <CheckCircle size={14} className="text-success" />
+                        <CheckCircle
+                          size={14}
+                          className="text-brand"
+                          data-testid="azure-ad-status"
+                        />
                       )}
                     </div>
                     {emailConfig.credentials?.ok === false && (
@@ -442,9 +454,9 @@ export default function AdminPage() {
                     </h3>
                   </div>
                   {emailConfig?.inbound.pollConfigured ? (
-                    <CheckCircle size={18} className="text-success" />
+                    <CheckCircle size={18} className="text-brand" data-testid="inbound-status" />
                   ) : (
-                    <XCircle size={18} className="text-red-400" />
+                    <XCircle size={18} className="text-red-400" data-testid="inbound-status" />
                   )}
                 </div>
 
@@ -460,17 +472,17 @@ export default function AdminPage() {
                   <div className="flex items-center justify-between">
                     <span style={{ color: 'var(--text-muted)' }}>Webhook Secret</span>
                     {emailConfig?.inbound.webhookConfigured ? (
-                      <CheckCircle size={14} className="text-success" />
+                      <CheckCircle size={14} className="text-brand" data-testid="webhook-status" />
                     ) : (
-                      <XCircle size={14} className="text-red-400" />
+                      <XCircle size={14} className="text-red-400" data-testid="webhook-status" />
                     )}
                   </div>
                   <div className="flex items-center justify-between">
                     <span style={{ color: 'var(--text-muted)' }}>Service Account (PAT)</span>
                     {emailConfig?.inbound.patConfigured ? (
-                      <CheckCircle size={14} className="text-success" />
+                      <CheckCircle size={14} className="text-brand" data-testid="pat-status" />
                     ) : (
-                      <XCircle size={14} className="text-red-400" />
+                      <XCircle size={14} className="text-red-400" data-testid="pat-status" />
                     )}
                   </div>
                   {emailConfig?.inbound.pollHealth &&
@@ -607,9 +619,17 @@ export default function AdminPage() {
               ].map((feature) => (
                 <div key={feature.label} className="flex items-center gap-1.5">
                   {feature.ready ? (
-                    <CheckCircle size={12} className="text-success shrink-0" />
+                    <CheckCircle
+                      size={12}
+                      className="text-brand shrink-0"
+                      data-testid={`feature-status-${feature.label}`}
+                    />
                   ) : (
-                    <XCircle size={12} className="shrink-0 text-red-400" />
+                    <XCircle
+                      size={12}
+                      className="shrink-0 text-red-400"
+                      data-testid={`feature-status-${feature.label}`}
+                    />
                   )}
                   <span style={{ color: 'var(--text-secondary)' }}>{feature.label}</span>
                 </div>
