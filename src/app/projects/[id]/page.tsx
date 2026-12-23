@@ -14,6 +14,7 @@ import { useOrganization } from '@/components/providers/OrganizationProvider';
 import { htmlToPlainText } from '@/lib/sanitize-html';
 import { templateSupportIssueUrl } from '@/lib/github';
 import GitHubConnectionCard from '@/components/projects/GitHubConnectionCard';
+import ProjectTeamCard from '@/components/projects/ProjectTeamCard';
 
 interface ProjectWithSLA extends Organization {
   sla?: SLALevel;
@@ -23,7 +24,8 @@ interface ProjectWithSLA extends Organization {
 }
 
 /**
- * Project detail page: the project's SLA and settings, plus its epics.
+ * Project detail page: the project's SLA and settings, its epics, and its team
+ * (click a member to see the tasks they logged in this project, #282).
  *
  * Epic descriptions arrive from Azure DevOps as HTML. The preview beneath each
  * epic title is a plain-text summary — `htmlToPlainText` decodes the entities
@@ -439,6 +441,13 @@ export default function ProjectDetailPage() {
         {selectedOrganization?.accountName && (
           <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-3">
             <GitHubConnectionCard org={selectedOrganization.accountName} projectId={project.id} />
+            {/* Click a member to see their tasks and hours logged here (#282) */}
+            <div className="lg:col-span-2">
+              <ProjectTeamCard
+                org={selectedOrganization.accountName}
+                project={project.devOpsProject}
+              />
+            </div>
           </div>
         )}
       </div>

@@ -38,6 +38,7 @@ import { historyFieldValue } from './history-values';
 // Server-only module, and devops.ts is too -- no client component imports it,
 // so pulling in the Graph helpers alongside the parser costs nothing here.
 import { extractRequesterEmail } from './email';
+import { fetchAllProjectPages } from './project-paging';
 import { ZENDESK_FILE_COMMENT, zendeskFileKey, zendeskFileTimes } from './zendesk-file-dates';
 import {
   getMitigationFieldRef,
@@ -48,6 +49,7 @@ import {
 import { configuredDevOpsOrg, devOpsOrgOrDefault } from './devops-org';
 import { boardFieldsToRequest, ticketFieldsToRequest } from './work-item-fields';
 import { BOARD_WORK_ITEM_TYPES } from './board-work-item-types';
+import { builtInPriorityForLabel } from './priority-level';
 import { isPendingStateName, statusNamedByState } from './state-categories';
 import {
   recordedAuthorFor,
@@ -123,6 +125,8 @@ const PROJECT_CACHE_TTL_MS = 30 * 1000; // 30 seconds
 const currentIterationsCache: Map<string, { data: Map<string, string>; timestamp: number }> =
   new Map();
 const currentIterationsInFlight: Map<string, Promise<Map<string, string>>> = new Map();
+/** Projects whose current iteration is looked up at once (two requests each). */
+export const CURRENT_ITERATIONS_CONCURRENCY = 10;
 const CURRENT_ITERATIONS_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
 /**
@@ -840,16 +844,17 @@ export class AzureDevOpsService {
       return cached.data;
     }
 
-    const response = await fetch(`${this.baseUrl}/_apis/projects?api-version=7.0`, {
-      headers: this.headers,
-    });
-
-    if (!response.ok) {
-      throw new Error(`Failed to fetch projects: ${response.statusText}`);
-    }
-
-    const data = await response.json();
-    const projects: DevOpsProject[] = data.value;
+    // Every page, not just DevOps's default first 100 (#845)
+    const projects = await fetchAllProjectPages<DevOpsProject>(
+      `${this.baseUrl}/_apis/projects?api-version=7.0`,
+      async (pageUrl) => {
+        const response = await fetch(pageUrl, { headers: this.headers });
+        if (!response.ok) {
+          throw new Error(`Failed to fetch projects: ${response.statusText}`);
+        }
+        return response;
+      }
+    );
     // Tokens are refreshed hourly, so drop entries nobody can hit again
     for (const [entry, value] of projectListCache) {
       if (now - value.timestamp >= PROJECT_CACHE_TTL_MS) projectListCache.delete(entry);
@@ -1545,6 +1550,8 @@ export class AzureDevOpsService {
       workItemType?: string;
       hasPriority?: boolean;
       priorityFieldRef?: string;
+      /** The type also has Microsoft.VSTS.Common.Priority, to keep in step (#242). */
+      mirrorBuiltInPriority?: boolean;
       additionalFields?: Record<string, string | number>;
       iterationPath?: string;
       areaPath?: string;
@@ -1558,6 +1565,7 @@ export class AzureDevOpsService {
       workItemType = 'Task',
       hasPriority = true,
       priorityFieldRef,
+      mirrorBuiltInPriority = false,
       additionalFields,
       iterationPath,
       areaPath,
@@ -1577,6 +1585,16 @@ export class AzureDevOpsService {
         path: `/fields/${fieldPath}`,
         value: priority,
       });
+
+      // A label field such as Custom.PriorityLevel leaves the built-in
+      // Priority at DevOps' default of 2, which is what ZapDesk reads -- so
+      // Medium was shown as High (#242). Write the matching number too, when
+      // the type has the built-in field and the label maps to one.
+      const builtIn = 'Microsoft.VSTS.Common.Priority';
+      const mirrored = builtInPriorityForLabel(priority);
+      if (mirrorBuiltInPriority && fieldPath !== builtIn && mirrored !== undefined) {
+        patchDocument.push({ op: 'add', path: `/fields/${builtIn}`, value: mirrored });
+      }
     }
 
     if (assigneeId) {
@@ -2611,14 +2629,23 @@ export class AzureDevOpsService {
     return users;
   }
 
-  // Get team members from a project
-  async getTeamMembers(projectName: string): Promise<User[]> {
+  /**
+   * Get team members from a project. By default a failed request leaves its
+   * teams out, which suits callers merging people from many projects. With
+   * `strict`, any failed request throws, so a page showing one project's team
+   * reports an error instead of an empty or partial list (#282).
+   */
+  async getTeamMembers(
+    projectName: string,
+    { strict = false }: { strict?: boolean } = {}
+  ): Promise<User[]> {
     const response = await fetch(
       `${this.baseUrl}/_apis/projects/${encodeURIComponent(projectName)}/teams?api-version=7.0`,
       { headers: this.headers }
     );
 
     if (!response.ok) {
+      if (strict) throw new Error(`Failed to fetch teams: ${response.status}`);
       return [];
     }
 
@@ -2631,6 +2658,9 @@ export class AzureDevOpsService {
         { headers: this.headers }
       );
 
+      if (!membersResponse.ok && strict) {
+        throw new Error(`Failed to fetch members of team ${team.id}: ${membersResponse.status}`);
+      }
       if (membersResponse.ok) {
         const membersData = await membersResponse.json();
         for (const member of membersData.value || []) {
@@ -2959,6 +2989,89 @@ export class AzureDevOpsService {
 
     const workItemsData = await workItemsResponse.json();
     return workItemsData.value.map((wi: DevOpsWorkItem) => this.mapToEpic(wi));
+  }
+
+  /**
+   * The work items one person is assigned in one project, most recently
+   * changed first, with the hours they logged (Completed Work). Shown when a
+   * team member is clicked on the project page (#282). Epics and Features are
+   * left out: they are containers, not tasks anyone logs time against.
+   *
+   * The card sums hours over these, so all matching items are read (details
+   * in batches of 200, the batch endpoint's limit), up to `limit`. Past that
+   * only the most recent `limit` come back and `truncated` is set, so the card
+   * can say its total is partial.
+   */
+  async getProjectWorkItemsAssignedTo(
+    projectName: string,
+    assignee: string,
+    limit = 2000
+  ): Promise<{ workItems: WorkItem[]; truncated: boolean }> {
+    const wiql = {
+      query: `
+        SELECT [System.Id]
+        FROM WorkItems
+        WHERE [System.TeamProject] = '${escapeWiql(projectName)}'
+          AND [System.AssignedTo] = '${escapeWiql(assignee)}'
+          AND [System.WorkItemType] NOT IN ('Epic', 'Feature')
+        ORDER BY [System.ChangedDate] DESC
+      `,
+    };
+
+    const queryResponse = await fetch(
+      `${this.baseUrl}/${encodeURIComponent(projectName)}/_apis/wit/wiql?$top=${limit + 1}&api-version=7.0`,
+      {
+        method: 'POST',
+        headers: this.headers,
+        body: JSON.stringify(wiql),
+      }
+    );
+
+    if (!queryResponse.ok) {
+      throw new Error(`Failed to query work items: ${queryResponse.statusText}`);
+    }
+
+    const queryData = await queryResponse.json();
+    // One id past the limit tells us there are more than we read.
+    const allIds: number[] = queryData.workItems?.map((wi: { id: number }) => wi.id) || [];
+    const truncated = allIds.length > limit;
+    const workItemIds = allIds.slice(0, limit);
+
+    if (workItemIds.length === 0) {
+      return { workItems: [], truncated: false };
+    }
+
+    const batches: number[][] = [];
+    for (let i = 0; i < workItemIds.length; i += 200) {
+      batches.push(workItemIds.slice(i, i + 200));
+    }
+    const batchResults = await Promise.all(
+      batches.map(async (ids) => {
+        const workItemsResponse = await fetch(
+          `${this.baseUrl}/_apis/wit/workitems?ids=${ids.join(',')}&errorPolicy=omit&api-version=7.0`,
+          { headers: this.headers }
+        );
+        if (!workItemsResponse.ok) {
+          throw new Error(`Failed to fetch work items: ${workItemsResponse.statusText}`);
+        }
+        const workItemsData = await workItemsResponse.json();
+        return (workItemsData.value || []) as (DevOpsWorkItem | null)[];
+      })
+    );
+
+    // The batch endpoint does not keep the query's order; restore it.
+    const byId = new Map<number, DevOpsWorkItem>(
+      // errorPolicy=omit returns null for an item deleted or unreadable since the query
+      batchResults
+        .flat()
+        .filter((wi): wi is DevOpsWorkItem => wi !== null)
+        .map((wi) => [wi.id, wi])
+    );
+    const workItems = workItemIds
+      .map((id) => byId.get(id))
+      .filter((wi): wi is DevOpsWorkItem => Boolean(wi))
+      .map((wi) => this.mapToWorkItem(wi));
+    return { workItems, truncated };
   }
 
   // Get Features under an Epic
@@ -3307,43 +3420,52 @@ export class AzureDevOpsService {
       const projects = await this.getProjects();
       if (!projects || projects.length === 0) return result;
 
-      const iterationResults = await Promise.allSettled(
-        projects.map(async (project) => {
+      // Each project costs two requests (its team, then its current iteration).
+      // Now that every page of projects is read (#845), look them up a batch at
+      // a time so a large organisation does not fire them all at once.
+      const lookup = async (project: (typeof projects)[number]) => {
+        try {
+          // Resolve the default team for this project
+          let teamName = project.name;
           try {
-            // Resolve the default team for this project
-            let teamName = project.name;
-            try {
-              const teamsResponse = await fetch(
-                `${this.baseUrl}/_apis/projects/${encodeURIComponent(project.name)}/teams?api-version=7.0`,
-                { headers: this.headers }
-              );
-              if (teamsResponse.ok) {
-                const teamsData = await teamsResponse.json();
-                const teams: { name: string }[] = teamsData.value || [];
-                if (teams.length > 0) {
-                  teamName = teams[0].name;
-                }
-              }
-            } catch {
-              // Fall back to project name as team name
-            }
-
-            const response = await fetch(
-              `${this.baseUrl}/${encodeURIComponent(project.name)}/${encodeURIComponent(teamName)}/_apis/work/teamsettings/iterations?$timeframe=current&api-version=7.0`,
+            const teamsResponse = await fetch(
+              `${this.baseUrl}/_apis/projects/${encodeURIComponent(project.name)}/teams?api-version=7.0`,
               { headers: this.headers }
             );
-            if (!response.ok) return null;
-            const data = await response.json();
-            const iterations = data.value || [];
-            if (iterations.length > 0) {
-              return { project: project.name, path: iterations[0].path as string };
+            if (teamsResponse.ok) {
+              const teamsData = await teamsResponse.json();
+              const teams: { name: string }[] = teamsData.value || [];
+              if (teams.length > 0) {
+                teamName = teams[0].name;
+              }
             }
-            return null;
           } catch {
-            return null;
+            // Fall back to project name as team name
           }
-        })
-      );
+
+          const response = await fetch(
+            `${this.baseUrl}/${encodeURIComponent(project.name)}/${encodeURIComponent(teamName)}/_apis/work/teamsettings/iterations?$timeframe=current&api-version=7.0`,
+            { headers: this.headers }
+          );
+          if (!response.ok) return null;
+          const data = await response.json();
+          const iterations = data.value || [];
+          if (iterations.length > 0) {
+            return { project: project.name, path: iterations[0].path as string };
+          }
+          return null;
+        } catch {
+          return null;
+        }
+      };
+      const iterationResults: PromiseSettledResult<{ project: string; path: string } | null>[] = [];
+      for (let i = 0; i < projects.length; i += CURRENT_ITERATIONS_CONCURRENCY) {
+        iterationResults.push(
+          ...(await Promise.allSettled(
+            projects.slice(i, i + CURRENT_ITERATIONS_CONCURRENCY).map(lookup)
+          ))
+        );
+      }
 
       for (const r of iterationResults) {
         if (r.status === 'fulfilled' && r.value) {
@@ -4151,45 +4273,50 @@ async function fetchDomainMapFromDevOps(): Promise<Record<string, string>> {
     return {};
   }
 
-  let response: Response;
-  try {
-    response = await fetch(
-      `https://dev.azure.com/${encodeURIComponent(org)}/_apis/projects?api-version=7.0&$expand=description`,
-      {
-        headers: {
-          Authorization: `Basic ${Buffer.from(':' + pat).toString('base64')}`,
-          'Content-Type': 'application/json',
-          'X-TFS-FedAuthRedirect': 'Suppress',
-        },
-        redirect: 'manual',
+  // Every page, not just DevOps's default first 100 (#845); each page keeps
+  // the same headers and the same errors
+  const projects = await fetchAllProjectPages<{ name: string; description?: string }>(
+    `https://dev.azure.com/${encodeURIComponent(org)}/_apis/projects?api-version=7.0&$expand=description`,
+    async (pageUrl) => {
+      let response: Response;
+      try {
+        response = await fetch(pageUrl, {
+          headers: {
+            Authorization: `Basic ${Buffer.from(':' + pat).toString('base64')}`,
+            'Content-Type': 'application/json',
+            'X-TFS-FedAuthRedirect': 'Suppress',
+          },
+          redirect: 'manual',
+        });
+      } catch (error) {
+        throw new DevOpsApiError(
+          0,
+          `Could not reach Azure DevOps: ${error instanceof Error ? error.message : String(error)}`
+        );
       }
-    );
-  } catch (error) {
-    throw new DevOpsApiError(
-      0,
-      `Could not reach Azure DevOps: ${error instanceof Error ? error.message : String(error)}`
-    );
-  }
 
-  if (!response.ok) {
-    throw new DevOpsApiError(
-      response.status,
-      `Azure DevOps refused the project list (${response.status} ${response.statusText})`
-    );
-  }
-
-  let data: { value?: Array<{ name: string; description?: string }> };
-  try {
-    data = await response.json();
-  } catch {
-    throw new DevOpsApiError(
-      response.status,
-      'Azure DevOps answered the project list with something other than JSON (a sign-in page?)'
-    );
-  }
+      if (!response.ok) {
+        throw new DevOpsApiError(
+          response.status,
+          `Azure DevOps refused the project list (${response.status} ${response.statusText})`
+        );
+      }
+      return response;
+    },
+    async (response) => {
+      try {
+        return await response.json();
+      } catch {
+        throw new DevOpsApiError(
+          response.status,
+          'Azure DevOps answered the project list with something other than JSON (a sign-in page?)'
+        );
+      }
+    }
+  );
 
   const domainMap: Record<string, string> = {};
-  for (const project of data.value || []) {
+  for (const project of projects) {
     const domains = parseEmailDomainsFromDescription(project.description || '');
     for (const domain of domains) {
       domainMap[domain] = project.name;
@@ -4257,24 +4384,25 @@ async function fetchSLAMapFromDevOps(): Promise<Record<string, SLALevel>> {
   }
 
   try {
-    const response = await fetch(
+    // Every page, not just DevOps's default first 100 (#845)
+    const projects = await fetchAllProjectPages<{ name: string; description?: string }>(
       `https://dev.azure.com/${encodeURIComponent(org)}/_apis/projects?api-version=7.0&$expand=description`,
-      {
-        headers: {
-          Authorization: `Basic ${Buffer.from(':' + pat).toString('base64')}`,
-          'Content-Type': 'application/json',
-        },
+      async (pageUrl) => {
+        const response = await fetch(pageUrl, {
+          headers: {
+            Authorization: `Basic ${Buffer.from(':' + pat).toString('base64')}`,
+            'Content-Type': 'application/json',
+          },
+        });
+        if (!response.ok) {
+          throw new Error(`Failed to fetch projects: ${response.statusText}`);
+        }
+        return response;
       }
     );
-
-    if (!response.ok) {
-      throw new Error(`Failed to fetch projects: ${response.statusText}`);
-    }
-
-    const data = await response.json();
     const slaMap: Record<string, SLALevel> = {};
 
-    for (const project of data.value || []) {
+    for (const project of projects) {
       const slaLevel = parseSLAFromDescription(project.description || '');
       if (slaLevel) {
         slaMap[project.name] = slaLevel;

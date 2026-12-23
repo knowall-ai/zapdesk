@@ -67,7 +67,7 @@ function pullRequestTooltip(pullRequests: PullRequestActivity[]): string {
   return pullRequests
     .map(
       (pr) =>
-        `${pr.source === 'github' ? '#' : '!'}${pr.id} ${pr.title} (${pr.activity.join(', ')}) — ${pr.repository}`
+        `${pr.source === 'github' ? '#' : '!'}${pr.id} ${pr.title} (${(pr.activity ?? []).join(', ')}) — ${pr.repository}`
     )
     .join('\n');
 }

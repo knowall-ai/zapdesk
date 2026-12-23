@@ -455,6 +455,64 @@ describe('with GitHub and Azure DevOps', () => {
     expect(mapping.projectRepos).toEqual({ 'Help Desk': ['acme-gh/API'] });
     expect(mapping.tokens).toEqual({ 'acme-gh/api': 'inst-12' });
   });
+
+  // #735: an App uninstalled or suspended on GitHub fails every load until
+  // someone acts, so the warning must be able to say which it was.
+  function gitHubWithToken(tokenResponse: () => Response) {
+    fetchMock.mockImplementation(async (url, init) => {
+      if (url.includes('/projects/p1/properties')) {
+        return Response.json({
+          value: [
+            {
+              name: 'ZapDesk.GitHubInstallation',
+              value: JSON.stringify({ installationId: 12, account: 'contoso-gh' }),
+            },
+          ],
+        });
+      }
+      if (url.includes('/app/installations/12/access_tokens') && init?.method === 'POST') {
+        return tokenResponse();
+      }
+      return new Response('{}', { status: 404 });
+    });
+  }
+  const helpDesk = [{ id: 'p1', name: 'Help Desk', url: '', state: 'wellFormed' }];
+
+  it('names an installation removed on GitHub as removed', async () => {
+    useApps(config);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    gitHubWithToken(() => Response.json({ message: 'Not Found' }, { status: 404 }));
+    const mapping = await appProjectRepos('acme', helpDesk, 'user-token');
+    expect(mapping.failed).toEqual(['contoso-gh/*']);
+    expect(mapping.problems).toEqual([{ name: 'contoso-gh/*', reason: 'removed' }]);
+  });
+
+  it('names an installation suspended on GitHub as suspended', async () => {
+    useApps(config);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    gitHubWithToken(() =>
+      Response.json({ message: 'This installation has been suspended' }, { status: 403 })
+    );
+    const mapping = await appProjectRepos('acme', helpDesk, 'user-token');
+    expect(mapping.problems).toEqual([{ name: 'contoso-gh/*', reason: 'suspended' }]);
+  });
+
+  it('gives no reason for a failure that may pass', async () => {
+    useApps(config);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    gitHubWithToken(() => new Response('{}', { status: 502 }));
+    const mapping = await appProjectRepos('acme', helpDesk, 'user-token');
+    expect(mapping.failed).toEqual(['contoso-gh/*']);
+    expect(mapping.problems).toEqual([]);
+  });
+
+  it('gives no reason for a 403 GitHub does not call a suspension', async () => {
+    useApps(config);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    gitHubWithToken(() => Response.json({ message: 'Forbidden' }, { status: 403 }));
+    const mapping = await appProjectRepos('acme', helpDesk, 'user-token');
+    expect(mapping.problems).toEqual([]);
+  });
 });
 
 describe('with more than one App', () => {
@@ -563,6 +621,28 @@ describe('with more than one App', () => {
     expect(mapping.failed).toEqual([]);
   });
 
+  it('names an installation no App has any more as removed (#735)', async () => {
+    fetchMock.mockImplementation(async (url) => {
+      if (url.includes('/projects/p1/properties')) {
+        return Response.json({
+          value: [
+            {
+              name: 'ZapDesk.GitHubInstallation',
+              value: JSON.stringify({ installationId: 77, account: 'fabrikam-gh' }),
+            },
+          ],
+        });
+      }
+      return new Response('{}', { status: 404 });
+    });
+    const mapping = await appProjectRepos(
+      'acme',
+      [{ id: 'p1', name: 'Help Desk', url: '', state: 'wellFormed' }],
+      'user-token'
+    );
+    expect(mapping.problems).toEqual([{ name: 'fabrikam-gh/*', reason: 'removed' }]);
+  });
+
   it('lists an organisation a sign-in found with the App it was made through', async () => {
     fetchMock.mockImplementation(async (url, init) => {
       if (url.includes('/login/oauth/access_token')) {
@@ -629,17 +709,24 @@ describe('project link lock', () => {
     const a = withProjectLinkLock('contoso', 'p1', first.change);
     // The organisation and project id are matched whatever their case
     const b = withProjectLinkLock('Contoso', 'P1', second.change);
-    await tick();
-    expect(log).toEqual(['first start']);
+    try {
+      await tick();
+      expect(log).toEqual(['first start']);
 
-    second.release();
-    await tick();
-    expect(log).toEqual(['first start']);
+      second.release();
+      await tick();
+      expect(log).toEqual(['first start']);
 
-    first.release();
-    expect(await a).toBe('first');
-    expect(await b).toBe('second');
-    expect(log).toEqual(['first start', 'first end', 'second start', 'second end']);
+      first.release();
+      expect(await a).toBe('first');
+      expect(await b).toBe('second');
+      expect(log).toEqual(['first start', 'first end', 'second start', 'second end']);
+    } finally {
+      // A failed assertion must not leave the contoso/p1 queue held for later tests
+      first.release();
+      second.release();
+      await Promise.allSettled([a, b]);
+    }
   });
 
   it('does not make a different project wait', async () => {
@@ -652,15 +739,23 @@ describe('project link lock', () => {
     const b = withProjectLinkLock('contoso', 'p2', other.change);
     // The same project id in another organisation is another project
     const c = withProjectLinkLock('fabrikam', 'p1', elsewhere.change);
-    await tick();
-    expect(log).toEqual(['p1 start', 'p2 start', 'fabrikam start']);
+    try {
+      await tick();
+      expect(log).toEqual(['p1 start', 'p2 start', 'fabrikam start']);
 
-    other.release();
-    elsewhere.release();
-    expect(await b).toBe('p2');
-    expect(await c).toBe('fabrikam');
-    first.release();
-    expect(await a).toBe('p1');
+      other.release();
+      elsewhere.release();
+      expect(await b).toBe('p2');
+      expect(await c).toBe('fabrikam');
+      first.release();
+      expect(await a).toBe('p1');
+    } finally {
+      // A failed assertion must not leave any of the three queues held
+      first.release();
+      other.release();
+      elsewhere.release();
+      await Promise.allSettled([a, b, c]);
+    }
   });
 
   it('lets the next change run after one fails, and passes the failure on', async () => {
