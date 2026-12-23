@@ -16,7 +16,14 @@ import {
 } from '@/lib/email';
 import type { TicketFieldChange } from '@/lib/email-templates';
 import { titleProblem } from '@/lib/ticket-title';
-import { isZendeskImport } from '@/lib/zendesk-origin';
+import {
+  ZENDESK_REQUESTER_REFUSAL,
+  ZENDESK_TAG_REFUSAL,
+  addsZendeskImportTag,
+  claimsZendeskRequester,
+  isZendeskImport,
+  zendeskRequester,
+} from '@/lib/zendesk-origin';
 import { updateFailureStatus } from '@/lib/devops-error';
 import { InlineImageError, checkInlineImages, uploadInlineImages } from '@/lib/inline-images';
 import {
@@ -260,6 +267,12 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     if ('error' in parsedFields) {
       return NextResponse.json({ error: parsedFields.error }, { status: 400 });
     }
+    // The description can also come as a required field; it must not carry
+    // the Zendesk import header that way either (#712 review).
+    const requiredDescription = parsedFields.fields['System.Description'];
+    if (requiredDescription !== undefined && claimsZendeskRequester(requiredDescription)) {
+      return NextResponse.json({ error: ZENDESK_REQUESTER_REFUSAL }, { status: 400 });
+    }
     // A required field this route has its own key for goes through that key,
     // so it gets the same checks and the same normalisation: a person as
     // "Name <email>", a real day, a non-negative number of hours (#782 review).
@@ -471,6 +484,27 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
 
     if (mitigation !== undefined) {
       updates.mitigation = mitigation;
+    }
+
+    // On a ticket tagged `zendesk-import` the description's import header
+    // names the requester shown (#712), and only the Zendesk import may write
+    // either. A ticket that already has them stays editable: sending its tag
+    // list back, or its description with the header naming the same
+    // requester, puts nobody else's name on it (#712 review).
+    const claimsRequester =
+      typeof updates.description === 'string' && claimsZendeskRequester(updates.description);
+    if (claimsRequester || isZendeskImport(updates.tags)) {
+      const current = (await devopsService.getWorkItem(projectName, ticketId))?.fields ?? {};
+      if (updates.tags && addsZendeskImportTag(current['System.Tags'], updates.tags)) {
+        return NextResponse.json({ error: ZENDESK_TAG_REFUSAL }, { status: 400 });
+      }
+      if (claimsRequester) {
+        const was = zendeskRequester(current['System.Description']);
+        const now = zendeskRequester(updates.description);
+        if (!was || !now || was.name !== now.name || was.email !== now.email) {
+          return NextResponse.json({ error: ZENDESK_REQUESTER_REFUSAL }, { status: 400 });
+        }
+      }
     }
 
     // Pasted screenshots become DevOps attachments first: DevOps strips an

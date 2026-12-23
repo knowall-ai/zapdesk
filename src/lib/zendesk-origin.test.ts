@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
+  addsZendeskImportTag,
   claimsZendeskOrigin,
+  claimsZendeskRequester,
   isZendeskImport,
   zendeskCommentOrigin,
   zendeskRequester,
@@ -185,5 +187,23 @@ describe('the comments of an imported ticket', () => {
     expect(first.author.displayName).toBe('Import Account');
     expect(first.createdAt.toISOString()).toBe('2025-12-05T08:36:22.000Z');
     expect(first.isInternal).toBe(false);
+  });
+});
+
+describe('what ZapDesk routes refuse to write (#712 review)', () => {
+  it('spots the requester header only at the opening of a description', () => {
+    const header = descriptionHeader(zTicket, ALEX);
+    expect(claimsZendeskRequester(header + '<p>Body</p>')).toBe(true);
+    expect(claimsZendeskRequester('<p>Quoted:</p>' + header)).toBe(false);
+    expect(claimsZendeskRequester('<p>Body</p>')).toBe(false);
+  });
+
+  it('counts only adding the import tag, not keeping it', () => {
+    expect(addsZendeskImportTag('ticket', ['ticket', 'ZENDESK-IMPORT'])).toBe(true);
+    expect(addsZendeskImportTag('ticket; zendesk-import', ['ticket', 'zendesk-import'])).toBe(
+      false
+    );
+    expect(addsZendeskImportTag('ticket; zendesk-import', ['ticket'])).toBe(false);
+    expect(addsZendeskImportTag(undefined, ['ticket'])).toBe(false);
   });
 });

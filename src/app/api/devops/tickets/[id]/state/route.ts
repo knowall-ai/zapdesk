@@ -9,6 +9,7 @@ import {
   parseAdditionalFields,
   type FieldContext,
 } from '@/lib/required-field-values';
+import { ZENDESK_REQUESTER_REFUSAL, claimsZendeskRequester } from '@/lib/zendesk-origin';
 
 /** Azure DevOps work item ids are positive int32 values. */
 /** Generous bound on a process-template state name. */
@@ -89,6 +90,12 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     const parsedFields = parseAdditionalFields(additionalFields, RESERVED_FIELDS);
     if ('error' in parsedFields) {
       return NextResponse.json({ error: parsedFields.error }, { status: 400 });
+    }
+    // A transition may ask for the description, but not with the Zendesk
+    // import header: on an imported ticket it names the requester (#712).
+    const requiredDescription = parsedFields.fields['System.Description'];
+    if (requiredDescription !== undefined && claimsZendeskRequester(requiredDescription)) {
+      return NextResponse.json({ error: ZENDESK_REQUESTER_REFUSAL }, { status: 400 });
     }
     const extraFields = parsedFields.fields;
 

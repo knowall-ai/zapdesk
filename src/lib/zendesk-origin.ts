@@ -99,3 +99,29 @@ export function zendeskCommentOrigin(
 export function claimsZendeskOrigin(text: string): boolean {
   return zendeskCommentOrigin(text) !== null;
 }
+
+/**
+ * Does this description open with the requester header the import writes? On
+ * a ticket tagged `zendesk-import` that header decides the requester shown, so
+ * ZapDesk's own create and edit routes refuse it (#712 review).
+ */
+export function claimsZendeskRequester(descriptionHtml: string): boolean {
+  return REQUESTER.test(descriptionHtml);
+}
+
+/**
+ * Would these tags newly mark a ticket as imported from Zendesk? Only the
+ * import may add the tag; a ticket that already has it keeps it when its tags
+ * are sent back unchanged (#712 review).
+ */
+export function addsZendeskImportTag(
+  before: string | string[] | undefined,
+  after: string | string[] | undefined
+): boolean {
+  return isZendeskImport(after) && !isZendeskImport(before);
+}
+
+/** The refusals the ticket routes give for the two claims above. */
+export const ZENDESK_TAG_REFUSAL = `The ${ZENDESK_IMPORT_TAG} tag is set only by the Zendesk import.`;
+export const ZENDESK_REQUESTER_REFUSAL =
+  'A description cannot begin with a Zendesk import header ("Imported from Zendesk #… · requester …").';
