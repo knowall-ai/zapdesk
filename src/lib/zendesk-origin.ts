@@ -43,9 +43,10 @@ function headerLine(html: string): string {
     if (SPACE.test(head[i])) {
       i++;
     } else if (head[i] === '<') {
-      const end = head.indexOf('>', i);
+      // Past the whole tag: a `>` in a quoted attribute does not end it.
+      const end = tagEnd(head, i);
       if (end < 0) return '';
-      i = end + 1;
+      i = end;
     } else {
       break;
     }
@@ -209,14 +210,17 @@ export function zendeskCommentOrigin(
 // reads what DevOps stores, after its sanitizer: `<style>x</style>From
 // Zendesk · …` stored without the style element, or `&#183;` stored as `·`,
 // would open with a header the raw text does not. So the opening is also read
-// as plain text -- tags and comments dropped, entities decoded, whitespace
-// collapsed -- both with the contents of raw-text elements such as <style>
-// dropped and with them kept, as sanitizers differ, and any text that then
-// opens like an import header is refused. One pass, forward only, over at most
-// MAX_PLAIN characters.
+// as plain text -- tags and comments dropped, entities decoded, invisible and
+// direction marks removed, whitespace collapsed -- both with the contents of
+// raw-text elements such as <style> dropped and with them kept, as sanitizers
+// differ, and any text that then opens like an import header is refused.
+//
+// It fails closed: where the scan cannot tell what follows (a tag, comment or
+// raw-text element left open) before the visible text has ruled a header out,
+// the text is refused. There is no length cap to fail open at: the scan moves
+// forward only, so it is linear in the text, and it stops once it has read
+// PLAIN_ENOUGH visible characters.
 
-/** Well past any header's opening; nothing past it is read. */
-const MAX_PLAIN = 2000;
 /** Enough plain text to hold the longest opening below. */
 const PLAIN_ENOUGH = 32;
 const IMPORT_OPENINGS = ['from zendesk', 'imported from zendesk'];
@@ -249,11 +253,15 @@ const NAMED: Record<string, string> = {
   zwsp: '',
   zwnj: '',
   zwj: '',
+  lrm: '',
+  rlm: '',
 };
 const TAG_NAME = /^<\/?([a-z][a-z0-9-]*)/;
-const ENTITY = /^&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z][a-z0-9]{1,31}));?/i;
-/** Characters that show as nothing. */
-const INVISIBLE = /[\u00ad\u200b-\u200d\u2060\ufeff]/;
+// Sticky, so it is tried at one place without slicing the text. Leading zeros
+// are skipped first: `&#x0000046;` is still F.
+const ENTITY = /&(?:#x0*([0-9a-f]{1,6})|#0*(\d{1,7})|([a-z][a-z0-9]{1,31}));?/iy;
+/** Characters that show as nothing: soft hyphen, zero-width and direction marks. */
+const INVISIBLE = /[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/;
 
 function decodeEntity(match: RegExpExecArray): string {
   const code = match[1] ? parseInt(match[1], 16) : match[2] ? Number(match[2]) : NaN;
@@ -261,10 +269,57 @@ function decodeEntity(match: RegExpExecArray): string {
   return NAMED[match[3].toLowerCase()] ?? match[0];
 }
 
-/** The opening of `html` as plain text, lower case, whitespace collapsed. */
-function plainOpening(html: string, dropRawText: boolean): string {
-  const head = html.slice(0, MAX_PLAIN);
-  const lower = head.toLowerCase();
+/**
+ * Just past the `>` that ends the tag opened at `i`, or -1 when it is not
+ * closed. A `>` inside a quoted attribute value does not end it.
+ */
+function tagEnd(html: string, i: number): number {
+  let quote = '';
+  let last = '';
+  for (let j = i + 1; j < html.length; j++) {
+    const c = html[j];
+    if (quote) {
+      if (c === quote) quote = '';
+    } else if (c === '>') {
+      return j + 1;
+    } else if ((c === '"' || c === "'") && last === '=') {
+      quote = c;
+    }
+    if (!SPACE.test(c)) last = c;
+  }
+  return -1;
+}
+
+/**
+ * Just past the end of the comment `<!--` opens at `i`, or -1: the first
+ * `-->` or `--!>`, and `<!-->` or `<!--->` at once, as in HTML.
+ */
+function commentEnd(html: string, i: number): number {
+  if (html.startsWith('>', i + 4)) return i + 5;
+  if (html.startsWith('->', i + 4)) return i + 6;
+  for (let j = i + 4; j < html.length; j++) {
+    if (html.startsWith('-->', j)) return j + 3;
+    if (html.startsWith('--!>', j)) return j + 4;
+  }
+  return -1;
+}
+
+/** Where the raw-text element `name` closes, at or after `from`, or -1. */
+function rawTextClose(lower: string, name: string, from: number): number {
+  const close = `</${name}`;
+  for (let at = lower.indexOf(close, from); at >= 0; at = lower.indexOf(close, at + 1)) {
+    const next = lower[at + close.length] ?? '';
+    if (next === '>' || next === '/' || SPACE.test(next)) return at;
+  }
+  return -1;
+}
+
+/**
+ * The opening of `html` as plain text, lower case, whitespace collapsed, and
+ * whether the scan stopped where it could not tell what follows.
+ */
+function plainOpening(html: string, dropRawText: boolean): { text: string; open: boolean } {
+  const lower = html.toLowerCase();
   let out = '';
   const add = (text: string) => {
     for (const c of text) {
@@ -277,29 +332,29 @@ function plainOpening(html: string, dropRawText: boolean): string {
     }
   };
   let i = 0;
-  while (i < head.length && out.length < PLAIN_ENOUGH) {
-    const c = head[i];
+  while (i < html.length && out.length < PLAIN_ENOUGH) {
+    const c = html[i];
     if (c === '<' && /[a-z/!?]/.test(lower[i + 1] ?? '')) {
-      if (head.startsWith('<!--', i)) {
-        // From i + 2, so `<!-->` closes at once, as it does in HTML.
-        const end = head.indexOf('-->', i + 2);
-        if (end < 0) break;
-        i = end + 3;
+      if (html.startsWith('<!--', i)) {
+        const end = commentEnd(html, i);
+        if (end < 0) return { text: out, open: true };
+        i = end;
         continue;
       }
-      const end = head.indexOf('>', i);
-      if (end < 0) break;
+      const end = tagEnd(html, i);
+      if (end < 0) return { text: out, open: true };
       const name = TAG_NAME.exec(lower.slice(i, Math.min(end, i + 40)))?.[1];
       const opening = lower[i + 1] !== '/';
-      i = end + 1;
+      i = end;
       // HTML ignores the slash of `<style/>`, which still opens the element.
       if (dropRawText && opening && name && RAW_TEXT.has(name)) {
-        const close = lower.indexOf(`</${name}`, i);
-        if (close < 0) break;
+        const close = rawTextClose(lower, name, i);
+        if (close < 0) return { text: out, open: true };
         i = close;
       }
     } else if (c === '&') {
-      const entity = ENTITY.exec(head.slice(i, i + 40));
+      ENTITY.lastIndex = i;
+      const entity = ENTITY.exec(html);
       if (entity) {
         add(decodeEntity(entity));
         i += entity[0].length;
@@ -312,17 +367,20 @@ function plainOpening(html: string, dropRawText: boolean): string {
       i++;
     }
   }
-  return out;
+  return { text: out, open: false };
 }
 
 /**
  * Could a reader see this text open with "From Zendesk" or "Imported from
- * Zendesk", in any case, once it is stored and shown? See plainOpening.
+ * Zendesk", in any case, once it is stored and shown? Where the scan cannot
+ * tell, yes, unless the text it did read already rules that out.
  */
 function opensLikeImportHeader(html: string): boolean {
   return [true, false].some((dropRawText) => {
-    const text = plainOpening(html, dropRawText);
-    return IMPORT_OPENINGS.some((opening) => text.startsWith(opening));
+    const { text, open } = plainOpening(html, dropRawText);
+    return IMPORT_OPENINGS.some(
+      (opening) => text.startsWith(opening) || (open && opening.startsWith(text))
+    );
   });
 }
 

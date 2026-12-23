@@ -253,8 +253,11 @@ describe('reading a header is linear in the text (#712 review, CWE-1333)', () =>
     (_n, input) => {
       const started = performance.now();
       expect(zendeskRequester(input)).toBeNull();
-      // Text that opens with the words is refused even unparsed (#712 review).
-      expect(claimsZendeskRequester(input)).toBe(/^(Imported )?From Zendesk/i.test(input));
+      // Text that opens with the words is refused even unparsed, and so is a
+      // style element or comment left open (#712 review).
+      expect(claimsZendeskRequester(input)).toBe(
+        /^((Imported )?From Zendesk|<style|<!--)/i.test(input)
+      );
       expect(zendeskCommentOrigin(input)).toBeNull();
       expect(performance.now() - started).toBeLessThan(100);
     }
@@ -310,7 +313,51 @@ describe('refusing what could be stored or shown as a header (#712 review)', () 
     }
   });
 
-  it('reads no more than the opening', () => {
-    expect(claimsZendeskOrigin(`<p>${' '.repeat(3000)}</p>${header}`)).toBe(false);
+  // A cap on how far the scan read let padding push the header past it.
+  it.each([
+    ['a long <style> element', `<style>${'a'.repeat(2500)}</style>${header}`],
+    ['a long HTML comment', `<!--${'a'.repeat(2500)}-->${header}`],
+    ['long whitespace', `<p>${' '.repeat(3000)}</p>${header}`],
+    ['a comment ended by --!>', `<!-- > --!>${header}`],
+    ['a zero-padded hex entity', `&#x0000046;${header.slice(1)}`],
+    ['a zero-padded decimal entity', `&#00000070;${header.slice(1)}`],
+    ['a > inside a quoted attribute', `<b title=">">${header}`],
+    ['a > inside a single-quoted attribute', `<b title='>'>${header}`],
+    ['a left-to-right mark', `&#8206;${header}`],
+    ['direction marks', `\u202e\u2066\u200f${header}`],
+  ])('refuses a header after %s', (_case, text) => {
+    expect(claimsZendeskOrigin(text)).toBe(true);
+  });
+
+  it.each([
+    ['a <style> element', '<style>p {}'],
+    ['a comment', '<!-- From Zendesk'],
+    ['a tag', '<b title=">'],
+  ])('fails closed on %s left open before any text', (_case, text) => {
+    expect(claimsZendeskOrigin(text)).toBe(true);
+  });
+
+  it('passes a long comment that opens with a style block, then ordinary text', () => {
+    const text = `<style>${'p { margin: 0 }\n'.repeat(400)}</style><p>Restarted the print spooler; ${'it works now. '.repeat(300)}</p>`;
+    expect(claimsZendeskOrigin(text)).toBe(false);
+    expect(claimsZendeskRequester(text)).toBe(false);
+  });
+
+  it('passes ordinary text that a tag left open follows', () => {
+    expect(claimsZendeskOrigin('Thanks, see <b title=">')).toBe(false);
+  });
+
+  it('reads a padded opening in linear time', () => {
+    const started = performance.now();
+    for (const text of [
+      `<style>${'a'.repeat(500_000)}</style>${header}`,
+      `<!--${'-'.repeat(500_000)}`,
+      `<b title="${'>'.repeat(500_000)}`,
+      `<style>${'</stylex'.repeat(50_000)}`,
+      '&#x'.padEnd(500_000, '0'),
+    ]) {
+      claimsZendeskOrigin(text);
+    }
+    expect(performance.now() - started).toBeLessThan(500);
   });
 });
