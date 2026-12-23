@@ -636,6 +636,13 @@ body {
   opacity: 0.9;
 }
 
+/* The Kanban page's cards are tighter than the ticket board's, so a column
+   shows more complete cards at once (#814). */
+.kanban-card.kanban-card-compact {
+  padding: 0.5rem 0.625rem;
+  margin-bottom: 0.375rem;
+}
+
 .kanban-card-unrecognized {
   border-color: var(--warning);
   border-width: 2px;

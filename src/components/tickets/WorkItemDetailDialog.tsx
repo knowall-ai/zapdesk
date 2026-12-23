@@ -564,7 +564,11 @@ export default function WorkItemDetailDialog({
       <h3 className="mb-4 text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
         Details
       </h3>
+      {/* One sidebar per work item: its queued tag saves start from that
+          item's tags, so a save still running on the item shown before
+          cannot carry its tags onto the next one (#833). */}
       <WorkItemDetailSidebar
+        key={workItem.id}
         workItem={workItem}
         onEffortChange={
           onEffortChange && workItem.source !== 'github'

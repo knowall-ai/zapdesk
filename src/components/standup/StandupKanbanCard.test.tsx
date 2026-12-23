@@ -138,3 +138,39 @@ describe('the amber 72-hour highlight', () => {
     expect(screen.getByText('Updated')).toBeTruthy();
   });
 });
+
+/** The compact card (#814). */
+describe('the compact card', () => {
+  const assigned = card({
+    id: 8140,
+    source: undefined,
+    sourceRef: undefined,
+    assignee: { displayName: 'Alex Morgan' },
+  } as Partial<StandupWorkItem>);
+
+  it('names the assignee on each card by default, as Project view needs', () => {
+    render(<StandupKanbanCard item={assigned} />);
+    expect(screen.getByText('Alex Morgan')).toBeTruthy();
+  });
+
+  it('leaves the assignee off when the group already names them', () => {
+    render(<StandupKanbanCard item={assigned} hideAssignee />);
+    expect(screen.queryByText('Alex Morgan')).toBeNull();
+    expect(screen.queryByText('Unassigned')).toBeNull();
+    // The project is still shown.
+    expect(screen.getByLabelText('Project: Widgets')).toBeTruthy();
+  });
+
+  it('puts the activity tags on the same row as the hours', () => {
+    render(<StandupKanbanCard item={assigned} highlight={['updated', 'pr']} />);
+    const row = screen.getByTestId('card-meta');
+    expect(row.contains(screen.getByText('Updated'))).toBe(true);
+    expect(row.contains(screen.getByText('PR'))).toBe(true);
+    expect(row.contains(screen.getByLabelText('Remaining effort: 0h'))).toBe(true);
+  });
+
+  it('puts the 72h tag on that row too', () => {
+    render(<StandupKanbanCard item={assigned} recent />);
+    expect(screen.getByTestId('card-meta').contains(screen.getByText('72h'))).toBe(true);
+  });
+});

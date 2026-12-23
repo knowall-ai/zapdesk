@@ -835,8 +835,10 @@ export class AzureDevOpsService {
     };
   }
 
-  // Get all projects the user has access to (cached for 30s per org and user)
-  async getProjects(): Promise<DevOpsProject[]> {
+  // Get all projects the user has access to (cached for 30s per org and user).
+  // `signal` lets a caller that can do without the list give up sooner than
+  // the per-page deadline (#873).
+  async getProjects(options: { signal?: AbortSignal } = {}): Promise<DevOpsProject[]> {
     const key = `${this.organization.toLowerCase()}/${await tokenIdentity(this.accessToken)}`;
     const now = Date.now();
     const cached = projectListCache.get(key);
@@ -847,8 +849,9 @@ export class AzureDevOpsService {
     // Every page, not just DevOps's default first 100 (#845)
     const projects = await fetchAllProjectPages<DevOpsProject>(
       `${this.baseUrl}/_apis/projects?api-version=7.0`,
-      async (pageUrl) => {
-        const response = await fetch(pageUrl, { headers: this.headers });
+      async (pageUrl, pageSignal) => {
+        const signal = options.signal ? AbortSignal.any([options.signal, pageSignal]) : pageSignal;
+        const response = await fetch(pageUrl, { headers: this.headers, signal });
         if (!response.ok) {
           throw new Error(`Failed to fetch projects: ${response.statusText}`);
         }
@@ -2629,14 +2632,23 @@ export class AzureDevOpsService {
     return users;
   }
 
-  // Get team members from a project
-  async getTeamMembers(projectName: string): Promise<User[]> {
+  /**
+   * Get team members from a project. By default a failed request leaves its
+   * teams out, which suits callers merging people from many projects. With
+   * `strict`, any failed request throws, so a page showing one project's team
+   * reports an error instead of an empty or partial list (#282).
+   */
+  async getTeamMembers(
+    projectName: string,
+    { strict = false }: { strict?: boolean } = {}
+  ): Promise<User[]> {
     const response = await fetch(
       `${this.baseUrl}/_apis/projects/${encodeURIComponent(projectName)}/teams?api-version=7.0`,
       { headers: this.headers }
     );
 
     if (!response.ok) {
+      if (strict) throw new Error(`Failed to fetch teams: ${response.status}`);
       return [];
     }
 
@@ -2649,6 +2661,9 @@ export class AzureDevOpsService {
         { headers: this.headers }
       );
 
+      if (!membersResponse.ok && strict) {
+        throw new Error(`Failed to fetch members of team ${team.id}: ${membersResponse.status}`);
+      }
       if (membersResponse.ok) {
         const membersData = await membersResponse.json();
         for (const member of membersData.value || []) {
@@ -2977,6 +2992,89 @@ export class AzureDevOpsService {
 
     const workItemsData = await workItemsResponse.json();
     return workItemsData.value.map((wi: DevOpsWorkItem) => this.mapToEpic(wi));
+  }
+
+  /**
+   * The work items one person is assigned in one project, most recently
+   * changed first, with the hours they logged (Completed Work). Shown when a
+   * team member is clicked on the project page (#282). Epics and Features are
+   * left out: they are containers, not tasks anyone logs time against.
+   *
+   * The card sums hours over these, so all matching items are read (details
+   * in batches of 200, the batch endpoint's limit), up to `limit`. Past that
+   * only the most recent `limit` come back and `truncated` is set, so the card
+   * can say its total is partial.
+   */
+  async getProjectWorkItemsAssignedTo(
+    projectName: string,
+    assignee: string,
+    limit = 2000
+  ): Promise<{ workItems: WorkItem[]; truncated: boolean }> {
+    const wiql = {
+      query: `
+        SELECT [System.Id]
+        FROM WorkItems
+        WHERE [System.TeamProject] = '${escapeWiql(projectName)}'
+          AND [System.AssignedTo] = '${escapeWiql(assignee)}'
+          AND [System.WorkItemType] NOT IN ('Epic', 'Feature')
+        ORDER BY [System.ChangedDate] DESC
+      `,
+    };
+
+    const queryResponse = await fetch(
+      `${this.baseUrl}/${encodeURIComponent(projectName)}/_apis/wit/wiql?$top=${limit + 1}&api-version=7.0`,
+      {
+        method: 'POST',
+        headers: this.headers,
+        body: JSON.stringify(wiql),
+      }
+    );
+
+    if (!queryResponse.ok) {
+      throw new Error(`Failed to query work items: ${queryResponse.statusText}`);
+    }
+
+    const queryData = await queryResponse.json();
+    // One id past the limit tells us there are more than we read.
+    const allIds: number[] = queryData.workItems?.map((wi: { id: number }) => wi.id) || [];
+    const truncated = allIds.length > limit;
+    const workItemIds = allIds.slice(0, limit);
+
+    if (workItemIds.length === 0) {
+      return { workItems: [], truncated: false };
+    }
+
+    const batches: number[][] = [];
+    for (let i = 0; i < workItemIds.length; i += 200) {
+      batches.push(workItemIds.slice(i, i + 200));
+    }
+    const batchResults = await Promise.all(
+      batches.map(async (ids) => {
+        const workItemsResponse = await fetch(
+          `${this.baseUrl}/_apis/wit/workitems?ids=${ids.join(',')}&errorPolicy=omit&api-version=7.0`,
+          { headers: this.headers }
+        );
+        if (!workItemsResponse.ok) {
+          throw new Error(`Failed to fetch work items: ${workItemsResponse.statusText}`);
+        }
+        const workItemsData = await workItemsResponse.json();
+        return (workItemsData.value || []) as (DevOpsWorkItem | null)[];
+      })
+    );
+
+    // The batch endpoint does not keep the query's order; restore it.
+    const byId = new Map<number, DevOpsWorkItem>(
+      // errorPolicy=omit returns null for an item deleted or unreadable since the query
+      batchResults
+        .flat()
+        .filter((wi): wi is DevOpsWorkItem => wi !== null)
+        .map((wi) => [wi.id, wi])
+    );
+    const workItems = workItemIds
+      .map((id) => byId.get(id))
+      .filter((wi): wi is DevOpsWorkItem => Boolean(wi))
+      .map((wi) => this.mapToWorkItem(wi));
+    return { workItems, truncated };
   }
 
   // Get Features under an Epic
@@ -4182,7 +4280,7 @@ async function fetchDomainMapFromDevOps(): Promise<Record<string, string>> {
   // the same headers and the same errors
   const projects = await fetchAllProjectPages<{ name: string; description?: string }>(
     `https://dev.azure.com/${encodeURIComponent(org)}/_apis/projects?api-version=7.0&$expand=description`,
-    async (pageUrl) => {
+    async (pageUrl, signal) => {
       let response: Response;
       try {
         response = await fetch(pageUrl, {
@@ -4192,6 +4290,7 @@ async function fetchDomainMapFromDevOps(): Promise<Record<string, string>> {
             'X-TFS-FedAuthRedirect': 'Suppress',
           },
           redirect: 'manual',
+          signal,
         });
       } catch (error) {
         throw new DevOpsApiError(
@@ -4211,7 +4310,12 @@ async function fetchDomainMapFromDevOps(): Promise<Record<string, string>> {
     async (response) => {
       try {
         return await response.json();
-      } catch {
+      } catch (error) {
+        // A body that stalls past the page deadline (#873) is unreachable, not
+        // a sign-in page
+        if (error instanceof Error && error.name === 'TimeoutError') {
+          throw new DevOpsApiError(0, `Could not reach Azure DevOps: ${error.message}`);
+        }
         throw new DevOpsApiError(
           response.status,
           'Azure DevOps answered the project list with something other than JSON (a sign-in page?)'
@@ -4292,12 +4396,13 @@ async function fetchSLAMapFromDevOps(): Promise<Record<string, SLALevel>> {
     // Every page, not just DevOps's default first 100 (#845)
     const projects = await fetchAllProjectPages<{ name: string; description?: string }>(
       `https://dev.azure.com/${encodeURIComponent(org)}/_apis/projects?api-version=7.0&$expand=description`,
-      async (pageUrl) => {
+      async (pageUrl, signal) => {
         const response = await fetch(pageUrl, {
           headers: {
             Authorization: `Basic ${Buffer.from(':' + pat).toString('base64')}`,
             'Content-Type': 'application/json',
           },
+          signal,
         });
         if (!response.ok) {
           throw new Error(`Failed to fetch projects: ${response.statusText}`);

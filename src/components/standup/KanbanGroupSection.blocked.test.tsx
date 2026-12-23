@@ -134,3 +134,84 @@ describe('a blocked drag opens the item (#780)', () => {
     expect(onItemClick).not.toHaveBeenCalled();
   });
 });
+
+describe('dragging a Task from Active to Closed (#685)', () => {
+  // A Task on a Scrum process: it works "In Progress", shown under Active,
+  // and closes as "Done", which no column is named after.
+  const task: StandupWorkItem = {
+    ...bug,
+    id: 9,
+    title: 'Update the runbook',
+    state: 'In Progress',
+    stateCategory: 'InProgress',
+    workItemType: 'Task',
+    project: 'Fabrikam',
+  };
+  const taskColumns: StandupColumn[] = [
+    { name: 'New', category: 'Proposed', items: [] },
+    { name: 'Active', category: 'InProgress', items: [task] },
+    { name: 'Closed', category: 'Completed', items: [] },
+  ];
+
+  function renderTask(onStateChange: () => Promise<void>, withCategories = true) {
+    const onItemClick = vi.fn();
+    render(
+      <KanbanGroupSection
+        groupName="Fabrikam"
+        columns={taskColumns}
+        focusedColumn="Active"
+        allowedStatesByProjectType={{
+          Fabrikam: { Task: ['To Do', 'In Progress', 'Done', 'Removed'] },
+        }}
+        stateCategoriesByProjectType={
+          withCategories
+            ? {
+                Fabrikam: {
+                  Task: {
+                    'To Do': 'Proposed',
+                    'In Progress': 'InProgress',
+                    Done: 'Completed',
+                    Removed: 'Removed',
+                  },
+                },
+              }
+            : undefined
+        }
+        onStateChange={onStateChange}
+        onItemClick={onItemClick}
+      />
+    );
+    return onItemClick;
+  }
+
+  it('closes the Task with its own completed state', async () => {
+    const onStateChange = vi.fn(async () => {});
+    renderTask(onStateChange);
+
+    await drop(9, 'Closed');
+
+    expect(onStateChange).toHaveBeenCalledWith(9, 'Done', 'Fabrikam');
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('says why when DevOps refuses the transition', async () => {
+    const onItemClick = renderTask(async () => {
+      throw new Error('TF401320: Rule Error for field State.');
+    });
+
+    await drop(9, 'Closed');
+
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(onItemClick).toHaveBeenCalledWith(expect.objectContaining({ id: 9 }));
+  });
+
+  it('without the state categories, refuses with a reason rather than silently', async () => {
+    const onStateChange = vi.fn(async () => {});
+    renderTask(onStateChange, false);
+
+    await drop(9, 'Closed');
+
+    expect(onStateChange).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledWith('Task work items have no "Closed" state');
+  });
+});

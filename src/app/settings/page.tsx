@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation';
 
-/** The GitHub settings page lives at /setting. */
+/** The settings page (preferences and GitHub) lives at /setting. */
 export default function SettingsRedirect() {
   redirect('/setting');
 }

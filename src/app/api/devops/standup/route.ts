@@ -317,6 +317,8 @@ export async function GET(request: NextRequest) {
       // Lets the board disable drop targets a card's type can't enter, instead
       // of letting DevOps reject the PATCH and snapping the card back (#391).
       allowedStatesByProjectType: statesByProjectType,
+      // So a Task whose process closes it as "Done" can be dropped on Closed (#685).
+      stateCategoriesByProjectType: categoriesByProjectType,
       ...(failedGitHubRepos.length > 0 ? { failedGitHubRepos } : {}),
       ...(truncatedGitHubRepos.length > 0 ? { truncatedGitHubRepos } : {}),
       ...(gitHubAppProblems.length > 0 ? { gitHubAppProblems } : {}),
