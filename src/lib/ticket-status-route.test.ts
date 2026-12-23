@@ -16,11 +16,13 @@ vi.mock('@/lib/server-session', () => ({
 vi.mock('@/lib/auth', () => ({ authOptions: {} }));
 
 const sendStatusChangeNotification = vi.fn();
+const isEmailConfigured = vi.fn(() => false);
 vi.mock('@/lib/email', async () => {
   const actual = await vi.importActual<typeof import('./email')>('./email');
   return {
     ...actual,
     sendStatusChangeNotification: (...args: unknown[]) => sendStatusChangeNotification(...args),
+    isEmailConfigured: () => isEmailConfigured(),
   };
 });
 
@@ -29,6 +31,7 @@ const getProjects = vi.fn();
 const findProjectForWorkItem = vi.fn();
 const getWorkItemTypeStates = vi.fn();
 const updateTicketState = vi.fn();
+const getOriginalTitle = vi.fn();
 vi.mock('@/lib/devops', async () => {
   const actual = await vi.importActual<typeof import('./devops')>('./devops');
   return {
@@ -39,6 +42,7 @@ vi.mock('@/lib/devops', async () => {
       findProjectForWorkItem = findProjectForWorkItem;
       getWorkItemTypeStates = getWorkItemTypeStates;
       updateTicketState = updateTicketState;
+      getOriginalTitle = getOriginalTitle;
     },
   };
 });
@@ -108,6 +112,7 @@ describe('PATCH /api/devops/tickets/[id]/status: the requester is told', () => {
     vi.stubEnv('CUSTOMER_NOTIFY_STATES', '');
     getServerSession.mockResolvedValue({ accessToken: 'token' });
     sendStatusChangeNotification.mockResolvedValue(undefined);
+    isEmailConfigured.mockReturnValue(false);
     getProjects.mockResolvedValue([{ id: 'p1', name: 'Internal' }]);
     getWorkItemTypeStates.mockResolvedValue(STATES);
     store = new Map();
@@ -135,7 +140,7 @@ describe('PATCH /api/devops/tickets/[id]/status: the requester is told', () => {
     expect(sendStatusChangeNotification).toHaveBeenCalledTimes(2);
     expect(sendStatusChangeNotification).toHaveBeenCalledWith(
       101,
-      'Printer offline 101',
+      { thread: 'Printer offline 101', current: 'Printer offline 101' },
       'alex.morgan@example.test',
       'Active',
       'Closed',
@@ -145,7 +150,7 @@ describe('PATCH /api/devops/tickets/[id]/status: the requester is told', () => {
     );
     expect(sendStatusChangeNotification).toHaveBeenCalledWith(
       102,
-      'Printer offline 102',
+      { thread: 'Printer offline 102', current: 'Printer offline 102' },
       'sam.taylor@example.test',
       'Resolved',
       'Closed',
@@ -153,6 +158,34 @@ describe('PATCH /api/devops/tickets/[id]/status: the requester is told', () => {
       undefined,
       'Internal'
     );
+  });
+
+  it("keeps the subject the customer's thread started with after a rename (#726)", async () => {
+    isEmailConfigured.mockReturnValue(true);
+    getOriginalTitle.mockResolvedValue('Printer will not print');
+    store.set(101, workItem(101, 'Active', emailTags('alex.morgan@example.test')));
+
+    await bulk([101], 'Closed');
+
+    expect(getOriginalTitle).toHaveBeenCalledWith('Internal', 101);
+    expect(sendStatusChangeNotification.mock.calls[0][1]).toEqual({
+      thread: 'Printer will not print',
+      current: 'Printer offline 101',
+    });
+  });
+
+  it('falls back to the current title when the history cannot be read', async () => {
+    isEmailConfigured.mockReturnValue(true);
+    getOriginalTitle.mockRejectedValue(new Error('history unavailable'));
+    store.set(101, workItem(101, 'Active', emailTags('alex.morgan@example.test')));
+
+    const statuses = await bulk([101], 'Closed');
+
+    expect(statuses).toEqual([200]);
+    expect(sendStatusChangeNotification.mock.calls[0][1]).toEqual({
+      thread: 'Printer offline 101',
+      current: 'Printer offline 101',
+    });
   });
 
   it.each([

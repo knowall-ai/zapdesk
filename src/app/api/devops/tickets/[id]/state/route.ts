@@ -144,7 +144,14 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
         state,
         extraFields
       );
-      notifyStateChange(updatedWorkItem, ticketId, oldState, state);
+      await notifyStateChange(
+        devopsService,
+        projectHint,
+        updatedWorkItem,
+        ticketId,
+        oldState,
+        state
+      );
       const ticket = workItemToTicket(updatedWorkItem);
       return NextResponse.json({ ticket });
     }
@@ -184,7 +191,14 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
         extraFields
       );
 
-      notifyStateChange(updatedWorkItem, ticketId, oldState, state);
+      await notifyStateChange(
+        devopsService,
+        project.name,
+        updatedWorkItem,
+        ticketId,
+        oldState,
+        state
+      );
 
       const ticket = workItemToTicket(updatedWorkItem, {
         id: project.id,
