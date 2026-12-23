@@ -111,7 +111,9 @@ raise tickets against the same project.
 
 |Priority
 |Priority Field
-|1=Urgent, 2=High, 3=Normal, 4=Low
+|1=Urgent, 2=High, 3=Normal, 4=Low. Where the type also has a label
+field such as `Custom.PriorityLevel` (Critical, High, Medium, Low), a new
+ticket sets both, so Medium is written as 3 and shown as Normal (#242).
 |===
 
 [NOTE]
@@ -218,6 +220,15 @@ name, not a definition.
 |BOLT11 invoice for a zap: `{ lightningAddress, amountSats, ticketId? }` in, `{ invoice }` out. The server makes the LNURL-pay requests (see <<_lightning_invoices>>)
 |===
 
+The `comments`, `status` and `state` routes check their request body with the
+shared helpers in `src/lib/request-body.ts` before calling Azure DevOps. The
+body must be a JSON object holding only the keys the route reads
+(`{ comment, isInternal? }`, `{ status, project? }`,
+`{ state, project?, additionalFields? }`); required text must be non-empty, all text
+within a fixed length (comment 1,000,000 characters, state 128, project 64),
+and `isInternal` must be a boolean. Anything else is answered `400` with
+`{ error }` naming the problem.
+
 == Security Considerations
 
 === Authentication
@@ -267,7 +278,7 @@ service, each request is guarded against SSRF:
 
 === Rendering Work Item HTML
 
-Azure DevOps stores descriptions, repro steps, resolutions and comments as
+Azure DevOps stores descriptions, repro steps, resolutions, mitigations and comments as
 HTML, so ZapDesk has to render markup rather than text. Every render site is
 therefore an injection sink: anyone who can comment on a work item in the org
 could otherwise run script in the browser of anyone who opens that ticket in
@@ -328,7 +339,7 @@ going back to Azure DevOps is cleaned too.
   sanitises again on save — `contentEditable` accepts whatever markup was on
   the clipboard.
 * *`RichFieldEditor` (`src/components/tickets/RichFieldEditor.tsx`)* edits the
-  Resolution in the pop-up and the full view (#789). `loadEditorHtml` fills it
+  Resolution (#789) and a Risk's Mitigation (#791) in the pop-up and the full view. `loadEditorHtml` fills it
   with `sanitizeUserHtml` output, then points each DevOps attachment image at
   the proxy for display, keeping its original URL beside it.
   `readEditorHtml` puts those URLs back and sanitises again before the save.
@@ -339,7 +350,7 @@ going back to Azure DevOps is cleaned too.
 
 Inline images never reach Azure DevOps as `data:` URLs, which DevOps would
 strip. The ticket PATCH route (`src/app/api/devops/tickets/[id]/route.ts`)
-checks every inline image in the description and the resolution first, then
+checks every inline image in the description, the resolution and the mitigation first, then
 uploads each one as an attachment to the ticket's project and points its `src`
 at the attachment URL (`src/lib/inline-images.ts`). A request refused by that
 check uploads nothing; if Azure DevOps then refuses the update itself, images
@@ -531,6 +542,8 @@ The Explorer only displays "leaf" work items. Container types are excluded:
 
 This ensures the visualization shows actionable work items (Tasks, Bugs, etc.) rather than hierarchical containers.
 
+Risks, Issues, Questions and Impediments are left out of the Explorer, the item counts and the Work Items table too (#383). They are not delivery work, so they get their own *Risks, issues and questions* section below the feature details, one group per type with the type icon and colour, and each feature block in the timechain shows a count per type under its title. Clicking an item opens it, as in the table. The split lives in `src/lib/timechain-groups.ts`.
+
 === Layout Behavior
 
 Blocks are laid out using bin-packing and bottom-aligned:
@@ -546,7 +559,7 @@ The visualization is implemented in `src/components/visualization/FeatureBlockch
 
 * `layoutBlocks()` - Grid-based bin-packing algorithm
 * `getPriorityColor()` - Priority to color mapping
-* `isLeafWorkItem()` - Filters container types
+* `isDeliveryWorkItem()` - Filters out container types and risks, issues and questions
 * SVG rendering with hover tooltips
 
 === Tooltip Information
