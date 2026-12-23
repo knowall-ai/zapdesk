@@ -403,8 +403,12 @@ export default function TicketDetail({
     if (tagToRemove.toLowerCase() === 'ticket') return;
     // Waits for a save already running -- the typed tag the click's blur
     // saves -- and removes the chip from the tags that save left (#833). On
-    // failure the caller has already shown the error; the chip stays.
-    void saveTags((current) => current.filter((t) => t !== tagToRemove));
+    // failure the caller has already shown the error; the chip stays. A
+    // second click while the first removal saves finds the tag already gone
+    // and saves nothing, rather than the same tags again with a second toast.
+    void saveTags((current) =>
+      current.includes(tagToRemove) ? current.filter((t) => t !== tagToRemove) : null
+    );
   };
 
   // Resolution editing state

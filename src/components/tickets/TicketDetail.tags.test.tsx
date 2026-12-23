@@ -201,4 +201,24 @@ describe('TicketDetail: removing a tag while a typed tag saves (#833)', () => {
     expect(onTagsChange).toHaveBeenNthCalledWith(2, ['ticket']);
     expect((screen.getByPlaceholderText('New tag...') as HTMLInputElement).value).toBe('urgent');
   });
+
+  it('saves a removal once when the remove button is clicked twice', async () => {
+    let finish: () => void = () => {};
+    const onTagsChange = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        })
+    );
+    renderPage(onTagsChange);
+
+    const remove = screen.getByRole('button', { name: 'Remove tag billing' });
+    fireEvent.click(remove);
+    fireEvent.click(remove);
+    await waitFor(() => expect(onTagsChange).toHaveBeenCalledTimes(1));
+    await act(async () => finish());
+
+    expect(onTagsChange).toHaveBeenCalledTimes(1);
+    expect(onTagsChange).toHaveBeenCalledWith(['ticket']);
+  });
 });
