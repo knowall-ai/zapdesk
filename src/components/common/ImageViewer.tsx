@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
 
 /** The picture the viewer is showing. */
 export interface ViewedImage {
@@ -63,32 +64,25 @@ export default function ImageViewer({ image, onClose }: ImageViewerProps) {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopImmediatePropagation();
-        onClose();
-        return;
-      }
-      // The close button is the only control, so Tab stays on it rather than
-      // walking out to the page behind.
-      if (event.key === 'Tab') {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        closeRef.current?.focus();
-      }
-    };
-    const onFocusIn = (event: FocusEvent) => {
-      const target = event.target;
-      if (target instanceof Node && rootRef.current?.contains(target)) return;
-      focusTaken.current = true;
+      if (event.key !== 'Escape') return;
+      event.stopImmediatePropagation();
       onClose();
     };
     document.addEventListener('keydown', onKeyDown, true);
-    document.addEventListener('focusin', onFocusIn, true);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown, true);
-      document.removeEventListener('focusin', onFocusIn, true);
-    };
+    return () => document.removeEventListener('keydown', onKeyDown, true);
   }, [onClose]);
+
+  // Tab stays on the close button and the page behind is inert, through the
+  // trap every dialog shares (#664). Focus is placed by the effect below,
+  // which knows the picture to go back to; focus taken by another dialog
+  // closes the viewer rather than being pulled back.
+  useFocusTrap(rootRef, {
+    manageFocus: false,
+    onFocusOutside: () => {
+      focusTaken.current = true;
+      onClose();
+    },
+  });
 
   // Focus moves in on open and goes back to the picture on close -- unless
   // another dialog took it, in which case it stays with that dialog.
