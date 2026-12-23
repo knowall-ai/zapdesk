@@ -43,19 +43,23 @@ export async function GET(request: NextRequest) {
       credentials = await verifyMailCredentials(mailGraphCredentials());
     }
 
+    // Full addresses, unlike the public GET /api/email/poll: only a signed-in
+    // user of an approved organisation gets past the token check above, and
+    // they need to see which mailboxes are in use to verify the setup (#733).
+    // Secrets and the PAT are still only reported as present or not.
     return NextResponse.json({
       ...(credentials ? { credentials } : {}),
       outbound: {
         configured,
         method: 'graph',
-        from: configured ? from.replace(/^[^@]+/, '***') : null,
+        from: configured ? from : null,
         fromName: configured ? fromName : null,
         azureAdConfigured: mailApp,
       },
       inbound: {
         webhookConfigured,
         patConfigured,
-        pollMailbox: pollMailbox ? pollMailbox.replace(/^[^@]+/, '***') : null,
+        pollMailbox: pollMailbox || null,
         pollConfigured: Boolean(pollMailbox && webhookConfigured && patConfigured && outboundReady),
         // When the mailbox was last checked, so a stopped poller shows (#807).
         pollHealth: pollHealth(Boolean(pollMailbox && webhookConfigured)),
