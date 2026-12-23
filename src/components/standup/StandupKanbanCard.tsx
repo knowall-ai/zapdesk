@@ -30,6 +30,11 @@ interface StandupKanbanCardProps {
   recent?: boolean;
   /** Highlighting is on and this card isn't part of it. */
   dimmed?: boolean;
+  /**
+   * Leave the assignee off the card. In Person view the group heading already
+   * names them, so it only repeated on every card (#814).
+   */
+  hideAssignee?: boolean;
 }
 
 const RECENT_LABEL = '72h';
@@ -49,6 +54,7 @@ export default function StandupKanbanCard({
   highlight,
   recent,
   dimmed,
+  hideAssignee = false,
 }: StandupKanbanCardProps) {
   // A GitHub issue is read-only here: it cannot be dragged, because a drop
   // writes a state to Azure DevOps, and it opens on GitHub (#447).
@@ -89,9 +95,14 @@ export default function StandupKanbanCard({
   const remaining = typeof item.remainingWork === 'number' ? item.remainingWork : 0;
   const remainingLabel = Number.isInteger(remaining) ? `${remaining}h` : `${remaining.toFixed(1)}h`;
 
+  // Whatever the bottom row would hold. In Person view with no project there is
+  // nothing, and an empty row would only add height (#814).
+  const showAssignee = !hideAssignee;
+  const hasFooter = showAssignee || !!item.project;
+
   const cardBody = (
     <>
-      <div className="mb-1.5 flex items-center justify-between gap-2">
+      <div className="mb-1 flex items-start justify-between gap-2">
         {isGitHub ? (
           <span
             className="flex min-w-0 items-center gap-1 text-xs text-[var(--text-muted)]"
@@ -108,24 +119,14 @@ export default function StandupKanbanCard({
             <span className="text-xs text-[var(--text-muted)]">#{item.id}</span>
           </div>
         )}
-        {/* Remaining effort is a DevOps field; a GitHub issue has none to show. */}
-        {!isGitHub && (
-          <div className="flex items-center gap-1.5">
-            <span
-              className="rounded bg-[var(--surface-hover)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]"
-              aria-label={`Remaining effort: ${remainingLabel}`}
-              title={`Remaining effort: ${remainingLabel}`}
-            >
-              {remainingLabel}
-            </span>
-            <PriorityIndicator priority={item.priority} />
-          </div>
-        )}
-      </div>
-
-      {highlight && (
-        <div className="mb-1.5 flex flex-wrap gap-1">
-          {highlight.map((reason) => (
+        {/* The activity tags sit beside the hours rather than on a row of
+            their own, so a card is one row shorter (#814). They wrap within
+            this group when the column is too narrow for them all. */}
+        <div
+          className="flex min-w-0 flex-wrap items-center justify-end gap-1"
+          data-testid="card-meta"
+        >
+          {highlight?.map((reason) => (
             <span
               key={reason}
               className="rounded px-1 py-0.5 text-[10px] font-semibold"
@@ -134,53 +135,78 @@ export default function StandupKanbanCard({
               {highlightLabels[reason]}
             </span>
           ))}
+          {showRecent && (
+            <>
+              <span
+                aria-hidden="true"
+                className="rounded px-1 py-0.5 text-[10px] font-semibold"
+                style={{
+                  backgroundColor: RECENT_HIGHLIGHT_COLOR,
+                  color: RECENT_HIGHLIGHT_TEXT_COLOR,
+                }}
+                title={RECENT_TITLE}
+              >
+                {RECENT_LABEL}
+              </span>
+              {/* The card's description for keyboard and screen-reader users: a
+                  title is a hover hint only, and the card's "Open …" label hides
+                  the badge text from its accessible name. */}
+              <span id={recentId} className="sr-only">
+                {RECENT_TITLE}
+              </span>
+            </>
+          )}
+          {/* Remaining effort is a DevOps field; a GitHub issue has none to show. */}
+          {!isGitHub && (
+            <>
+              <span
+                className="rounded bg-[var(--surface-hover)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]"
+                aria-label={`Remaining effort: ${remainingLabel}`}
+                title={`Remaining effort: ${remainingLabel}`}
+              >
+                {remainingLabel}
+              </span>
+              <PriorityIndicator priority={item.priority} />
+            </>
+          )}
         </div>
-      )}
-      {showRecent && (
-        <div className="mb-1.5 flex flex-wrap gap-1">
-          <span
-            aria-hidden="true"
-            className="rounded px-1 py-0.5 text-[10px] font-semibold"
-            style={{ backgroundColor: RECENT_HIGHLIGHT_COLOR, color: RECENT_HIGHLIGHT_TEXT_COLOR }}
-            title={RECENT_TITLE}
-          >
-            {RECENT_LABEL}
-          </span>
-          {/* The card's description for keyboard and screen-reader users: a
-              title is a hover hint only, and the card's "Open …" label hides
-              the badge text from its accessible name. */}
-          <span id={recentId} className="sr-only">
-            {RECENT_TITLE}
-          </span>
-        </div>
-      )}
+      </div>
 
-      <h4 className="mb-2 line-clamp-2 text-sm font-medium text-[var(--text-primary)]">
+      <h4
+        className={`${hasFooter ? 'mb-1' : ''} line-clamp-2 text-sm leading-snug font-medium text-[var(--text-primary)]`}
+      >
         {item.title}
       </h4>
 
-      <div className="flex items-center justify-between gap-2">
-        {item.assignee ? (
-          <div className="flex min-w-0 items-center gap-1.5">
-            <Avatar name={item.assignee.displayName} image={item.assignee.avatarUrl} size="sm" />
-            <span className="max-w-[100px] truncate text-xs text-[var(--text-secondary)]">
-              {item.assignee.displayName}
-            </span>
-          </div>
-        ) : (
-          <span className="text-xs text-[var(--text-muted)] italic">Unassigned</span>
-        )}
+      {hasFooter && (
+        <div className="flex items-center justify-between gap-2">
+          {showAssignee &&
+            (item.assignee ? (
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Avatar
+                  name={item.assignee.displayName}
+                  image={item.assignee.avatarUrl}
+                  size="sm"
+                />
+                <span className="max-w-[100px] truncate text-xs text-[var(--text-secondary)]">
+                  {item.assignee.displayName}
+                </span>
+              </div>
+            ) : (
+              <span className="text-xs text-[var(--text-muted)] italic">Unassigned</span>
+            ))}
 
-        {item.project && (
-          <span
-            className="max-w-[110px] truncate rounded bg-[var(--surface-hover)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]"
-            aria-label={`Project: ${item.project}`}
-            title={item.project}
-          >
-            {item.project}
-          </span>
-        )}
-      </div>
+          {item.project && (
+            <span
+              className="max-w-[110px] truncate rounded bg-[var(--surface-hover)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]"
+              aria-label={`Project: ${item.project}`}
+              title={item.project}
+            >
+              {item.project}
+            </span>
+          )}
+        </div>
+      )}
     </>
   );
 
@@ -190,7 +216,11 @@ export default function StandupKanbanCard({
     // (#566): an issue was the only thing on this board you had to leave the
     // app to read. The link out lives in the pop-up's header.
     return (
-      <div className="kanban-card" style={{ ...accent, ...highlightStyle }} title={item.title}>
+      <div
+        className="kanban-card kanban-card-compact"
+        style={{ ...accent, ...highlightStyle }}
+        title={item.title}
+      >
         {onClick ? (
           <button
             type="button"
@@ -224,7 +254,7 @@ export default function StandupKanbanCard({
       style={style}
       {...attributes}
       {...listeners}
-      className={`kanban-card ${isDragging ? 'kanban-card-dragging' : ''}`}
+      className={`kanban-card kanban-card-compact ${isDragging ? 'kanban-card-dragging' : ''}`}
       // Card-level tooltip so hovering anywhere on the card shows the full
       // work item title (the <h4> truncates with line-clamp-2). Child
       // elements with their own title (remaining effort, project) override

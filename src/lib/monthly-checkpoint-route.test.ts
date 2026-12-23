@@ -150,4 +150,19 @@ describe('GET /api/devops/monthly-checkpoint — SLA response threshold per proj
     expect(status).toBe(200);
     expect(body.kpis.slaResponseHours).toBe(24);
   });
+
+  it('still reports, against 24 hours, when the project list never answers (#873)', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // The route's own deadline, cut to a few milliseconds
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => timeout(5));
+    getProjects.mockImplementation(
+      ({ signal }: { signal: AbortSignal }) =>
+        new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+    );
+    const { status, body } = await get(PERIOD);
+    expect(status).toBe(200);
+    expect(body.kpis.slaResponseHours).toBe(24);
+    vi.restoreAllMocks();
+  });
 });

@@ -258,12 +258,13 @@ export async function GET(request: NextRequest) {
     // Every page, not just DevOps's default first 100 (#845)
     const devopsProjects = await fetchAllProjectPages<DevOpsProjectWithDescription>(
       `${baseUrl}/_apis/projects?api-version=7.0&$expand=description`,
-      async (pageUrl) => {
+      async (pageUrl, signal) => {
         const response = await fetch(pageUrl, {
           headers: {
             Authorization: `Bearer ${session.accessToken}`,
             'Content-Type': 'application/json',
           },
+          signal,
         });
         if (!response.ok) {
           throw new Error(`Failed to fetch projects: ${response.statusText}`);
