@@ -80,6 +80,8 @@ export default function NewTicketDialog({ isOpen, onClose }: NewTicketDialogProp
   const [isLoadingPriorities, setIsLoadingPriorities] = useState(false);
   const [hasPriority, setHasPriority] = useState(true);
   const [priorityFieldRef, setPriorityFieldRef] = useState<string | null>(null);
+  // The type also has Microsoft.VSTS.Common.Priority, which ZapDesk reads back (#242)
+  const [builtInPriority, setBuiltInPriority] = useState(false);
   const [requiredFields, setRequiredFields] = useState<RequiredField[]>([]);
   const [additionalFieldValues, setAdditionalFieldValues] = useState<Record<string, string>>({});
   const [isLoadingRequiredFields, setIsLoadingRequiredFields] = useState(false);
@@ -195,6 +197,7 @@ export default function NewTicketDialog({ isOpen, onClose }: NewTicketDialogProp
         setHasPriority(data.hasPriority);
         setPriorityOptions(data.priorities || []);
         setPriorityFieldRef(data.fieldReferenceName || null);
+        setBuiltInPriority(data.builtInPriority === true);
         // Reset priority to blank when options change
         setForm((prev) => ({ ...prev, priority: '' }));
       } catch (err) {
@@ -202,6 +205,7 @@ export default function NewTicketDialog({ isOpen, onClose }: NewTicketDialogProp
         setPriorityOptions([]);
         setHasPriority(true);
         setPriorityFieldRef(null);
+        setBuiltInPriority(false);
       } finally {
         setIsLoadingPriorities(false);
       }
@@ -323,6 +327,7 @@ export default function NewTicketDialog({ isOpen, onClose }: NewTicketDialogProp
       setPriorityOptions([]);
       setHasPriority(true);
       setPriorityFieldRef(null);
+      setBuiltInPriority(false);
       setIterations([]);
       setAreas([]);
       setPendingFiles([]);
@@ -555,6 +560,7 @@ export default function NewTicketDialog({ isOpen, onClose }: NewTicketDialogProp
         description: form.description.trim(),
         priority: hasPriority ? form.priority : undefined,
         priorityFieldRef: priorityFieldRef || undefined,
+        builtInPriority,
         assignee: form.assignee || undefined,
         workItemType: form.workItemType,
         iterationPath: form.iterationPath || undefined,

@@ -475,6 +475,8 @@ export interface MonthlyCheckpointStats {
     avgResponseTimeHours: number;
     avgResolutionTimeHours: number;
     slaCompliancePercent: number;
+    /** Response threshold slaCompliancePercent counts against: the project's own, or 24 (#130). */
+    slaResponseHours: number;
   };
   trends: TicketTrendPoint[];
   tickets: Ticket[];
@@ -891,6 +893,14 @@ export interface ProjectStandupData {
 }
 
 /** Full standup response */
+/** A connected GitHub account whose ZapDesk App installation cannot be used at all (#735). */
+export interface GitHubAppProblem {
+  /** The entry in the failed list it explains, e.g. `contoso/*`. */
+  name: string;
+  /** Uninstalled on GitHub, or suspended there by an owner. */
+  reason: 'removed' | 'suspended';
+}
+
 export interface StandupData {
   date: string;
   projects: ProjectStandupData[];
@@ -912,6 +922,8 @@ export interface StandupData {
   allowedStatesByProjectType?: Record<string, Record<string, string[]>>;
   /** GitHub repositories whose issues could not be read; the board is shown without them. */
   failedGitHubRepos?: string[];
+  /** Entries of `failedGitHubRepos` whose GitHub App was removed or suspended on GitHub (#735). */
+  gitHubAppProblems?: GitHubAppProblem[];
   /** `owner/*` mappings whose organization has more issues than one read takes, so some may be missing (#621). */
   truncatedGitHubRepos?: string[];
   summary: {
