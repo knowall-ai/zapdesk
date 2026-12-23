@@ -305,3 +305,69 @@ describe('Highlight mode in To Do and Active', () => {
     return [...titles].map((h) => h.textContent);
   }
 });
+
+/** Maximising one group to fill the board (#814). */
+describe('maximising a group', () => {
+  const withItem: StandupColumn[] = [
+    {
+      name: 'Active',
+      category: 'InProgress',
+      items: [
+        {
+          id: 8141,
+          title: 'Update the onboarding guide',
+          state: 'Active',
+          workItemType: 'Task',
+          project: 'Contoso',
+          assignee: { displayName: 'Sam Taylor' },
+          tags: [],
+        },
+      ] as unknown as StandupColumn['items'],
+    },
+  ];
+
+  it('offers no button when the board does not support it', () => {
+    render(<KanbanGroupSection groupName="Sam Taylor" columns={withItem} />);
+    expect(screen.queryByRole('button', { name: 'Maximise Sam Taylor' })).toBeNull();
+  });
+
+  it('asks the board to maximise the group', () => {
+    const onToggleMaximise = vi.fn();
+    render(
+      <KanbanGroupSection
+        groupName="Sam Taylor"
+        columns={withItem}
+        onToggleMaximise={onToggleMaximise}
+      />
+    );
+    const button = screen.getByRole('button', { name: 'Maximise Sam Taylor' });
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(button);
+    expect(onToggleMaximise).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens a maximised group, even one left collapsed, and offers the way back', () => {
+    const onToggleMaximise = vi.fn();
+    render(
+      <KanbanGroupSection
+        groupName="Sam Taylor"
+        columns={withItem}
+        maximised
+        onToggleMaximise={onToggleMaximise}
+      />
+    );
+    expect(screen.getByText('Update the onboarding guide')).toBeTruthy();
+    const restore = screen.getByRole('button', { name: 'Show all groups' });
+    expect(restore.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(restore);
+    expect(onToggleMaximise).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the assignee off its cards when asked, as in Person view', () => {
+    render(
+      <KanbanGroupSection groupName="Sam Taylor" columns={withItem} maximised hideCardAssignee />
+    );
+    // The heading still names the person; the card no longer repeats it.
+    expect(screen.getAllByText('Sam Taylor')).toHaveLength(1);
+  });
+});
