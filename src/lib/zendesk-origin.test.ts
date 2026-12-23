@@ -343,6 +343,26 @@ describe('refusing what could be stored or shown as a header (#712 review)', () 
     expect(claimsZendeskRequester(text)).toBe(false);
   });
 
+  // HTML ends these tags at the next `>`: the quote is part of a name or an
+  // unquoted value, not the start of a quoted one.
+  it.each([
+    ['<b =">', `<b =">${header}">ok then more words`],
+    ['<b x="1"=">', `<b x="1"=">${header}">ok then more words`],
+    ['<b a=b=">', `<b a=b=">${header}">ok then more words`],
+    ['<b title=">">', `<b title=">">${header}`],
+  ])('refuses a header after %s, whichever way the tag ends', (_case, text) => {
+    expect(claimsZendeskOrigin(text)).toBe(true);
+  });
+
+  it.each([
+    '<a href="x">From the logs, the spooler stopped at 10:46.</a>',
+    'a < b, so the printer queue is longer than the scanner queue',
+    '<p class="x">Thanks, that fixed it. From Zendesk we had the same.</p>',
+  ])('passes %s', (text) => {
+    expect(claimsZendeskOrigin(text)).toBe(false);
+    expect(claimsZendeskRequester(text)).toBe(false);
+  });
+
   it('passes ordinary text that a tag left open follows', () => {
     expect(claimsZendeskOrigin('Thanks, see <b title=">')).toBe(false);
   });

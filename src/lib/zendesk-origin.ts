@@ -318,7 +318,11 @@ function rawTextClose(lower: string, name: string, from: number): number {
  * The opening of `html` as plain text, lower case, whitespace collapsed, and
  * whether the scan stopped where it could not tell what follows.
  */
-function plainOpening(html: string, dropRawText: boolean): { text: string; open: boolean } {
+function plainOpening(
+  html: string,
+  dropRawText: boolean,
+  quoteAware: boolean
+): { text: string; open: boolean } {
   const lower = html.toLowerCase();
   let out = '';
   const add = (text: string) => {
@@ -341,8 +345,8 @@ function plainOpening(html: string, dropRawText: boolean): { text: string; open:
         i = end;
         continue;
       }
-      const end = tagEnd(html, i);
-      if (end < 0) return { text: out, open: true };
+      const end = quoteAware ? tagEnd(html, i) : html.indexOf('>', i + 1) + 1;
+      if (end <= 0) return { text: out, open: true };
       const name = TAG_NAME.exec(lower.slice(i, Math.min(end, i + 40)))?.[1];
       const opening = lower[i + 1] !== '/';
       i = end;
@@ -376,12 +380,19 @@ function plainOpening(html: string, dropRawText: boolean): { text: string; open:
  * tell, yes, unless the text it did read already rules that out.
  */
 function opensLikeImportHeader(html: string): boolean {
-  return [true, false].some((dropRawText) => {
-    const { text, open } = plainOpening(html, dropRawText);
-    return IMPORT_OPENINGS.some(
-      (opening) => text.startsWith(opening) || (open && opening.startsWith(text))
-    );
-  });
+  // Where a tag ends is ambiguous too: HTML skips a quoted attribute value,
+  // but not a quote in `<b =">` or `<b a=b=">`, which ends at the next `>`.
+  // Rather than follow every rule, the text is read both ways -- skipping
+  // quoted values, and ending each tag at its first `>` -- and refused if
+  // either opens like a header (#712 review).
+  return [true, false].some((dropRawText) =>
+    [true, false].some((quoteAware) => {
+      const { text, open } = plainOpening(html, dropRawText, quoteAware);
+      return IMPORT_OPENINGS.some(
+        (opening) => text.startsWith(opening) || (open && opening.startsWith(text))
+      );
+    })
+  );
 }
 
 /**
