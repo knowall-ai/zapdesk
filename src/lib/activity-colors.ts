@@ -48,9 +48,15 @@ export function highlightBadgeStyle(reason: HighlightReason): {
   return { backgroundColor: HIGHLIGHT_COLORS[reason], color: HIGHLIGHT_TEXT_COLORS[reason] };
 }
 
+/**
+ * The green ring round a card with activity in the last 24 working hours.
+ * Shared with the board's legend (#684), so the two can't drift apart.
+ */
+export const ACTIVITY_HIGHLIGHT_COLOR = 'var(--color-brand)';
+
 /** The ring round a highlighted card: purple when a pull request is among its reasons. */
 export function highlightRingColor(reasons: readonly HighlightReason[]): string {
-  return reasons.includes('pr') ? PR_ACTIVITY_COLORS.merged : 'var(--color-brand)';
+  return reasons.includes('pr') ? PR_ACTIVITY_COLORS.merged : ACTIVITY_HIGHLIGHT_COLOR;
 }
 
 /**
