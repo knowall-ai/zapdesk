@@ -3,7 +3,12 @@
 import { useState } from 'react';
 
 interface AvatarProps {
-  name: string;
+  /**
+   * Optional at runtime even where the type says string: a person read from
+   * DevOps or GitHub can arrive without a display name, and reading `.length`
+   * of it took the whole Kanban board down with it (#792).
+   */
+  name?: string | null;
   image?: string;
   size?: 'sm' | 'md' | 'lg';
   className?: string;
@@ -16,12 +21,14 @@ const sizeClasses = {
 };
 
 function getInitials(name: string): string {
-  return name
-    .split(' ')
-    .map((part) => part[0])
-    .join('')
-    .toUpperCase()
-    .slice(0, 2);
+  return (
+    name
+      .split(' ')
+      .map((part) => part[0])
+      .join('')
+      .toUpperCase()
+      .slice(0, 2) || '?'
+  );
 }
 
 function getColorFromName(name: string): string {
@@ -48,8 +55,9 @@ function getColorFromName(name: string): string {
   return colors[Math.abs(hash) % colors.length];
 }
 
-export default function Avatar({ name, image, size = 'md', className = '' }: AvatarProps) {
+export default function Avatar({ name: rawName, image, size = 'md', className = '' }: AvatarProps) {
   const [imageError, setImageError] = useState(false);
+  const name = typeof rawName === 'string' ? rawName : '';
 
   // Show initials fallback if no image or image failed to load
   if (!image || imageError) {

@@ -106,7 +106,8 @@ export function KPICards({ kpis }: KPICardsProps) {
       isText: true,
     },
     {
-      label: 'SLA Compliance',
+      // The threshold differs per project (#130), so say which one was used.
+      label: `SLA Compliance (${kpis.slaResponseHours}h)`,
       value: `${kpis.slaCompliancePercent}%`,
       icon: (
         <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">

@@ -475,6 +475,8 @@ export interface MonthlyCheckpointStats {
     avgResponseTimeHours: number;
     avgResolutionTimeHours: number;
     slaCompliancePercent: number;
+    /** Response threshold slaCompliancePercent counts against: the project's own, or 24 (#130). */
+    slaResponseHours: number;
   };
   trends: TicketTrendPoint[];
   tickets: Ticket[];
