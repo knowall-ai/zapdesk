@@ -127,6 +127,21 @@ describe('drainMailbox', () => {
     );
   });
 
+  // The app answers 424 when messages failed on its side, such as an expired
+  // AZURE_DEVOPS_PAT (#880). The invocation must fail so Application Insights
+  // records it, with the summary quoted so the trace shows which messages.
+  it('fails the invocation on a 424 and quotes the poll summary', async () => {
+    const summary = JSON.stringify({ mailbox: 'helpdesk@contoso.example.com', failed: 1 });
+    const fetchImpl = vi.fn(
+      async () => new Response(summary, { status: 424, statusText: 'Failed Dependency' })
+    );
+    await expect(drainMailbox(config, fetchImpl as unknown as typeof fetch)).rejects.toThrow(
+      /Poll failed: 424 Failed Dependency — .*"failed":1/
+    );
+    // One request: the poller never retries itself; the next tick does.
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   it('includes the response body in the error, truncated', async () => {
     const fetchImpl = vi.fn(async () => new Response('x'.repeat(2000), { status: 500 }));
     await expect(drainMailbox(config, fetchImpl as unknown as typeof fetch)).rejects.toThrow(

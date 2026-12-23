@@ -186,11 +186,19 @@ x-webhook-secret: <EMAIL_WEBHOOK_SECRET>
   deadline. If the caller gives up first, the poll carries on in the app
   regardless.
 * `200` returns a summary: `mailbox`, `fetched`, `ingested`, `failed` and a
-  per-message `results` list. A non-zero `failed` still comes back as `200`,
-  so read the body, not just the status.
+  per-message `results` list. A non-zero `failed` still comes back as `200`
+  when every failure is the message's own problem (a `4xx` result, such as a
+  sender with no project mapping), so read the body, not just the status.
+* `424 Failed Dependency` returns the same summary when at least one message
+  failed on ZapDesk's side (a `5xx` result, for example Azure DevOps
+  unavailable because `AZURE_DEVOPS_PAT` has expired) (#880). The poll still
+  ran, so the next one retries those messages. It is `424` and not a `5xx`
+  on purpose: Logic Apps and most HTTP retry policies retry a `5xx`
+  automatically, and a retried poll could overlap the next scheduled one and
+  file a message twice. Every poller treats `424` as a failed run.
 * `401 Invalid webhook secret`: the header is missing or wrong.
 * `500 MAIL_POLL_MAILBOX not configured`, or `500` with an `error` message
-  when Graph or Azure DevOps fails.
+  when the poll itself fails, for example when Graph is unreachable.
 * `GET /api/email/poll` needs no secret and polls nothing. It reports whether
   the mailbox and secret are configured, so use it to check settings.
 
@@ -230,18 +238,24 @@ another poller is running, stop it first and wait for its last poll to finish
   a few minutes, then enable it again.
 . Add a *Condition* after the HTTP action that checks whether
   `body('HTTP')?['failed']` is greater than `0`. In its *True* branch, add a
-  *Terminate* action with status *Failed*. A message that fails to ingest
-  still comes back as `200`, so without this step the run is marked as
-  succeeded.
+  *Terminate* action with status *Failed*. A `424` already fails the HTTP
+  action and the run, but a message that fails with a `4xx` (such as no
+  project mapping) still comes back as `200`, so without this step that run
+  is marked as succeeded.
 . Check that no other poller is running, as described at the top of this
   section. Then save, and open *Run history*: each run should show the HTTP action
   returning `200` and the run as *Succeeded*.
 
 The Logic App raises no alert on its own. Add an Azure Monitor alert on the
-Logic App's *Runs Failed* metric. With the Condition above, that covers a
-failed call (non-`200`, timeout) and a poll that reports failed messages. A
-mailbox that has stopped being drained looks exactly like a mailbox with
-nothing in it.
+Logic App's *Runs Failed* metric. It catches a failed call (`401`, `500`,
+timeout), and since #880 also a poll that reached the mailbox but whose
+messages failed on ZapDesk's side, such as an expired `AZURE_DEVOPS_PAT`:
+that poll answers `424`, so the HTTP action and the run fail. Before #880
+it answered `200` and the run looked healthy. With the Condition above, the
+alert also covers messages that fail with a `4xx`. A `424` is not retried
+by the Logic App's default policy, and with *Retry policy* set to *None* as
+above nothing is retried. A mailbox that has stopped being drained looks
+exactly like a mailbox with nothing in it.
 
 === Alerting When the Poller Stops
 
@@ -252,7 +266,8 @@ records each poll itself (#807):
 * `GET /api/email/poll` (no secret needed) returns `health.state`: `ok`,
   `stale` (no poll for 15 minutes), `failing` (polls run but fail) or
   `disabled` (inbound email not configured). It answers *503* for `stale`
-  and `failing`, and `200` otherwise. It gives times only, never the error
+  and `failing`, and `200` otherwise. A poll that answered `424` counts as
+  failing. It gives times only, never the error
   or the full mailbox address.
 * The admin page shows *Mailbox last checked* under Inbound (Mailbox Poll),
   in red once it is stale or failing. It also shows the full *From* and

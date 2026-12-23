@@ -131,3 +131,9 @@ Nothing here surfaces a failure on its own — a failed poll is a trace in
 Application Insights and nothing else, and a mailbox that has stopped being
 drained looks exactly like a mailbox with nothing in it. Create an alert on
 failed `pollMailbox` invocations as part of the migration, not after it.
+
+Any non-2xx answer fails the invocation, including `424 Failed Dependency`,
+which the app returns when it reached the mailbox but messages failed on its
+side, such as with an expired `AZURE_DEVOPS_PAT` (#880). The error quotes the
+start of the poll summary. A failed invocation is not retried: the timer has no
+retry policy, and the next tick polls again.
