@@ -920,6 +920,12 @@ export interface StandupData {
    * server decide — total discovery failure is a 500, not an omission here.
    */
   allowedStatesByProjectType?: Record<string, Record<string, string[]>>;
+  /**
+   * Project -> work item type -> state name -> that state's category for that
+   * type. Lets a column take a state of another name in its category, such as
+   * a Scrum or Basic Task's "Done" under Closed (#685).
+   */
+  stateCategoriesByProjectType?: Record<string, Record<string, Record<string, string>>>;
   /** GitHub repositories whose issues could not be read; the board is shown without them. */
   failedGitHubRepos?: string[];
   /** Entries of `failedGitHubRepos` whose GitHub App was removed or suspended on GitHub (#735). */
