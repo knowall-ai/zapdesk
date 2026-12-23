@@ -12,6 +12,7 @@ vi.mock('@/lib/server-session', () => ({
 vi.mock('@/lib/auth', () => ({ authOptions: {} }));
 
 const getTickets = vi.fn();
+const getProjects = vi.fn();
 vi.mock('@/lib/devops', async () => {
   const actual = await vi.importActual<typeof import('./devops')>('./devops');
   return {
@@ -19,6 +20,7 @@ vi.mock('@/lib/devops', async () => {
     AzureDevOpsService: class {
       organizationName = 'KnowAll';
       getTickets = getTickets;
+      getProjects = getProjects;
     },
   };
 });
@@ -54,6 +56,7 @@ describe('GET /api/devops/monthly-checkpoint — requester filter (#7385)', () =
   beforeEach(() => {
     vi.clearAllMocks();
     getServerSession.mockResolvedValue({ accessToken: 'token' });
+    getProjects.mockResolvedValue([]);
     getTickets.mockResolvedValue([
       ticketFrom(1, 'ann@example.test'),
       ticketFrom(2, 'ann@example.test'),
@@ -88,5 +91,63 @@ describe('GET /api/devops/monthly-checkpoint — requester filter (#7385)', () =
     expect(status).toBe(400);
     expect(body.error).toContain('custmer');
     expect(getTickets).not.toHaveBeenCalled();
+  });
+});
+
+describe('GET /api/devops/monthly-checkpoint — SLA response threshold per project (#130)', () => {
+  /** A ticket first updated `hours` after it was raised. */
+  const answeredAfter = (id: number, hours: number) => {
+    const ticket = ticketFrom(id, 'ann@example.test');
+    ticket.fields['System.ChangedDate'] = new Date(
+      Date.parse('2026-10-10T10:00:00Z') + hours * 60 * 60 * 1000
+    ).toISOString();
+    return ticket;
+  };
+
+  const project = (description: string) => ({
+    id: 'p1',
+    name: 'Internal',
+    description,
+    url: 'https://dev.azure.com/example/_apis/projects/p1',
+    state: 'wellFormed',
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getServerSession.mockResolvedValue({ accessToken: 'token' });
+    // One ticket answered in 6 hours, one in 10.
+    getTickets.mockResolvedValue([answeredAfter(1, 6), answeredAfter(2, 10)]);
+  });
+
+  it('counts against 24 hours when the project sets no threshold', async () => {
+    getProjects.mockResolvedValue([project('SLA: Gold')]);
+    const { status, body } = await get(PERIOD);
+    expect(status).toBe(200);
+    expect(body.kpis.slaResponseHours).toBe(24);
+    expect(body.kpis.slaCompliancePercent).toBe(100);
+  });
+
+  it("counts against the project's own threshold from its description", async () => {
+    getProjects.mockResolvedValue([project('Contoso support\nSLA: Gold\nSLA Response: 8h')]);
+    const { status, body } = await get(PERIOD);
+    expect(status).toBe(200);
+    expect(body.kpis.slaResponseHours).toBe(8);
+    expect(body.kpis.slaCompliancePercent).toBe(50);
+  });
+
+  it('falls back to 24 hours when the threshold is invalid', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    getProjects.mockResolvedValue([project('SLA Response: 0')]);
+    const { body } = await get(PERIOD);
+    expect(body.kpis.slaResponseHours).toBe(24);
+    expect(body.kpis.slaCompliancePercent).toBe(100);
+  });
+
+  it('still reports, against 24 hours, when the project list cannot be read', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    getProjects.mockRejectedValue(new Error('Failed to fetch projects: Service Unavailable'));
+    const { status, body } = await get(PERIOD);
+    expect(status).toBe(200);
+    expect(body.kpis.slaResponseHours).toBe(24);
   });
 });
