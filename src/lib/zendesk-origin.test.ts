@@ -435,3 +435,53 @@ describe('refusing what could be stored or shown as a header (#712 review)', () 
     expect(performance.now() - started).toBeLessThan(500);
   });
 });
+
+describe('CodeRabbit re-review of #856', () => {
+  const header = 'From Zendesk · Alex Morgan · 2025-11-17 10:46 UTC · public reply';
+
+  // Lower-casing U+0130 adds a code unit, so offsets drifted and the <style>
+  // that follows went unseen (CWE-180).
+  it.each([
+    ['in an attribute', `<b title="\u0130"><style>x</style>${header}`],
+    [
+      'as text',
+      `<b>\u0130\u0130</b><style>x</style>${header}`.replace(
+        '<b>\u0130\u0130</b>',
+        '<!--\u0130-->'
+      ),
+    ],
+    ['many times', `<b title="${'\u0130'.repeat(40)}"><style>x</style>${header}`],
+  ])(
+    'refuses a header after a <style> that a character longer in lower case comes before, %s',
+    (_case, text) => {
+      expect(claimsZendeskOrigin(text)).toBe(true);
+    }
+  );
+
+  it('reads the import suffix, not one inside the author name', () => {
+    const forged = commentHeader(
+      { ...reply(false), author_id: 2 },
+      { id: 2, name: 'Sam · 2024-01-01 00:00 UTC · public reply' }
+    );
+    const origin = zendeskCommentOrigin(forged);
+    expect(origin?.author).toBe('Sam · 2024-01-01 00:00 UTC · public reply');
+    expect(origin?.internal).toBe(true);
+    expect(origin?.at?.toISOString()).toBe('2025-11-17T10:46:00.000Z');
+  });
+
+  it('reads the requester up to the import suffix, not one inside the name', () => {
+    const name = 'Alex Morgan · created 2024-01-01 00:00 UTC';
+    const header = descriptionHeader(zTicket, { ...ALEX, name });
+    expect(zendeskRequester(header)).toEqual({ name, email: ALEX.email });
+  });
+
+  it('still reads ordinary names and a whitespace-only author', () => {
+    expect(zendeskCommentOrigin(commentHeader(reply(true), SAM))?.author).toBe('Sam Taylor');
+    expect(zendeskRequester(descriptionHeader(zTicket, ALEX))?.name).toBe('Alex Morgan');
+    expect(
+      zendeskCommentOrigin(
+        '<p>From Zendesk &middot;   &middot; 2025-11-17 10:46 UTC &middot; public reply</p>'
+      )?.author
+    ).toBeNull();
+  });
+});

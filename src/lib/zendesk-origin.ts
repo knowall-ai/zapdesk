@@ -110,12 +110,15 @@ function parseRequester(html: string): { name: string; email: string | null } | 
   i = afterSpace(line, i + separator, 'requester ');
   if (i < 0) return null;
   const rest = line.slice(i);
-  // The name ends at the first separator that `created STAMP` follows.
+  // The name ends at the last separator that `created STAMP` follows: a
+  // name may itself hold " · created STAMP", and the import's own comes after
+  // it (#712 review).
+  let end = -1;
   for (let j = nextSeparator(rest, 1); j >= 0; j = nextSeparator(rest, j + 1)) {
     const at = afterSpace(rest, j + separatorAt(rest, j), 'created ');
-    if (at >= 0 && STAMP.test(rest.slice(at, at + 20))) return splitRequester(rest.slice(0, j));
+    if (at >= 0 && STAMP.test(rest.slice(at, at + 20))) end = j;
   }
-  return null;
+  return end < 0 ? null : splitRequester(rest.slice(0, end));
 }
 
 /** The comment header a comment opens with, raw, or null. */
@@ -141,11 +144,16 @@ function parseComment(html: string): { author: string; stamp: string; kind: stri
   };
   // A name is at least one character; one of only whitespace still counts as
   // a header (the import's "unknown" reads as no author either way).
+  // The name ends at the last separator the time and kind follow: a name may
+  // itself hold " · STAMP · public reply", and the import's own suffix comes
+  // after it (#712 review).
   const lead = skipSpace(rest, 0);
+  let last: { author: string; stamp: string; kind: string } | null = null;
   for (let j = nextSeparator(rest, lead + 1); j >= 0; j = nextSeparator(rest, j + 1)) {
     const found = tail(j);
-    if (found) return { author: rest.slice(0, j), ...found };
+    if (found) last = { author: rest.slice(0, j), ...found };
   }
+  if (last) return last;
   const found = lead >= 1 && separatorAt(rest, lead) ? tail(lead) : null;
   return found ? { author: rest.slice(0, lead), ...found } : null;
 }
@@ -423,7 +431,11 @@ function rawTextClose(lower: string, name: string, from: number): number {
  * whether the scan stopped where it could not tell what follows.
  */
 function plainOpening(html: string, dropRawText: boolean): { text: string; open: boolean } {
-  const lower = html.toLowerCase();
+  // ASCII letters only: `toLowerCase` makes some characters longer (U+0130
+  // becomes two code units), which would put `lower`'s offsets out of step
+  // with `html`'s and let a <style> go unseen (#712 review, CWE-180). Every
+  // name matched in `lower` is ASCII.
+  const lower = html.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
   let out = '';
   const add = (text: string) => {
     for (const c of text) {
