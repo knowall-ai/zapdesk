@@ -16,6 +16,15 @@ import {
 } from '@/lib/email';
 import type { TicketFieldChange } from '@/lib/email-templates';
 import { titleProblem } from '@/lib/ticket-title';
+import {
+  ZENDESK_REQUESTER_REFUSAL,
+  ZENDESK_TAG_REFUSAL,
+  addsZendeskImportTag,
+  claimsZendeskRequester,
+  isZendeskImport,
+  keepsZendeskRequester,
+  zendeskFieldsRefusal,
+} from '@/lib/zendesk-origin';
 import { updateFailureStatus } from '@/lib/devops-error';
 import { InlineImageError, checkInlineImages, uploadInlineImages } from '@/lib/inline-images';
 import {
@@ -56,6 +65,12 @@ const DEDICATED_KEYS: Record<string, string> = {
   'Microsoft.VSTS.Scheduling.CompletedWork': 'completedWork',
   'Microsoft.VSTS.Scheduling.RemainingWork': 'remainingWork',
 };
+
+/** The route's own key for a field reference name in any case, or undefined. */
+function dedicatedKey(field: string): string | undefined {
+  const name = field.toLowerCase();
+  return Object.entries(DEDICATED_KEYS).find(([f]) => f.toLowerCase() === name)?.[1];
+}
 
 /** A calendar day, as a date input gives it. */
 const CALENDAR_DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -129,7 +144,9 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     // are already in hand; fetching it again only for them doubled the wait.
     const { comments, complete } = await devopsService.readWorkItemComments(
       found.project.name,
-      ticketId
+      ticketId,
+      undefined,
+      { zendeskImport: isZendeskImport(found.workItem.fields?.['System.Tags']) }
     );
     // Only a complete comment list can date the Zendesk-imported files.
     const attachments = attachmentsFromRelations(
@@ -257,12 +274,20 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     if ('error' in parsedFields) {
       return NextResponse.json({ error: parsedFields.error }, { status: 400 });
     }
+    // The description can also come as a required field, and a comment as
+    // System.History; neither may carry the Zendesk import header that way
+    // (#712 review).
+    const headerRefusal = zendeskFieldsRefusal(parsedFields.fields);
+    if (headerRefusal) {
+      return NextResponse.json({ error: headerRefusal }, { status: 400 });
+    }
     // A required field this route has its own key for goes through that key,
     // so it gets the same checks and the same normalisation: a person as
     // "Name <email>", a real day, a non-negative number of hours (#782 review).
-    for (const [field, key] of Object.entries(DEDICATED_KEYS)) {
-      const value = parsedFields.fields[field];
-      if (value === undefined) continue;
+    // Matched in any case, as DevOps matches field names (#712 review).
+    for (const [field, value] of Object.entries(parsedFields.fields)) {
+      const key = dedicatedKey(field);
+      if (key === undefined) continue;
       if (body[key] !== undefined) {
         return NextResponse.json(
           { error: `${field} was sent twice, as ${key} and in additionalFields` },
@@ -468,6 +493,27 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
 
     if (mitigation !== undefined) {
       updates.mitigation = mitigation;
+    }
+
+    // On a ticket tagged `zendesk-import` the description's import header
+    // names the requester shown (#712), and only the Zendesk import may write
+    // either. A ticket that already has them stays editable: sending its tag
+    // list back, or its description with the header naming the same
+    // requester (or, as the import recorded, none), puts nobody else's name on
+    // it (#712 review).
+    const claimsRequester =
+      typeof updates.description === 'string' && claimsZendeskRequester(updates.description);
+    if (claimsRequester || isZendeskImport(updates.tags)) {
+      const current = (await devopsService.getWorkItem(projectName, ticketId))?.fields ?? {};
+      if (updates.tags && addsZendeskImportTag(current['System.Tags'], updates.tags)) {
+        return NextResponse.json({ error: ZENDESK_TAG_REFUSAL }, { status: 400 });
+      }
+      if (
+        claimsRequester &&
+        !keepsZendeskRequester(current['System.Description'], updates.description as string)
+      ) {
+        return NextResponse.json({ error: ZENDESK_REQUESTER_REFUSAL }, { status: 400 });
+      }
     }
 
     // Pasted screenshots become DevOps attachments first: DevOps strips an

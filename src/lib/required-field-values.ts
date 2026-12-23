@@ -40,6 +40,17 @@ export const EDIT_RESERVED_FIELDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Is `field` in `reserved`? DevOps takes field reference names in any case,
+ * so `system.tags` would set System.Tags; compared case-sensitively, it got
+ * past the check and the Zendesk import tag with it (#712 review).
+ */
+export function isReservedField(field: string, reserved: ReadonlySet<string>): boolean {
+  const name = field.toLowerCase();
+  for (const r of reserved) if (r.toLowerCase() === name) return true;
+  return false;
+}
+
+/**
  * Read `additionalFields` from a request body.
  *
  * Validated rather than trusted: the values are written straight into a work
@@ -61,7 +72,8 @@ export function parseAdditionalFields(
   if (entries.length > MAX_ADDITIONAL_FIELDS) return { error: 'Too many additional fields' };
   for (const [field, value] of entries) {
     if (!FIELD_REFERENCE.test(field)) return { error: `Not a work item field name: ${field}` };
-    if (reserved.has(field)) return { error: `${field} cannot be set through this route` };
+    if (isReservedField(field, reserved))
+      return { error: `${field} cannot be set through this route` };
     if (typeof value !== 'string') return { error: `${field} must be a string` };
     if (value.length > MAX_FIELD_VALUE_LENGTH) return { error: `${field} is too long` };
     if (value.trim() === '') continue;
@@ -108,7 +120,9 @@ export async function describeMissingFields(
   context: FieldContext | undefined,
   reserved: ReadonlySet<string>
 ): Promise<RequiredField[]> {
-  const askable = missing.filter((field) => FIELD_REFERENCE.test(field) && !reserved.has(field));
+  const askable = missing.filter(
+    (field) => FIELD_REFERENCE.test(field) && !isReservedField(field, reserved)
+  );
   if (askable.length === 0 || askable.length > MAX_ADDITIONAL_FIELDS) return [];
   if (!context) return askable.map(byName);
 

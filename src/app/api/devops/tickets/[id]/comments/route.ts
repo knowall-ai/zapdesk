@@ -3,6 +3,11 @@ import { getServerSessionWithToken } from '@/lib/server-session';
 import { parseWorkItemId } from '@/lib/work-item-id';
 import { AzureDevOpsService, claimsEmailOrigin } from '@/lib/devops';
 import {
+  ZENDESK_COMMENT_REFUSAL,
+  claimsZendeskOrigin,
+  isZendeskImport,
+} from '@/lib/zendesk-origin';
+import {
   isEmailTicket,
   extractRequesterEmail,
   sendAgentReply,
@@ -54,7 +59,9 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     if (!found) {
       return NextResponse.json({ error: 'Ticket not found' }, { status: 404 });
     }
-    const comments = await devopsService.getWorkItemComments(found.project.name, ticketId);
+    const comments = await devopsService.getWorkItemComments(found.project.name, ticketId, {
+      zendeskImport: isZendeskImport(found.workItem.fields?.['System.Tags']),
+    });
     return NextResponse.json({ comments });
   } catch (error) {
     console.error('Error fetching comments:', error);
@@ -116,6 +123,11 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         { error: 'A comment cannot begin with an email-origin marker.' },
         { status: 400 }
       );
+    }
+    // Likewise the Zendesk import header: on an imported ticket it names the
+    // author shown (#712), and only the import writes it.
+    if (claimsZendeskOrigin(comment)) {
+      return NextResponse.json({ error: ZENDESK_COMMENT_REFUSAL }, { status: 400 });
     }
 
     const organization = request.headers.get('x-devops-org') || undefined;

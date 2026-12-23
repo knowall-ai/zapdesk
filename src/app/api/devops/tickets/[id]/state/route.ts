@@ -9,6 +9,7 @@ import {
   parseAdditionalFields,
   type FieldContext,
 } from '@/lib/required-field-values';
+import { zendeskFieldsRefusal } from '@/lib/zendesk-origin';
 import {
   badRequest,
   optionalTrimmedString,
@@ -76,6 +77,13 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     const parsedFields = parseAdditionalFields(additionalFields, RESERVED_FIELDS);
     if ('error' in parsedFields) {
       return NextResponse.json({ error: parsedFields.error }, { status: 400 });
+    }
+    // A transition may ask for the description or a comment (System.History),
+    // but not with the Zendesk import header: on an imported ticket it names
+    // the requester or the comment's author (#712 review).
+    const headerRefusal = zendeskFieldsRefusal(parsedFields.fields);
+    if (headerRefusal) {
+      return NextResponse.json({ error: headerRefusal }, { status: 400 });
     }
     const extraFields = parsedFields.fields;
 

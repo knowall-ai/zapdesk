@@ -8,6 +8,12 @@ import { sendAssignmentNotification, sendNewTicketNotification } from '@/lib/ema
 import { supportTeamRecipients } from '@/lib/support-team';
 import { getTemplateConfig } from '@/config/process-templates';
 import { InlineImageError, uploadInlineImages } from '@/lib/inline-images';
+import {
+  ZENDESK_REQUESTER_REFUSAL,
+  ZENDESK_TAG_REFUSAL,
+  claimsZendeskRequester,
+  isZendeskImport,
+} from '@/lib/zendesk-origin';
 
 // TTL cache for state categories (avoids refetching on every request)
 let stateCategoryCacheData: {
@@ -215,6 +221,15 @@ export async function POST(request: NextRequest) {
     // tags on the way through. Matches the PATCH handler.
     if (userTags.some((t) => t.includes(';'))) {
       return NextResponse.json({ error: 'Tags cannot contain semicolons' }, { status: 400 });
+    }
+    // On a ticket tagged `zendesk-import` the description's import header
+    // names the requester shown (#712), so neither may come from here: only
+    // the Zendesk import writes them, and it does not use this route.
+    if (isZendeskImport(userTags)) {
+      return NextResponse.json({ error: ZENDESK_TAG_REFUSAL }, { status: 400 });
+    }
+    if (typeof description === 'string' && claimsZendeskRequester(description)) {
+      return NextResponse.json({ error: ZENDESK_REQUESTER_REFUSAL }, { status: 400 });
     }
     // Drop any case-variant of "ticket" from user input first so the dedup is
     // case-insensitive — Set() with exact-string equality wouldn't catch

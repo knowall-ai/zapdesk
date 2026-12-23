@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { NextRequest } from 'next/server';
-import { EDIT_RESERVED_FIELDS, parseAdditionalFields } from './required-field-values';
+import {
+  EDIT_RESERVED_FIELDS,
+  describeMissingFields,
+  parseAdditionalFields,
+} from './required-field-values';
 
 // #781: a process can require a field on the type itself (a Bug's Severity).
 // DevOps checks every save against the whole item, so a Bug created without
@@ -185,6 +189,28 @@ describe('parseAdditionalFields (#781)', () => {
     }
   );
 
+  // DevOps takes field names in any case, so `system.tags` would set the tags
+  // (and the Zendesk import tag) past the check (#712 review).
+  it.each([
+    'system.tags',
+    'SYSTEM.TAGS',
+    'System.tags',
+    'system.state',
+    'microsoft.vsts.common.priority',
+  ])('refuses %s in any case', (field) => {
+    expect(
+      parseAdditionalFields({ [field]: 'ticket; zendesk-import' }, EDIT_RESERVED_FIELDS)
+    ).toEqual({
+      error: `${field} cannot be set through this route`,
+    });
+  });
+
+  it('does not ask for a reserved field named in another case', async () => {
+    expect(
+      await describeMissingFields(['system.tags', 'Custom.Notes'], undefined, EDIT_RESERVED_FIELDS)
+    ).toEqual([{ referenceName: 'Custom.Notes', name: 'Custom.Notes', type: 'string' }]);
+  });
+
   it('refuses a value that is not a string, or too long', () => {
     expect(parseAdditionalFields({ 'Custom.Count': 3 }, EDIT_RESERVED_FIELDS)).toHaveProperty(
       'error'
@@ -192,5 +218,41 @@ describe('parseAdditionalFields (#781)', () => {
     expect(
       parseAdditionalFields({ 'Custom.Notes': 'x'.repeat(1025) }, EDIT_RESERVED_FIELDS)
     ).toEqual({ error: 'Custom.Notes is too long' });
+  });
+});
+
+describe('PATCH /api/devops/tickets/[id], field names in any case (#712 review)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal('fetch', fetchMock);
+    getServerSession.mockResolvedValue({ accessToken: 'token' });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const patch = async (additionalFields: Record<string, string>) => {
+    const { PATCH } = await import('@/app/api/devops/tickets/[id]/route');
+    const response = await PATCH(
+      new NextRequest('https://zapdesk.test/api/devops/tickets/7', {
+        method: 'PATCH',
+        headers: { 'x-devops-org': 'KnowAllTest', 'content-type': 'application/json' },
+        body: JSON.stringify({ additionalFields }),
+      }),
+      { params: Promise.resolve({ id: '7' }) }
+    );
+    return { status: response.status, body: (await response.json()) as { error?: string } };
+  };
+
+  it('refuses the tags under a lower-case name, before asking DevOps', async () => {
+    const { status, body } = await patch({ 'system.tags': 'ticket; zendesk-import' });
+    expect(status).toBe(400);
+    expect(body.error).toMatch(/cannot be set through this route/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('checks a field with its own key under a mixed-case name like that key', async () => {
+    const { status, body } = await patch({ 'microsoft.vsts.scheduling.CompletedWork': '-1' });
+    expect(status).toBe(400);
+    expect(body.error).toMatch(/completedWork must be a number of hours/);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

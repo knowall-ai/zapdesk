@@ -40,6 +40,7 @@ import { historyFieldValue } from './history-values';
 import { extractRequesterEmail } from './email';
 import { fetchAllProjectPages } from './project-paging';
 import { ZENDESK_FILE_COMMENT, zendeskFileKey, zendeskFileTimes } from './zendesk-file-dates';
+import { isZendeskImport, zendeskCommentOrigin, zendeskRequester } from './zendesk-origin';
 import {
   getMitigationFieldRef,
   getResolutionFieldRef,
@@ -243,12 +244,28 @@ function identityToUser(identity?: {
  * There is no DevOps identity behind a bare address, so there is no id and no
  * avatar to fetch: the id is the address itself, which at least stays stable
  * per person.
+ *
+ * A ticket the Zendesk import wrote names its original requester in the
+ * opening line of its description; that is shown in place of the importing
+ * account (#712). Display only: mail still goes by the `email-from:` tag.
  */
 function resolveRequester(
   tags: string | undefined,
-  createdBy: { displayName: string; uniqueName: string; id: string; imageUrl?: string }
+  createdBy: { displayName: string; uniqueName: string; id: string; imageUrl?: string },
+  description?: string
 ): Customer {
   const email = extractRequesterEmail(tags ?? '');
+  const imported = !email && isZendeskImport(tags) ? zendeskRequester(description) : null;
+  if (imported) {
+    return {
+      id: imported.email ?? `zendesk:${imported.name}`,
+      displayName: imported.name,
+      email: imported.email ?? '',
+      timezone: 'Europe/Dublin',
+      tags: [],
+      lastUpdated: new Date(),
+    };
+  }
   // Tags are editable by anyone with work item access, so the value after
   // `email-from:` is not trustworthy. Anything that is not an address is
   // treated as absent rather than displayed as one -- it would otherwise
@@ -417,7 +434,11 @@ export function workItemToTicket(workItem: DevOpsWorkItem, organization?: Organi
     devOpsState: fields['System.State'], // Preserve original DevOps state
     workItemType: fields['System.WorkItemType'], // Azure DevOps work item type
     priority: mapPriority(fields['Microsoft.VSTS.Common.Priority']),
-    requester: resolveRequester(fields['System.Tags'], fields['System.CreatedBy']),
+    requester: resolveRequester(
+      fields['System.Tags'],
+      fields['System.CreatedBy'],
+      fields['System.Description']
+    ),
     assignee: identityToUser(fields['System.AssignedTo']),
     organization,
     tags:
@@ -1218,19 +1239,26 @@ export class AzureDevOpsService {
   }
 
   // Get comments for a work item
-  async getWorkItemComments(projectName: string, workItemId: number): Promise<TicketComment[]> {
-    return (await this.readWorkItemComments(projectName, workItemId)).comments;
+  async getWorkItemComments(
+    projectName: string,
+    workItemId: number,
+    options: { zendeskImport?: boolean } = {}
+  ): Promise<TicketComment[]> {
+    return (await this.readWorkItemComments(projectName, workItemId, undefined, options)).comments;
   }
 
   /**
    * A work item's comments, and whether they are all of them: DevOps returns
    * one page and a continuation token when more remain. `signal` bounds the
-   * comments request, body read included.
+   * comments request, body read included. `zendeskImport`, for a ticket tagged
+   * `zendesk-import`, credits each comment to the author and time its import
+   * header names, as the import's single account wrote them all (#712).
    */
   async readWorkItemComments(
     projectName: string,
     workItemId: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    { zendeskImport = false }: { zendeskImport?: boolean } = {}
   ): Promise<{ comments: TicketComment[]; complete: boolean }> {
     const [response, recorded] = await Promise.all([
       fetch(
@@ -1256,10 +1284,12 @@ export class AzureDevOpsService {
         }) => {
           // An imported comment: the history names its real author and time.
           const original = recordedAuthorFor(c, recorded);
+          // A Zendesk import names the author, time and kind in the text (#712).
+          const zendesk = !original && zendeskImport ? zendeskCommentOrigin(c.text) : null;
           return {
             id: c.id,
             content: stripInternalNoteMarker(c.text),
-            createdAt: new Date(original?.at ?? c.createdDate),
+            createdAt: new Date(original?.at ?? zendesk?.at ?? c.createdDate),
             author: original
               ? {
                   id: original.by.id ?? original.by.displayName ?? '',
@@ -1267,8 +1297,10 @@ export class AzureDevOpsService {
                   email: original.by.uniqueName?.includes('@') ? original.by.uniqueName : '',
                   avatarUrl: original.by.imageUrl,
                 }
-              : commentAuthor(c.text, c.createdBy),
-            isInternal: isInternalNote(c.text),
+              : zendesk?.author
+                ? { id: `zendesk:${zendesk.author}`, displayName: zendesk.author, email: '' }
+                : commentAuthor(c.text, c.createdBy),
+            isInternal: isInternalNote(c.text) || zendesk?.internal === true,
           };
         }
       ) || [];
