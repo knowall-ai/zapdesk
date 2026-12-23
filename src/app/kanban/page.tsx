@@ -16,6 +16,7 @@ import {
 import { toast } from 'sonner';
 import { isGitHubItem } from '@/lib/github-kanban';
 import { gitHubTruncationMessage } from '@/lib/github-truncation';
+import { gitHubLoadWarning } from '@/lib/github-load-warning';
 import Link from 'next/link';
 import { RefreshCw, FolderOpen, User, Radio } from 'lucide-react';
 import { MainLayout } from '@/components/layout';
@@ -53,6 +54,7 @@ import {
   missingFieldsProjectInBody,
 } from '@/lib/missing-fields-error';
 import { canonicalProject, filterStandupByProject } from '@/lib/kanban-project';
+import { kanbanGroupByParam, parseKanbanGroupBy, type KanbanGroupBy } from '@/lib/kanban-group-by';
 import { createBoardCache } from '@/lib/standup-board-cache';
 import {
   activityWindowStart,
@@ -72,7 +74,7 @@ import type {
   WorkItemEdits,
 } from '@/types';
 
-type GroupBy = 'project' | 'person';
+type GroupBy = KanbanGroupBy;
 
 // Module-level cache: navigating away and back to /kanban returns instantly
 // from the previous fetch (within TTL) instead of re-hitting the API. It also
@@ -129,7 +131,10 @@ interface BoardSettings {
  */
 function buildKanbanUrl(settings: BoardSettings): string {
   const params = new URLSearchParams();
-  if (settings.groupBy !== 'project') params.set('groupBy', settings.groupBy);
+  // Only when it is not the default (person, #799), so an explicit project
+  // grouping survives every link the board builds.
+  const groupBy = kanbanGroupByParam(settings.groupBy);
+  if (groupBy) params.set('groupBy', groupBy);
   if (settings.sprint) params.set('sprint', 'true');
   // Only in the URL when on, so the ordinary board keeps a clean link.
   if (settings.showUnassigned) params.set('unassigned', 'true');
@@ -239,7 +244,8 @@ function StandupPageContent() {
   } = useDevOpsApi();
 
   // Derive from URL — single source of truth
-  const groupBy: GroupBy = (searchParams.get('groupBy') as GroupBy) || 'project';
+  // Person when the URL names no grouping (#799).
+  const groupBy: GroupBy = parseKanbanGroupBy(searchParams.get('groupBy'));
   const currentSprintOnly = searchParams.get('sprint') === 'true';
   // Work nobody owns, off by default (#581, #530). In the URL with the other
   // board settings so it survives a reload and can be linked to -- the same
@@ -405,12 +411,15 @@ function StandupPageContent() {
         loadedKeyRef.current = key;
         setStandupData(data);
         setBoardLoadedAt(Date.now());
-        if (data.failedGitHubRepos?.length) {
+        // Says why when the GitHub App was removed or suspended on GitHub (#735)
+        const gitHubFailure = gitHubLoadWarning(
+          data.failedGitHubRepos ?? [],
+          data.gitHubAppProblems ?? []
+        );
+        if (gitHubFailure) {
           // Fixed id, so a repository that keeps failing does not stack a
           // message on every live-update tick.
-          toast.warning(`Could not load GitHub issues from ${data.failedGitHubRepos.join(', ')}`, {
-            id: 'kanban-github-failed',
-          });
+          toast.warning(gitHubFailure, { id: 'kanban-github-failed' });
         }
         const truncation = gitHubTruncationMessage(data.truncatedGitHubRepos ?? []);
         if (truncation) toast.warning(truncation, { id: 'kanban-github-truncated' });
@@ -1184,8 +1193,19 @@ function StandupPageContent() {
           (`min-h-fit`: the board's zero flex basis keeps its cards out of
           that sum), and <main> scrolls to reach everything rather than the
           clip hiding toolbar controls or squeezing the board to nothing
-          (#671 review). */}
-      <div className="relative flex h-full min-h-fit flex-col overflow-hidden">
+          (#671 review).
+
+          The height is the window less the layout's h-14 (3.5rem) header,
+          not `h-full`. A percentage height of <main>'s child only resolves
+          when the browser treats <main>'s flexed height as definite; where
+          it doesn't, `h-full` falls back to `auto`, the page shrinks to the
+          toolbar plus the board's 16rem minimum, and a blank strip opens
+          below the cut-off cards (#818). Keep it in step with
+          MainLayout's `h-screen` and the Header's `h-14`. */}
+      <div
+        data-testid="kanban-page"
+        className="relative flex h-[calc(100vh-3.5rem)] min-h-fit flex-col overflow-hidden"
+      >
         {/* Header */}
         <div className="shrink-0 border-b p-4 md:p-6" style={{ borderColor: 'var(--border)' }}>
           <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
