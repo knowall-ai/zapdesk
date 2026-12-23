@@ -531,6 +531,8 @@ The Explorer only displays "leaf" work items. Container types are excluded:
 
 This ensures the visualization shows actionable work items (Tasks, Bugs, etc.) rather than hierarchical containers.
 
+Risks, Issues, Questions and Impediments are left out of the Explorer, the item counts and the Work Items table too (#383). They are not delivery work, so they get their own *Risks, issues and questions* section below the feature details, one group per type with the type icon and colour, and each feature block in the timechain shows a count per type under its title. Clicking an item opens it, as in the table. The split lives in `src/lib/timechain-groups.ts`.
+
 === Layout Behavior
 
 Blocks are laid out using bin-packing and bottom-aligned:
@@ -546,7 +548,7 @@ The visualization is implemented in `src/components/visualization/FeatureBlockch
 
 * `layoutBlocks()` - Grid-based bin-packing algorithm
 * `getPriorityColor()` - Priority to color mapping
-* `isLeafWorkItem()` - Filters container types
+* `isDeliveryWorkItem()` - Filters out container types and risks, issues and questions
 * SVG rendering with hover tooltips
 
 === Tooltip Information
