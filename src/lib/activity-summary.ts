@@ -114,11 +114,15 @@ export function pullRequestsForGroup(
   if (groupName === 'Unassigned') return [];
   const name = groupName.trim().toLowerCase();
   return pullRequests.filter((pr) => {
-    const authorEmail = pr.author.email?.trim().toLowerCase();
-    return (
-      pr.author.displayName?.trim().toLowerCase() === name ||
-      (!!authorEmail && groupEmails.has(authorEmail))
-    );
+    // Only this, the person view, reads the author, so a pull request that
+    // came without one took /kanban?groupBy=person down while the project
+    // view stayed up (#792). Such a pull request belongs to nobody.
+    const author = pr.author;
+    if (!author) return false;
+    const authorEmail = typeof author.email === 'string' ? author.email.trim().toLowerCase() : '';
+    const authorName =
+      typeof author.displayName === 'string' ? author.displayName.trim().toLowerCase() : '';
+    return (!!authorName && authorName === name) || (!!authorEmail && groupEmails.has(authorEmail));
   });
 }
 
@@ -142,8 +146,10 @@ export function assigneeEmails(columns: StandupColumn[]): Set<string> {
   const emails = new Set<string>();
   for (const column of columns) {
     for (const item of column.items) {
-      const email = item.assignee?.email?.trim().toLowerCase();
-      if (email) emails.add(email);
+      const email = item.assignee?.email;
+      if (typeof email !== 'string') continue;
+      const normalised = email.trim().toLowerCase();
+      if (normalised) emails.add(normalised);
     }
   }
   return emails;
@@ -200,10 +206,11 @@ export function summariseGroupActivity(
   };
 
   for (const pr of pullRequests) {
-    for (const kind of pr.activity) summary.pullRequests[kind]++;
+    // Missing lists count as empty rather than throwing in a render (#792).
+    for (const kind of pr.activity ?? []) summary.pullRequests[kind]++;
     // A pull request can link an item that isn't on this group's board (its
     // assignee or project differs); there's no card to light up for that one.
-    for (const id of pr.workItemIds) {
+    for (const id of pr.workItemIds ?? []) {
       if (!cardIds.has(id)) continue;
       markHasPullRequest(id);
     }

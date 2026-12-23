@@ -326,9 +326,12 @@ async function listReceivedSince(
     `&$top=${CATCH_UP_PAGE}`;
   // The start moves on every poll once `MAIL_POLL_SINCE` is over a week old,
   // so the saved position is tied to the mailbox and the setting, not the URL.
+  // A resumed position still carries the `$filter` of the scan that saved it,
+  // so `notBefore` drops what it returns from before today's start (#822).
   return listUnhandled(token, url, MAX_LIST_PAGES.catchUp, {
     list: 'catchUp',
     query: `${mailbox}|${process.env.MAIL_POLL_SINCE ?? ''}`,
+    notBefore: start,
   });
 }
 
@@ -350,15 +353,29 @@ async function listReceivedSince(
  * looks further down the list until it reaches the end, then starts again from
  * the top. However much handled mail there is, older mail is reached within
  * a few polls.
+ *
+ * Graph keeps the original query, `$filter` included, inside
+ * `@odata.nextLink`, so a saved position for the catch-up still admits mail
+ * from the window the scan started with. With `notBefore` set, mail received
+ * before it is dropped here, before it can count towards `MAX_PER_POLL` or be
+ * logged (#822). Page 1 is always built from the current start, so it loses
+ * nothing to this.
  */
 async function listUnhandled(
   token: string,
   firstUrl: string,
   maxPages: number,
-  scan: { list: ScanList; query: string }
+  scan: { list: ScanList; query: string; notBefore?: Date }
 ): Promise<GraphMessage[]> {
   const store = scanCursors();
-  const unhandled = (messages: GraphMessage[]) => messages.filter((m) => !isHandled(m));
+  const notBefore = scan.notBefore?.getTime();
+  const inWindow = (m: GraphMessage) => {
+    if (notBefore === undefined || !m.receivedDateTime) return true;
+    const received = Date.parse(m.receivedDateTime);
+    return Number.isNaN(received) || received >= notBefore;
+  };
+  const unhandled = (messages: GraphMessage[]) =>
+    messages.filter((m) => !isHandled(m) && inWindow(m));
 
   // Page 1 every time, so fresh mail is never held up behind a deep scan.
   const first = await listMessages(token, firstUrl);
@@ -603,12 +620,57 @@ async function fetchAttachments(
 }
 
 /**
+ * The categories a message has now, read just before it is tagged.
+ *
+ * Graph replaces the whole `categories` collection on a PATCH, so sending the
+ * list captured when the message was listed reverted any category someone
+ * changed in Outlook while it was being logged (#822). If the read fails, the
+ * listed categories are used instead: tagging the message is what stops it
+ * being logged twice, so that must not depend on this read. A change made in
+ * the moment between this read and the PATCH can still be lost; that window
+ * is one round trip, not the whole attachment fetch and ingest.
+ */
+async function currentCategories(
+  token: string,
+  mailbox: string,
+  message: GraphMessage
+): Promise<string[]> {
+  const listed = message.categories ?? [];
+  try {
+    const res = await fetch(
+      `${GRAPH_BASE_URL}/users/${encodeURIComponent(mailbox)}/messages/${encodeURIComponent(message.id)}?$select=categories`,
+      {
+        signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+    if (!res.ok) {
+      console.warn(
+        `[Poll] could not re-read categories of ${message.id} (${res.status}); using the listed ones`
+      );
+      return listed;
+    }
+    const json = (await res.json()) as { categories?: unknown };
+    if (!Array.isArray(json.categories)) return listed;
+    return json.categories.filter((c): c is string => typeof c === 'string');
+  } catch (err) {
+    console.warn(
+      `[Poll] could not re-read categories of ${message.id}; using the listed ones:`,
+      err
+    );
+    return listed;
+  }
+}
+
+/**
  * Mark a message read and tag it `ZapDesk`, keeping any categories people gave
- * it. The tag is what stops it being logged again (#804).
+ * it, as they are now (see `currentCategories`). The tag is what stops it
+ * being logged again (#804).
  */
 async function markHandled(token: string, mailbox: string, message: GraphMessage): Promise<void> {
   const messageId = message.id;
-  const categories = [...new Set([...(message.categories ?? []), HANDLED_CATEGORY])];
+  const current = await currentCategories(token, mailbox, message);
+  const categories = [...new Set([...current, HANDLED_CATEGORY])];
   const res = await fetch(
     `${GRAPH_BASE_URL}/users/${encodeURIComponent(mailbox)}/messages/${encodeURIComponent(messageId)}`,
     {

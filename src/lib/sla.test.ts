@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   parseSLAFromDescription,
+  parseSLAResponseHoursFromDescription,
+  DEFAULT_SLA_RESPONSE_HOURS,
+  MAX_SLA_RESPONSE_HOURS,
   getSLAPolicy,
   getSLATargets,
   calculateSLAStatus,
@@ -346,5 +349,52 @@ describe('SLA_POLICIES', () => {
 describe('DEFAULT_SLA_LEVEL', () => {
   it('should be Bronze', () => {
     expect(DEFAULT_SLA_LEVEL).toBe('Bronze');
+  });
+});
+
+describe('parseSLAResponseHoursFromDescription (#130)', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('reads the accepted spellings', () => {
+    expect(parseSLAResponseHoursFromDescription('SLA Response: 8')).toBe(8);
+    expect(parseSLAResponseHoursFromDescription('SLA Response Hours: 12')).toBe(12);
+    expect(parseSLAResponseHoursFromDescription('SLA Response Time: 4h')).toBe(4);
+    expect(parseSLAResponseHoursFromDescription('sla response=48 hours')).toBe(48);
+    expect(parseSLAResponseHoursFromDescription('SLA response: 1.5 hrs')).toBe(1.5);
+  });
+
+  it('reads the line alongside the SLA level without confusing the two', () => {
+    const description = 'Contoso support\r\nSLA: Gold\r\nSLA Response: 8\r\nEmail: example.com';
+    expect(parseSLAResponseHoursFromDescription(description)).toBe(8);
+    expect(parseSLAFromDescription(description)).toBe('Gold');
+  });
+
+  it('returns undefined when no threshold is set', () => {
+    expect(parseSLAResponseHoursFromDescription('')).toBeUndefined();
+    expect(parseSLAResponseHoursFromDescription('SLA: Silver')).toBeUndefined();
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  it('rejects values that are not a sensible number of hours', () => {
+    for (const value of ['0', '-4', 'soon', '8 days', '', String(MAX_SLA_RESPONSE_HOURS + 1)]) {
+      expect(parseSLAResponseHoursFromDescription(`SLA Response: ${value}`)).toBeUndefined();
+    }
+    expect(console.warn).toHaveBeenCalled();
+  });
+
+  it('accepts the maximum', () => {
+    expect(parseSLAResponseHoursFromDescription(`SLA Response: ${MAX_SLA_RESPONSE_HOURS}`)).toBe(
+      MAX_SLA_RESPONSE_HOURS
+    );
+  });
+
+  it('defaults to the previous hard-coded 24 hours', () => {
+    expect(DEFAULT_SLA_RESPONSE_HOURS).toBe(24);
   });
 });
