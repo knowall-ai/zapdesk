@@ -56,6 +56,7 @@ import {
 import { canonicalProject, filterStandupByProject } from '@/lib/kanban-project';
 import { kanbanGroupByParam, parseKanbanGroupBy, type KanbanGroupBy } from '@/lib/kanban-group-by';
 import { createBoardCache } from '@/lib/standup-board-cache';
+import { MAXIMISE_PARAM, resolveMaximisedGroup, showCardAssignee } from '@/lib/kanban-maximise';
 import {
   activityWindowStart,
   RECENT_ACTIVITY_WINDOW_MS,
@@ -119,6 +120,8 @@ interface BoardSettings {
   column: string | null;
   showUnassigned: boolean;
   closedWindow: ClosedWindow;
+  /** The one group shown on its own, filling the board (#814). */
+  focus: string | null;
 }
 
 /**
@@ -144,6 +147,7 @@ function buildKanbanUrl(settings: BoardSettings): string {
   // Likewise only when it is not the default (#6713).
   const closed = closedWindowParam(settings.closedWindow);
   if (closed) params.set('closed', closed);
+  if (settings.focus) params.set(MAXIMISE_PARAM, settings.focus);
   const qs = params.toString();
   return `/kanban${qs ? `?${qs}` : ''}`;
 }
@@ -261,6 +265,9 @@ function StandupPageContent() {
   // board settings, so a board showing the whole closed history can be linked
   // to and survives a reload.
   const closedWindow = parseClosedWindow(searchParams.get('closed'));
+  // The group maximised to fill the board (#814). In the URL so the view
+  // survives a reload and can be shared; checked against the real groups below.
+  const focusParam = searchParams.get(MAXIMISE_PARAM);
   // Azure DevOps, GitHub or both, from the header toggle (#447)
   const { sourceFilter, sourceReady } = useSourceFilter();
 
@@ -1021,8 +1028,17 @@ function StandupPageContent() {
       column: columnParam,
       showUnassigned,
       closedWindow,
+      focus: focusParam,
     }),
-    [groupBy, currentSprintOnly, projectFilter, columnParam, showUnassigned, closedWindow]
+    [
+      groupBy,
+      currentSprintOnly,
+      projectFilter,
+      columnParam,
+      showUnassigned,
+      closedWindow,
+      focusParam,
+    ]
   );
   const boardData = useMemo(
     () => filterStandupByProject(standupData, projectFilter),
@@ -1102,10 +1118,44 @@ function StandupPageContent() {
   // A column name from the URL counts only if the board has that column.
   const focusedColumn =
     columnParam && standupData?.columns.some((c) => c.name === columnParam) ? columnParam : null;
-  const visibleGroups = useMemo(
-    () => groupsWithColumn(groups, focusedColumn),
-    [groups, focusedColumn]
+  // A group name from the URL counts only if the board has that group: a
+  // stale or shared link to someone who isn't on this board shows them all.
+  const maximisedGroup = useMemo(
+    () =>
+      resolveMaximisedGroup(
+        groups.map((g) => g.groupName),
+        focusParam
+      ),
+    [groups, focusParam]
   );
+  const visibleGroups = useMemo(
+    () =>
+      maximisedGroup
+        ? groups.filter((g) => g.groupName === maximisedGroup)
+        : groupsWithColumn(groups, focusedColumn),
+    [groups, focusedColumn, maximisedGroup]
+  );
+  /** Show one group on its own, or -- given null -- every group again (#814). */
+  const setMaximisedGroup = useCallback(
+    (groupName: string | null) => {
+      router.replace(buildKanbanUrl({ ...boardSettings, focus: groupName }), {
+        scroll: false,
+      });
+    },
+    [router, boardSettings]
+  );
+  // Escape goes back to the grouped board -- unless a dialog is open, whose
+  // own Escape closes it and must not also leave the maximised view.
+  const dialogOpen = !!selectedTicket || isLoadingTicket || !!boardStateChange.pending;
+  useEffect(() => {
+    if (!maximisedGroup || dialogOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      setMaximisedGroup(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [maximisedGroup, dialogOpen, setMaximisedGroup]);
   const handleColumnClick = useCallback(
     (columnName: string) => {
       // Pressing the pressed tile again shows every group.
@@ -1136,7 +1186,7 @@ function StandupPageContent() {
   // own. Narrowing shortens the board, which clamps the scroll position;
   // sharing one record would lose where the user was on the whole board when
   // they went back.
-  const scrollScope = `${groupScope}:${currentSprintOnly ? 'sprint' : 'all'}:${showUnassigned ? 'unassigned' : 'assigned'}:${projectFilter ?? '*'}:${focusedColumn ?? ''}:closed-${closedWindow}`;
+  const scrollScope = `${groupScope}:${currentSprintOnly ? 'sprint' : 'all'}:${showUnassigned ? 'unassigned' : 'assigned'}:${projectFilter ?? '*'}:${focusedColumn ?? ''}:closed-${closedWindow}:${maximisedGroup ?? ''}`;
   const boardRef = useRef<HTMLDivElement>(null);
   // The scope whose position has been put back. The saved position is applied
   // each time a board comes on screen (first load, or after the loading
@@ -1263,7 +1313,7 @@ function StandupPageContent() {
               {/* Group By toggle */}
               <div className="flex rounded-md border" style={{ borderColor: 'var(--border)' }}>
                 <Link
-                  href={buildKanbanUrl({ ...boardSettings, groupBy: 'project' })}
+                  href={buildKanbanUrl({ ...boardSettings, groupBy: 'project', focus: null })}
                   replace
                   className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium transition-colors ${
                     groupBy === 'project'
@@ -1276,7 +1326,7 @@ function StandupPageContent() {
                   Project
                 </Link>
                 <Link
-                  href={buildKanbanUrl({ ...boardSettings, groupBy: 'person' })}
+                  href={buildKanbanUrl({ ...boardSettings, groupBy: 'person', focus: null })}
                   replace
                   className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium transition-colors ${
                     groupBy === 'person'
@@ -1461,14 +1511,35 @@ function StandupPageContent() {
               </div>
             ) : standupData ? (
               <div className="space-y-6">
-                <StandupSummaryCards
-                  columns={standupData.columns}
-                  summary={(boardData ?? standupData).summary}
-                  activeColumn={focusedColumn}
-                  onColumnClick={handleColumnClick}
-                />
+                {/* Maximised, the group has the board to itself (#814): the
+                    board-wide tiles give way to a line saying so, with the
+                    way back. */}
+                {maximisedGroup ? (
+                  <div
+                    className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm"
+                    style={{ color: 'var(--text-secondary)' }}
+                    role="status"
+                  >
+                    <span>Showing only {maximisedGroup}.</span>
+                    <button
+                      type="button"
+                      onClick={() => setMaximisedGroup(null)}
+                      className="underline"
+                      style={{ color: 'var(--color-brand)' }}
+                    >
+                      Back to all {groupBy === 'person' ? 'people' : 'projects'}
+                    </button>
+                  </div>
+                ) : (
+                  <StandupSummaryCards
+                    columns={standupData.columns}
+                    summary={(boardData ?? standupData).summary}
+                    activeColumn={focusedColumn}
+                    onColumnClick={handleColumnClick}
+                  />
+                )}
 
-                {focusedColumn && (
+                {focusedColumn && !maximisedGroup && (
                   <div
                     className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm"
                     style={{ color: 'var(--text-secondary)' }}
@@ -1525,6 +1596,13 @@ function StandupPageContent() {
                         onItemClick={handleItemClick}
                         activity={groupActivity.get(group.groupName)}
                         closedWindow={closedWindow}
+                        hideCardAssignee={!showCardAssignee(groupBy)}
+                        maximised={group.groupName === maximisedGroup}
+                        onToggleMaximise={() =>
+                          setMaximisedGroup(
+                            group.groupName === maximisedGroup ? null : group.groupName
+                          )
+                        }
                       />
                     </ErrorBoundary>
                   ))

@@ -63,6 +63,7 @@ import EffortHoursField from './EffortHoursField';
 import MissingRequiredFields from './MissingRequiredFields';
 import RichFieldEditor from './RichFieldEditor';
 import { useEditSession } from '@/hooks/useEditSession';
+import { useTagSaves } from '@/hooks/useTagSaves';
 import ApprovalField, { type ApprovalUpdate } from './ApprovalField';
 import TicketHistory from './TicketHistory';
 import RequiredFieldsDialog from './RequiredFieldsDialog';
@@ -365,15 +366,15 @@ export default function TicketDetail({
   // Tag editing state
   const [newTagInput, setNewTagInput] = useState('');
   const [isAddingTag, setIsAddingTag] = useState(false);
-  const [isSavingTags, setIsSavingTags] = useState(false);
-  // Read synchronously, so a blur that lands in the same tick as Enter cannot
-  // save the tag a second time before the state above re-renders (#828).
-  const savingTagsRef = useRef(false);
+  // One tag change at a time, so a chip removed while a typed tag is still
+  // saving is kept too (#833).
+  const { isSavingTags, isBusy, saveTags } = useTagSaves(ticket.tags, onTagsChange);
   // Set by Escape, so the blur that follows cancels rather than saves.
   const discardTagRef = useRef(false);
 
   const handleAddTag = async () => {
-    if (!onTagsChange || savingTagsRef.current) return;
+    // A second add while one is saving is the blur after Enter (#828).
+    if (!onTagsChange || isBusy()) return;
     const tag = newTagInput.trim();
     if (!tag) {
       setIsAddingTag(false);
@@ -384,18 +385,11 @@ export default function TicketDetail({
       setIsAddingTag(false);
       return;
     }
-    savingTagsRef.current = true;
-    setIsSavingTags(true);
-    try {
-      await onTagsChange([...ticket.tags, tag]);
+    // On failure the caller has already shown the error. The text stays in
+    // the field, so the tag can be tried again rather than retyped.
+    if (await saveTags((current) => [...current, tag])) {
       setNewTagInput('');
       setIsAddingTag(false);
-    } catch {
-      // The caller has already shown the error. The text stays in the field,
-      // so the tag can be tried again rather than retyped.
-    } finally {
-      savingTagsRef.current = false;
-      setIsSavingTags(false);
     }
   };
 
@@ -405,19 +399,16 @@ export default function TicketDetail({
     setNewTagInput('');
   };
 
-  const handleRemoveTag = async (tagToRemove: string) => {
-    if (!onTagsChange || savingTagsRef.current) return;
+  const handleRemoveTag = (tagToRemove: string) => {
     if (tagToRemove.toLowerCase() === 'ticket') return;
-    savingTagsRef.current = true;
-    setIsSavingTags(true);
-    try {
-      await onTagsChange(ticket.tags.filter((t) => t !== tagToRemove));
-    } catch {
-      // The caller has already shown the error; the chip stays.
-    } finally {
-      savingTagsRef.current = false;
-      setIsSavingTags(false);
-    }
+    // Waits for a save already running -- the typed tag the click's blur
+    // saves -- and removes the chip from the tags that save left (#833). On
+    // failure the caller has already shown the error; the chip stays. A
+    // second click while the first removal saves finds the tag already gone
+    // and saves nothing, rather than the same tags again with a second toast.
+    void saveTags((current) =>
+      current.includes(tagToRemove) ? current.filter((t) => t !== tagToRemove) : null
+    );
   };
 
   // Resolution editing state
@@ -2256,8 +2247,10 @@ export default function TicketDetail({
                     {onTagsChange && tag.toLowerCase() !== 'ticket' && (
                       <button
                         type="button"
+                        // Not disabled while saving: the blur that saves a
+                        // typed tag lands before this click, and a disabled
+                        // button drops it (#833).
                         onClick={() => handleRemoveTag(tag)}
-                        disabled={isSavingTags}
                         className="ml-0.5 rounded-full transition-colors hover:bg-[var(--surface)]"
                         style={{ color: 'var(--text-muted)', cursor: 'pointer' }}
                         title={`Remove tag "${tag}"`}
