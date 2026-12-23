@@ -12,6 +12,12 @@ import type {
   CheckpointRequester,
 } from '@/types';
 
+/**
+ * How long the optional project read for the SLA threshold may take (#873).
+ * Past it the report uses the default threshold rather than waiting.
+ */
+const SLA_PROJECTS_TIMEOUT_MS = 5_000;
+
 /** The query parameters this route reads; anything else is refused. */
 const ALLOWED_PARAMS = new Set(['project', 'startDate', 'endDate', 'requester']);
 
@@ -79,11 +85,13 @@ export async function GET(request: Request) {
     const [workItems, projects] = await Promise.all([
       devopsService.getTickets(projectName),
       // The threshold is optional: if the project list cannot be read, use the
-      // default instead of failing the whole report.
-      devopsService.getProjects().catch((error) => {
-        console.warn('Monthly checkpoint: could not read projects for the SLA threshold:', error);
-        return [];
-      }),
+      // default instead of failing the whole report, or holding it up (#873).
+      devopsService
+        .getProjects({ signal: AbortSignal.timeout(SLA_PROJECTS_TIMEOUT_MS) })
+        .catch((error) => {
+          console.warn('Monthly checkpoint: could not read projects for the SLA threshold:', error);
+          return [];
+        }),
     ]);
     const project = projects.find((p) => p.name.toLowerCase() === projectName.toLowerCase());
     const slaResponseHours =
