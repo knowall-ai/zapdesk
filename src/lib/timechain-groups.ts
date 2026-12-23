@@ -39,7 +39,7 @@ export interface RaisedItemGroup {
 }
 
 export interface FeatureWorkItemSplit {
-  /** Delivery work (Task, Bug, Enhancement ...): what the Explorer and table show. */
+  /** Delivery work (Task, Bug, Enhancement ...): what the Explorer shows. */
   delivery: WorkItem[];
   /** Risks, issues, questions and impediments, grouped by type; empty groups left out. */
   raised: RaisedItemGroup[];
@@ -69,6 +69,16 @@ export function splitFeatureWorkItems(items: WorkItem[]): FeatureWorkItemSplit {
     items: byType.get(type) as WorkItem[],
   }));
   return { delivery, raised };
+}
+
+/**
+ * A feature's children for its Work Items table: everything but the raised
+ * items, which have a section of their own. User Stories stay in: the table
+ * hides only the ones whose tasks it lists, so a story with no tasks yet must
+ * still reach it (#383).
+ */
+export function featureTableWorkItems(items: WorkItem[]): WorkItem[] {
+  return items.filter((item) => !isRaisedWorkItem(item));
 }
 
 /** "1 risk", "3 issues": the plain-language count read out for a group. */

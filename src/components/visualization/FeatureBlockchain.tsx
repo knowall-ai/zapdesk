@@ -10,6 +10,7 @@ import { responseErrorMessage } from '@/lib/response-error';
 import { toast } from 'sonner';
 import { workItemTypeBadgeStyle } from '@/lib/work-item-type-colors';
 import {
+  featureTableWorkItems,
   isContainerWorkItem,
   isRaisedWorkItem,
   raisedGroupLabel,
@@ -369,10 +370,14 @@ export default function FeatureTimechain({
     return layoutBlocks(selectedFeature.workItems, gridContainerSize, fillPct);
   }, [selectedFeature]);
 
-  // Delivery work for the table, and risks/issues/questions for their own
-  // section, so they are not lost among the tasks (#383)
+  // Risks/issues/questions get their own section, so they are not lost among
+  // the tasks (#383). The table keeps everything else, User Stories included
   const selectedSplit = useMemo(
     () => splitFeatureWorkItems(selectedFeature?.workItems ?? []),
+    [selectedFeature]
+  );
+  const selectedTableItems = useMemo(
+    () => featureTableWorkItems(selectedFeature?.workItems ?? []),
     [selectedFeature]
   );
 
@@ -949,7 +954,7 @@ export default function FeatureTimechain({
             style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)' }}
           >
             <WorkItemBoard
-              items={selectedSplit.delivery}
+              items={selectedTableItems}
               title="Work Items"
               columns={WORKITEM_COLUMNS}
               groupBy="none"

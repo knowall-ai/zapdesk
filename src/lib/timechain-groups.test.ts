@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type { WorkItem } from '@/types';
 import {
   RAISED_ITEM_TYPES,
+  featureTableWorkItems,
   isRaisedWorkItem,
   raisedGroupLabel,
   splitFeatureWorkItems,
@@ -77,6 +78,20 @@ describe('splitFeatureWorkItems (#383)', () => {
 
   it('handles a feature with no children', () => {
     expect(splitFeatureWorkItems([])).toEqual({ delivery: [], raised: [] });
+  });
+});
+
+describe('featureTableWorkItems (#383)', () => {
+  it('keeps a User Story with no tasks yet, and drops only raised items', () => {
+    const items = [
+      item(1, 'User Story'),
+      item(2, 'Issue'),
+      item(3, 'Impediment'),
+      item(4, 'Risk'),
+      item(5, 'Question'),
+      item(6, 'Bug'),
+    ];
+    expect(featureTableWorkItems(items).map((i) => i.id)).toEqual([1, 6]);
   });
 });
 
