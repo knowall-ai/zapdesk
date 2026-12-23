@@ -261,17 +261,20 @@ When making changes:
 
 ### Release Process
 
-Use `bun pm version` to create releases - it syncs `package.json` and git tags automatically:
+Every merge to `main` deploys to the test site; a `v*` tag deploys production. Release in three steps:
 
 ```bash
-# On main branch, after merging PRs
-bun pm version patch   # Bug fixes (0.3.1 -> 0.3.2)
-bun pm version minor   # New features (0.3.2 -> 0.4.0)
-bun pm version major   # Breaking changes (0.4.0 -> 1.0.0)
+# 1. Bump the version in a PR and merge it
+bun pm version patch --no-git-tag-version   # or minor / major
 
-# Push with tags to trigger deployment
-git push --follow-tags
+# 2. Find the green Deploy to Azure run for the release commit and copy its SHA
+gh run list --workflow deploy.yml --branch main --limit 5 --json headSha,conclusion,displayTitle
+
+# 3. Tag exactly that SHA and push the tag to deploy production
+SHA=<headSha of the green run> && git fetch origin && git tag vX.Y.Z "$SHA" && git push origin vX.Y.Z
 ```
+
+Don't use `git push --follow-tags`: it starts production before the test site has run the release commit.
 
 The version is displayed in the sidebar footer, read from `package.json` at build time.
 

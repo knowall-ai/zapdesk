@@ -696,15 +696,15 @@ organization's user list.
 
 == Deployment
 
-The GitHub Actions workflow deploys to Azure when a `v*` release tag is
-pushed -- not on a push to `main`:
+The GitHub Actions workflow deploys:
 
-. Builds the Next.js application
-. Uploads artifacts
-. Deploys to Azure Web App
-. Configures app settings
+* A push to `main` -- to the test site, through the `test-build` and
+  `test-deploy` jobs and the `test` environment. It builds with the test site's
+  address, deploys, and checks the site serves the new build. It does not
+  change the test site's app settings.
+* A `v*` release tag -- to production: builds, uploads the artifact, deploys
+  to Azure Web App and configures app settings.
 
-The workflow can also be dispatched by hand, but the `production`
-environment accepts only `v*` tags: dispatch a branch and the build runs,
-the deploy job is refused by the environment rule, and the run fails. See
+A manual dispatch on `main` redeploys the test site and on a `v*` tag
+redeploys production; on any other branch no job runs. See
 xref:DEPLOYMENT.adoc[the deployment guide] for the release process.
