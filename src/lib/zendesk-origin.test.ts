@@ -363,6 +363,45 @@ describe('refusing what could be stored or shown as a header (#712 review)', () 
     expect(claimsZendeskOrigin(text)).toBe(true);
   });
 
+  // Each earlier bypass, now read where a browser ends each tag (#712 review).
+  it.each([
+    ['<b =">', `<b =">${header}">ok`],
+    ['<b x="1"=">', `<b x="1"=">${header}">ok`],
+    ['<b a=b=">', `<b a=b=">${header}">ok`],
+    ['<b title=">">', `<b title=">">${header}`],
+    ['mixed tags', `<b title=">"><i =">${header}">ok`],
+    ['mixed tags reversed', `<i ="><b title=">">${header}">ok`],
+    [
+      'a padded comment and mixed tags',
+      `<!--${'a'.repeat(2500)}--><b title=">"><i =">${header}">ok`,
+    ],
+    [
+      'a padded style and mixed tags',
+      `<style>${'a'.repeat(2500)}</style><i ="><b title=">">${header}">ok`,
+    ],
+    [
+      'a comment inside the word',
+      `Zen<!-- > -->desk`.replace('Zen', 'From Zen') + header.slice(12),
+    ],
+    ['a bogus comment', `<!x>${header}`],
+    ['a processing instruction', `<?x>${header}`],
+    ['a bogus end tag', `</ x>${header}`],
+  ])('refuses a header after %s, read as a browser reads it', (_case, text) => {
+    expect(claimsZendeskOrigin(text)).toBe(true);
+  });
+
+  it('reads a header for display past a > inside a quoted attribute, as the refusal does', () => {
+    const text = `<img alt="before > after" src="x.png">${header}`;
+    expect(zendeskCommentOrigin(text)?.author).toBe('Alex Morgan');
+    expect(claimsZendeskOrigin(text)).toBe(true);
+  });
+
+  it('passes an image whose alt text holds a >', () => {
+    const text = '<p>See</p><img alt="before > after" src="x.png"> and the queue drains now';
+    expect(claimsZendeskOrigin(text)).toBe(false);
+    expect(claimsZendeskRequester(text)).toBe(false);
+  });
+
   it('passes a comment with a tag the rules disagree on when it never mentions Zendesk', () => {
     const text = '<b title=">"><i =">Restarted the spooler">ok then more words';
     expect(claimsZendeskOrigin(text)).toBe(false);

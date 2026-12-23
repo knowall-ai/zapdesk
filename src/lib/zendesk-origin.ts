@@ -43,9 +43,12 @@ function headerLine(html: string): string {
     if (SPACE.test(head[i])) {
       i++;
     } else if (head[i] === '<') {
-      // Past the whole tag: a `>` in a quoted attribute does not end it.
-      const end = tagEnd(head, i);
+      // Past the whole tag or comment, ended where a browser ends it, by the
+      // rule the refusal uses too (#712 review). A `<` that is text starts
+      // the line.
+      const end = markupEnd(head, i);
       if (end < 0) return '';
+      if (end === 0) break;
       i = end;
     } else {
       break;
@@ -269,23 +272,124 @@ function decodeEntity(match: RegExpExecArray): string {
   return NAMED[match[3].toLowerCase()] ?? match[0];
 }
 
+/** Whitespace as the HTML tokenizer counts it. */
+const HTML_SPACE = /[\t\n\f\r ]/;
+const ASCII_LETTER = /[a-z]/i;
+
 /**
- * Just past the `>` that ends the tag opened at `i`, or -1 when it is not
- * closed. A `>` inside a quoted attribute value does not end it.
+ * Just past the end of the markup `<` opens at `i`; -1 when it is never
+ * closed; 0 when this `<` is text. Follows the WHATWG tokenizer, so a `>`
+ * ends a tag exactly where a browser ends it (#712 review): inside a quoted
+ * attribute value it does not (`alt="before > after"`), but a quote that
+ * starts an attribute name (`<b =">`) or sits in an unquoted value
+ * (`<b a=b=">`) opens nothing. The same rule reads the header for display
+ * and refuses it, so the two cannot disagree.
  */
-function tagEnd(html: string, i: number): number {
-  let quote = '';
-  let last = '';
-  for (let j = i + 1; j < html.length; j++) {
+function markupEnd(html: string, i: number): number {
+  const next = html[i + 1] ?? '';
+  if (next === '!') {
+    if (html.startsWith('<!--', i)) return commentEnd(html, i);
+    return bogusCommentEnd(html, i + 2);
+  }
+  if (next === '?') return bogusCommentEnd(html, i + 1);
+  if (next === '/') {
+    const after = html[i + 2] ?? '';
+    if (after === '>') return i + 3; // `</>` is dropped
+    if (ASCII_LETTER.test(after)) return tagEnd(html, i + 2);
+    return after ? bogusCommentEnd(html, i + 2) : 0;
+  }
+  return ASCII_LETTER.test(next) ? tagEnd(html, i + 1) : 0;
+}
+
+/** Just past the first `>` at or after `from` (a bogus comment), or -1. */
+function bogusCommentEnd(html: string, from: number): number {
+  const close = html.indexOf('>', from);
+  return close < 0 ? -1 : close + 1;
+}
+
+/**
+ * Just past the end of the start or end tag whose name begins at `from`, or
+ * -1 when the text ends first: the tokenizer's tag name, attribute name and
+ * value, and self-closing states.
+ */
+function tagEnd(html: string, from: number): number {
+  type State =
+    | 'name'
+    | 'beforeAttrName'
+    | 'attrName'
+    | 'afterAttrName'
+    | 'beforeValue'
+    | 'doubleQuoted'
+    | 'singleQuoted'
+    | 'unquoted'
+    | 'afterQuoted'
+    | 'selfClosing';
+  let state: State = 'name';
+  let j = from;
+  while (j < html.length) {
     const c = html[j];
-    if (quote) {
-      if (c === quote) quote = '';
-    } else if (c === '>') {
-      return j + 1;
-    } else if ((c === '"' || c === "'") && last === '=') {
-      quote = c;
+    const space = HTML_SPACE.test(c);
+    switch (state) {
+      case 'name':
+        if (space) state = 'beforeAttrName';
+        else if (c === '/') state = 'selfClosing';
+        else if (c === '>') return j + 1;
+        break;
+      case 'beforeAttrName':
+        if (space) break;
+        if (c === '/' || c === '>') {
+          state = 'afterAttrName';
+          continue;
+        }
+        // Anything else, `=` and quotes included, starts the name.
+        state = 'attrName';
+        break;
+      case 'attrName':
+        if (space || c === '/' || c === '>') {
+          state = 'afterAttrName';
+          continue;
+        }
+        if (c === '=') state = 'beforeValue';
+        break;
+      case 'afterAttrName':
+        if (space) break;
+        if (c === '/') state = 'selfClosing';
+        else if (c === '=') state = 'beforeValue';
+        else if (c === '>') return j + 1;
+        else state = 'attrName';
+        break;
+      case 'beforeValue':
+        if (space) break;
+        if (c === '"') state = 'doubleQuoted';
+        else if (c === "'") state = 'singleQuoted';
+        else if (c === '>') return j + 1;
+        else state = 'unquoted';
+        break;
+      case 'doubleQuoted':
+        if (c === '"') state = 'afterQuoted';
+        break;
+      case 'singleQuoted':
+        if (c === "'") state = 'afterQuoted';
+        break;
+      case 'unquoted':
+        if (space) state = 'beforeAttrName';
+        else if (c === '>') return j + 1;
+        break;
+      case 'afterQuoted':
+        if (space) state = 'beforeAttrName';
+        else if (c === '/') state = 'selfClosing';
+        else if (c === '>') return j + 1;
+        else {
+          state = 'beforeAttrName';
+          continue;
+        }
+        break;
+      case 'selfClosing':
+        if (c === '>') return j + 1;
+        state = 'beforeAttrName';
+        continue;
     }
-    if (!SPACE.test(c)) last = c;
+    j++;
   }
   return -1;
 }
@@ -309,22 +413,16 @@ function rawTextClose(lower: string, name: string, from: number): number {
   const close = `</${name}`;
   for (let at = lower.indexOf(close, from); at >= 0; at = lower.indexOf(close, at + 1)) {
     const next = lower[at + close.length] ?? '';
-    if (next === '>' || next === '/' || SPACE.test(next)) return at;
+    if (next === '>' || next === '/' || HTML_SPACE.test(next)) return at;
   }
   return -1;
 }
 
 /**
- * The opening of `html` as plain text, lower case, whitespace collapsed;
- * whether the scan stopped where it could not tell what follows; and whether
- * a tag it passed ends in a different place by the quote-aware rule than at
- * its first `>`.
+ * The opening of `html` as plain text, lower case, whitespace collapsed, and
+ * whether the scan stopped where it could not tell what follows.
  */
-function plainOpening(
-  html: string,
-  dropRawText: boolean,
-  quoteAware: boolean
-): { text: string; open: boolean; ambiguous: boolean } {
+function plainOpening(html: string, dropRawText: boolean): { text: string; open: boolean } {
   const lower = html.toLowerCase();
   let out = '';
   const add = (text: string) => {
@@ -337,31 +435,24 @@ function plainOpening(
       }
     }
   };
-  let ambiguous = false;
   let i = 0;
   while (i < html.length && out.length < PLAIN_ENOUGH) {
     const c = html[i];
-    if (c === '<' && /[a-z/!?]/.test(lower[i + 1] ?? '')) {
-      if (html.startsWith('<!--', i)) {
-        const end = commentEnd(html, i);
-        if (end < 0) return { text: out, open: true, ambiguous };
-        i = end;
+    if (c === '<') {
+      const end = markupEnd(html, i);
+      if (end < 0) return { text: out, open: true };
+      if (end === 0) {
+        add(c);
+        i++;
         continue;
       }
-      // Both ends, until they first disagree; linear, as the scan then moves
-      // past the farther end, or stops looking at the quote-aware one.
-      const naive = html.indexOf('>', i + 1) + 1 || -1;
-      const aware = quoteAware || !ambiguous ? tagEnd(html, i) : naive;
-      if (aware !== naive) ambiguous = true;
-      const end = quoteAware ? aware : naive;
-      if (end < 0) return { text: out, open: true, ambiguous };
       const name = TAG_NAME.exec(lower.slice(i, Math.min(end, i + 40)))?.[1];
-      const opening = lower[i + 1] !== '/';
+      const opening = lower[i + 1] !== '/' && lower[i + 1] !== '!' && lower[i + 1] !== '?';
       i = end;
       // HTML ignores the slash of `<style/>`, which still opens the element.
       if (dropRawText && opening && name && RAW_TEXT.has(name)) {
         const close = rawTextClose(lower, name, i);
-        if (close < 0) return { text: out, open: true, ambiguous };
+        if (close < 0) return { text: out, open: true };
         i = close;
       }
     } else if (c === '&') {
@@ -379,7 +470,7 @@ function plainOpening(
       i++;
     }
   }
-  return { text: out, open: false, ambiguous };
+  return { text: out, open: false };
 }
 
 /**
@@ -388,52 +479,12 @@ function plainOpening(
  * tell, yes, unless the text it did read already rules that out.
  */
 function opensLikeImportHeader(html: string): boolean {
-  // Where a tag ends is ambiguous too: HTML skips a quoted attribute value,
-  // but not a quote in `<b =">` or `<b a=b=">`, which ends at the next `>`.
-  // Rather than follow every rule, the text is read both ways -- skipping
-  // quoted values, and ending each tag at its first `>` -- and refused if
-  // either opens like a header. A mix of the two (one tag each way) is not
-  // read, so where the rules disagree on any tag before the header could
-  // start, text that mentions Zendesk at all is refused (#712 review).
-  let ambiguous = false;
-  const claims = [true, false].some((dropRawText) =>
-    [true, false].some((quoteAware) => {
-      const scan = plainOpening(html, dropRawText, quoteAware);
-      ambiguous ||= scan.ambiguous;
-      return IMPORT_OPENINGS.some(
-        (opening) => scan.text.startsWith(opening) || (scan.open && opening.startsWith(scan.text))
-      );
-    })
-  );
-  return claims || (ambiguous && mentionsZendesk(html));
-}
-
-/** How much of the text is looked through for the word below. */
-const MENTION_WINDOW = 2000;
-const NAIVE_TAG = /<[^>]*>/g;
-
-/**
- * Does the opening of the text mention Zendesk, in any case, once entities
- * are decoded and invisible characters dropped, with or without its tags?
- */
-function mentionsZendesk(html: string): boolean {
-  const head = html.slice(0, MENTION_WINDOW);
-  let text = '';
-  for (let i = 0; i < head.length; ) {
-    ENTITY.lastIndex = i;
-    const entity = head[i] === '&' ? ENTITY.exec(head) : null;
-    if (entity) {
-      text += decodeEntity(entity);
-      i += entity[0].length;
-    } else {
-      text += head[i++];
-    }
-  }
-  const plain = [...text]
-    .filter((c) => !INVISIBLE.test(c))
-    .join('')
-    .toLowerCase();
-  return plain.includes('zendesk') || plain.replace(NAIVE_TAG, '').includes('zendesk');
+  return [true, false].some((dropRawText) => {
+    const { text, open } = plainOpening(html, dropRawText);
+    return IMPORT_OPENINGS.some(
+      (opening) => text.startsWith(opening) || (open && opening.startsWith(text))
+    );
+  });
 }
 
 /**
