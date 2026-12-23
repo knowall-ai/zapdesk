@@ -29,7 +29,9 @@ import {
   missingFieldsProjectInBody,
 } from '@/lib/missing-fields-error';
 import { gitHubTruncationMessage } from '@/lib/github-truncation';
+import { gitHubLoadWarning } from '@/lib/github-load-warning';
 import type {
+  GitHubAppProblem,
   Ticket,
   WorkItem,
   User,
@@ -143,6 +145,7 @@ function TicketsPageContent() {
       ): Promise<{
         tickets: Ticket[];
         failedRepos: string[];
+        gitHubAppProblems: GitHubAppProblem[];
         truncatedRepos: string[];
         failedProjects: string[];
         labelSummary: GitHubLabelSummary | null;
@@ -150,6 +153,7 @@ function TicketsPageContent() {
         const nothing = {
           tickets: [],
           failedRepos: [],
+          gitHubAppProblems: [],
           truncatedRepos: [],
           failedProjects: [],
           labelSummary: null,
@@ -163,6 +167,7 @@ function TicketsPageContent() {
           return {
             tickets: reviveTicketDates(data.tickets || []),
             failedRepos: data.failedRepos || [],
+            gitHubAppProblems: data.gitHubAppProblems || [],
             truncatedRepos: data.truncatedRepos || [],
             failedProjects: data.failedProjects || [],
             labelSummary: readGitHubLabelSummary(data),
@@ -184,9 +189,9 @@ function TicketsPageContent() {
       const gitHubTickets = gitHub.tickets;
 
       if (!isCurrent()) return;
-      if (gitHub.failedRepos.length > 0) {
-        toast.warning(`Could not load GitHub issues from ${gitHub.failedRepos.join(', ')}`);
-      }
+      // Says why when the GitHub App was removed or suspended on GitHub (#735)
+      const gitHubFailure = gitHubLoadWarning(gitHub.failedRepos, gitHub.gitHubAppProblems);
+      if (gitHubFailure) toast.warning(gitHubFailure);
       // An organization read only in part loses its quieter repositories with
       // no error, so a short list would otherwise pass for a complete one (#621).
       const truncation = gitHubTruncationMessage(gitHub.truncatedRepos);
