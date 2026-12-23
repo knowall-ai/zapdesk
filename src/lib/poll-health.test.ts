@@ -124,7 +124,8 @@ describe('/api/email/poll', () => {
       ],
     });
     vi.setSystemTime(later(STALE_AFTER_MS + 1000));
-    expect((await post()).status).toBe(200);
+    // The poll itself now answers 424 too, so the scheduler sees it (#880).
+    expect((await post()).status).toBe(424);
     const res = await GET();
     expect(res.status).toBe(503);
     expect((await res.json()).health.state).toBe('failing');

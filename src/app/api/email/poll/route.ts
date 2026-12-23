@@ -28,8 +28,15 @@ export async function POST(request: NextRequest) {
     const summary = await pollMailbox(mailbox);
     // Reaching the mailbox is not enough: messages failing on ZapDesk's side
     // count as a failed poll, so the health check sees them (#819).
-    if (pollHadServerFailures(summary)) recordPollFailure();
-    else recordPollSuccess();
+    if (pollHadServerFailures(summary)) {
+      recordPollFailure();
+      // Non-2xx so the scheduler's own run history and a Runs Failed alert
+      // see it too (#880). 424, not 5xx: Logic Apps and most retry policies
+      // retry 5xx automatically, and a retried poll could overlap the next
+      // scheduled one. The summary stays in the body.
+      return NextResponse.json(summary, { status: 424 });
+    }
+    recordPollSuccess();
     return NextResponse.json(summary);
   } catch (err) {
     recordPollFailure();

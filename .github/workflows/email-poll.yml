@@ -38,7 +38,10 @@ jobs:
             echo "::error::The APP_URL variable and EMAIL_WEBHOOK_SECRET secret must be configured."
             exit 1
           fi
-          response=$(curl -fsSL -X POST "${BASE_URL%/}/api/email/poll" \
+          # --fail-with-body: any non-2xx fails the step, and the body is still
+          # printed. A 424 means messages failed on ZapDesk's side (for example an
+          # expired AZURE_DEVOPS_PAT); its body is the poll summary (#880). No
+          # retry: the next scheduled run picks up what is left.
+          curl --fail-with-body -sSL -X POST "${BASE_URL%/}/api/email/poll" \
             -H "x-webhook-secret: $SECRET" \
-            --max-time 90)
-          echo "$response"
+            --max-time 90
