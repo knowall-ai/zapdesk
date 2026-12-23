@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSessionWithToken } from '@/lib/server-session';
 import { validateOrganizationAccess } from '@/lib/devops-auth';
+import { fetchAllProjectPages } from '@/lib/project-paging';
 import type { Organization, SLALevel } from '@/types';
 import { isTemplateSupported, getTemplateConfig } from '@/config/process-templates';
 import type { ProcessTemplateConfig } from '@/config/process-templates';
@@ -254,19 +255,22 @@ export async function GET(request: NextRequest) {
     const baseUrl = `https://dev.azure.com/${devOpsOrg}`;
 
     // Fetch projects with description expanded
-    const response = await fetch(`${baseUrl}/_apis/projects?api-version=7.0&$expand=description`, {
-      headers: {
-        Authorization: `Bearer ${session.accessToken}`,
-        'Content-Type': 'application/json',
-      },
-    });
-
-    if (!response.ok) {
-      throw new Error(`Failed to fetch projects: ${response.statusText}`);
-    }
-
-    const data = await response.json();
-    const devopsProjects: DevOpsProjectWithDescription[] = data.value || [];
+    // Every page, not just DevOps's default first 100 (#845)
+    const devopsProjects = await fetchAllProjectPages<DevOpsProjectWithDescription>(
+      `${baseUrl}/_apis/projects?api-version=7.0&$expand=description`,
+      async (pageUrl) => {
+        const response = await fetch(pageUrl, {
+          headers: {
+            Authorization: `Bearer ${session.accessToken}`,
+            'Content-Type': 'application/json',
+          },
+        });
+        if (!response.ok) {
+          throw new Error(`Failed to fetch projects: ${response.statusText}`);
+        }
+        return response;
+      }
+    );
 
     // First fetch all available processes to get ID->name mapping
     const processMap = await fetchProcesses(baseUrl, session.accessToken!);

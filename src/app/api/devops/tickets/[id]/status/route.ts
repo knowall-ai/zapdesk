@@ -4,6 +4,7 @@ import { parseWorkItemId } from '@/lib/work-item-id';
 import { AzureDevOpsService, DevOpsApiError, workItemToTicket } from '@/lib/devops';
 import { resolveStateForStatus, categoriesForStatus } from '@/lib/state-categories';
 import { notifyStateChange } from '@/lib/notify-state-change';
+import { badRequest, optionalTrimmedString, readJsonObjectBody } from '@/lib/request-body';
 import type { TicketStatus } from '@/types';
 
 const VALID_STATUSES: TicketStatus[] = [
@@ -33,26 +34,13 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       return NextResponse.json({ error: 'Invalid ticket ID' }, { status: 400 });
     }
 
-    let rawBody: unknown;
-    try {
-      rawBody = await request.json();
-    } catch {
-      return NextResponse.json({ error: 'Request body must be JSON' }, { status: 400 });
-    }
-    if (typeof rawBody !== 'object' || rawBody === null || Array.isArray(rawBody)) {
-      return NextResponse.json({ error: 'Request body must be a JSON object' }, { status: 400 });
-    }
+    // Shared with the state and comments routes (#412).
+    const read = await readJsonObjectBody(request, ['status', 'project']);
+    if ('error' in read) return badRequest(read.error);
+    const { status, project } = read.body;
 
-    const { status, project, ...unknownKeys } = rawBody as Record<string, unknown>;
-
-    const unknown = Object.keys(unknownKeys);
-    if (unknown.length > 0) {
-      return NextResponse.json(
-        { error: `Unexpected field(s) in request body: ${unknown.join(', ')}` },
-        { status: 400 }
-      );
-    }
-
+    // A closed list rather than a bounded string: anything else would only be
+    // turned away later, with a less useful message.
     if (typeof status !== 'string' || !VALID_STATUSES.includes(status as TicketStatus)) {
       return NextResponse.json(
         { error: `Status must be one of: ${VALID_STATUSES.join(', ')}` },
@@ -61,16 +49,11 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     }
     const ticketStatus = status as TicketStatus;
 
-    if (project !== undefined && typeof project !== 'string') {
-      return NextResponse.json({ error: 'project must be a string' }, { status: 400 });
-    }
     // Trimmed before use: the value goes into the DevOps URL, so " Team A "
     // and "Team A" are not the same project. Blank means absent.
-    const trimmedProject = typeof project === 'string' ? project.trim() : '';
-    if (trimmedProject.length > MAX_PROJECT_LENGTH) {
-      return NextResponse.json({ error: 'project is too long' }, { status: 400 });
-    }
-    const projectHint = trimmedProject || undefined;
+    const checkedProject = optionalTrimmedString(project, 'project', MAX_PROJECT_LENGTH);
+    if ('error' in checkedProject) return badRequest(checkedProject.error);
+    const projectHint = checkedProject.value;
 
     const organization = request.headers.get('x-devops-org') || undefined;
     const devopsService = new AzureDevOpsService(session.accessToken, organization);
