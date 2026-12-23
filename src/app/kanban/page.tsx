@@ -20,6 +20,7 @@ import Link from 'next/link';
 import { RefreshCw, FolderOpen, User, Radio } from 'lucide-react';
 import { MainLayout } from '@/components/layout';
 import { LoadingSpinner } from '@/components/common';
+import ErrorBoundary from '@/components/common/ErrorBoundary';
 import { StandupSummaryCards, KanbanGroupSection } from '@/components/standup';
 import type { GroupActivity } from '@/components/standup/KanbanGroupSection';
 import type { PullRequestLoadState } from '@/components/standup/ActivitySummaryBar';
@@ -38,11 +39,13 @@ import {
 } from '@/lib/closed-window';
 import { useSourceFilter } from '@/components/providers/SourceProvider';
 import SourceLegend from '@/components/common/SourceLegend';
+import ActivityLegend from '@/components/standup/ActivityLegend';
 import { sourceKindOf, type SourceKind } from '@/lib/source-colors';
 import { readScrollTop, sessionPositionStorage, writeScrollTop } from '@/lib/kanban-position';
 import { ticketToWorkItem } from '@/lib/devops';
 import { debugLog } from '@/lib/debug';
 import { groupsWithColumn } from '@/lib/kanban-summary';
+import { personGroupName, UNASSIGNED_GROUP } from '@/lib/kanban-person';
 import { responseErrorMessage } from '@/lib/response-error';
 import {
   MissingFieldsError,
@@ -158,7 +161,7 @@ function regroupByPerson(data: StandupData): GroupData[] {
         // assignee -- a GitHub issue whose assignee ZapDesk cannot map to a
         // DevOps person reaches here with none, and dropping the group would
         // have dropped those items off the board silently.
-        const personName = item.assignee?.displayName || 'Unassigned';
+        const personName = personGroupName(item.assignee);
         if (!personMap.has(personName)) {
           const colMap = new Map<string, StandupWorkItem[]>();
           for (const def of columnDefs) {
@@ -173,8 +176,8 @@ function regroupByPerson(data: StandupData): GroupData[] {
 
   return Array.from(personMap.entries())
     .sort(([a], [b]) => {
-      if (a === 'Unassigned') return 1;
-      if (b === 'Unassigned') return -1;
+      if (a === UNASSIGNED_GROUP) return 1;
+      if (b === UNASSIGNED_GROUP) return -1;
       return a.localeCompare(b);
     })
     .map(([personName, colMap]) => ({
@@ -1243,6 +1246,8 @@ function StandupPageContent() {
                 })}
               </p>
               <SourceLegend sources={sourcesOnBoard} className="mt-2" />
+              {/* What the green, amber and purple card rings mean (#684). */}
+              <ActivityLegend className="mt-2" />
             </div>
 
             <div className="flex flex-wrap items-center gap-3 md:ml-auto">
@@ -1478,22 +1483,40 @@ function StandupPageContent() {
 
                 {visibleGroups.length > 0 ? (
                   visibleGroups.map((group) => (
-                    <KanbanGroupSection
+                    // One group that fails to render shows a note in its place
+                    // instead of replacing the whole board with Next.js's
+                    // client-side exception page (#792). It tries again when
+                    // the group's data changes, e.g. on the next refresh.
+                    <ErrorBoundary
                       // The narrowed state is part of the key: a group opens
                       // itself when the board is narrowed, and goes back to how
                       // the user left it when the board is whole again.
                       key={`${groupScope}:${focusedColumn ?? ''}:${group.groupName}`}
-                      groupName={group.groupName}
-                      positionScope={groupScope}
-                      focusedColumn={focusedColumn}
-                      columns={group.columns}
-                      allowedStatesByProjectType={standupData.allowedStatesByProjectType}
-                      onStateChange={handleStateChange}
-                      onStateChangeAbandoned={boardStateChange.supersede}
-                      onItemClick={handleItemClick}
-                      activity={groupActivity.get(group.groupName)}
-                      closedWindow={closedWindow}
-                    />
+                      label={`Kanban group ${group.groupName}`}
+                      resetKey={group.columns}
+                      fallback={
+                        <div
+                          className="card p-4 text-sm"
+                          style={{ color: 'var(--text-muted)' }}
+                          role="alert"
+                        >
+                          {group.groupName}: this group could not be shown. Refresh to try again.
+                        </div>
+                      }
+                    >
+                      <KanbanGroupSection
+                        groupName={group.groupName}
+                        positionScope={groupScope}
+                        focusedColumn={focusedColumn}
+                        columns={group.columns}
+                        allowedStatesByProjectType={standupData.allowedStatesByProjectType}
+                        onStateChange={handleStateChange}
+                        onStateChangeAbandoned={boardStateChange.supersede}
+                        onItemClick={handleItemClick}
+                        activity={groupActivity.get(group.groupName)}
+                        closedWindow={closedWindow}
+                      />
+                    </ErrorBoundary>
                   ))
                 ) : (
                   <div

@@ -103,6 +103,37 @@ describe('PATCH /api/devops/tickets/[id] -- pasted images', { timeout: 20_000 },
     expect(patchesSent()).toEqual([]);
   });
 
+  // #791: a Risk's mitigation takes a pasted screenshot the same way.
+  it('stores an image pasted into the mitigation as an attachment', async () => {
+    const { status } = await patch({
+      project: 'Contoso',
+      workItemType: 'Risk',
+      mitigation: `<p>Back up first</p>${IMAGE}`,
+    });
+
+    expect(status).toBe(200);
+    expect(uploads()).toHaveLength(1);
+    const ops = patchesSent()[0] as { path: string; value: unknown }[];
+    expect(ops).toHaveLength(1);
+    expect(ops[0].path).toMatch(/Mitigation$/);
+    expect(ops[0].value).toBe(`<p>Back up first</p><img alt="before > after" src="${ATTACHMENT}">`);
+  });
+
+  // #791: a refused mitigation leaves no orphan description attachment.
+  it('uploads neither field when the mitigation is refused', async () => {
+    const { status, body } = await patch({
+      project: 'Contoso',
+      workItemType: 'Risk',
+      description: `<p>See</p>${IMAGE}`,
+      mitigation: IMAGE.repeat(21),
+    });
+
+    expect(status).toBe(400);
+    expect(JSON.stringify(body)).toContain('per mitigation');
+    expect(uploads()).toHaveLength(0);
+    expect(patchesSent()).toEqual([]);
+  });
+
   // #697 review: a request refused for its tags must not have uploaded anything.
   it('uploads nothing when the request is refused', async () => {
     const { status } = await patch({ project: 'Contoso', description: IMAGE, tags: ['bad;tag'] });

@@ -275,16 +275,33 @@ describe('pollMailbox — what counts as already logged (#804)', () => {
     body: { isRead?: boolean; categories?: string[] };
   }
 
-  function stubLists(unread: unknown[], recent: unknown[]) {
+  /**
+   * `current` is what re-reading a message's categories just before tagging it
+   * returns: an array of categories, a status to fail with, or an error to throw.
+   * Left out, the categories it was listed with come back unchanged.
+   */
+  function stubLists(unread: unknown[], recent: unknown[], current?: string[] | number | Error) {
     const lists: string[] = [];
     const patches: Patch[] = [];
+    const order: string[] = [];
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string, init?: RequestInit) => {
         const u = String(url);
         if (init?.method === 'PATCH') {
+          order.push('PATCH');
           patches.push({ url: u, body: JSON.parse(String(init.body)) });
           return { ok: true, status: 200, json: async () => ({}) } as Response;
+        }
+        if (u.includes('$select=categories')) {
+          order.push('GET categories');
+          if (current instanceof Error) throw current;
+          if (typeof current === 'number') {
+            return { ok: false, status: current, text: async () => 'nope' } as Response;
+          }
+          const listed = [...unread, ...recent] as Array<{ id: string; categories?: string[] }>;
+          const categories = current ?? listed.find((m) => u.includes(m.id))?.categories ?? [];
+          return { ok: true, status: 200, json: async () => ({ categories }) } as Response;
         }
         if (u.includes('/attachments')) {
           return { ok: true, status: 200, json: async () => ({ value: [] }) } as Response;
@@ -294,7 +311,7 @@ describe('pollMailbox — what counts as already logged (#804)', () => {
         return { ok: true, status: 200, json: async () => ({ value }) } as Response;
       })
     );
-    return { lists, patches };
+    return { lists, patches, order };
   }
 
   beforeEach(() => {
@@ -304,6 +321,7 @@ describe('pollMailbox — what counts as already logged (#804)', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
   });
 
   it('tags a logged email ZapDesk and keeps the categories people gave it', async () => {
@@ -314,6 +332,36 @@ describe('pollMailbox — what counts as already logged (#804)', () => {
 
     expect(patches).toHaveLength(1);
     expect(patches[0].body).toEqual({ isRead: true, categories: ['Follow up', HANDLED_CATEGORY] });
+  });
+
+  it('keeps a category someone changed while the email was being logged (#822)', async () => {
+    vi.stubEnv('MAIL_POLL_SINCE', '');
+    // Listed as "Follow up"; changed to "Urgent" in Outlook before the tag.
+    const { patches, order } = stubLists([message({ categories: ['Follow up'] })], [], ['Urgent']);
+
+    await pollMailbox(MAILBOX);
+
+    expect(order).toEqual(['GET categories', 'PATCH']);
+    expect(patches[0].body).toEqual({ isRead: true, categories: ['Urgent', HANDLED_CATEGORY] });
+  });
+
+  it('falls back to the listed categories when the re-read fails (#822)', async () => {
+    vi.stubEnv('MAIL_POLL_SINCE', '');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const listed = () => [message({ categories: ['Follow up'] })];
+
+    const failed = stubLists(listed(), [], 503);
+    await pollMailbox(MAILBOX);
+    const thrown = stubLists(listed(), [], new Error('timed out'));
+    await pollMailbox(MAILBOX);
+
+    for (const { patches } of [failed, thrown]) {
+      expect(patches).toHaveLength(1);
+      expect(patches[0].body).toEqual({
+        isRead: true,
+        categories: ['Follow up', HANDLED_CATEGORY],
+      });
+    }
   });
 
   it('never logs an email twice, even if someone marked it unread again', async () => {
@@ -407,7 +455,11 @@ describe('pollMailbox — handled mail does not hide older mail', () => {
       'fetch',
       vi.fn(async (url: string, init?: RequestInit) => {
         const u = String(url);
-        if (init?.method === 'PATCH' || u.includes('/attachments')) {
+        if (
+          init?.method === 'PATCH' ||
+          u.includes('/attachments') ||
+          u.includes('$select=categories')
+        ) {
           return { ok: true, status: 200, json: async () => ({ value: [] }) } as Response;
         }
         lists.push(u);
@@ -510,6 +562,33 @@ describe('pollMailbox — handled mail does not hide older mail', () => {
 
     // Poll 1 reads pages 0-4, poll 2 page 0 then 5-8, poll 3 page 0 then 9-11.
     expect(await pollsUntilLogged('deep-read')).toBe(3);
+  });
+
+  it('drops mail from before the current week that a resumed scan returns (#822)', async () => {
+    // A saved next link keeps the $filter of the scan that saved it, so once
+    // MAIL_POLL_SINCE is over a week old a resumed page can hold mail that has
+    // since left the window. Graph is stubbed, so the page simply returns it.
+    vi.stubEnv('MAIL_POLL_SINCE', new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString());
+    const day = 24 * 60 * 60 * 1000;
+    const recent = handledPages(12, 100);
+    recent[5] = [
+      message({
+        id: 'stale',
+        isRead: true,
+        receivedDateTime: new Date(Date.now() - 7 * day - 60 * 1000).toISOString(),
+      }),
+      message({
+        id: 'in-window',
+        isRead: true,
+        receivedDateTime: new Date(Date.now() - 6 * day).toISOString(),
+      }),
+    ];
+    stubPages([[]], recent);
+
+    await pollMailbox(MAILBOX); // pages 0-4, all handled
+    const summary = await pollMailbox(MAILBOX); // page 0, then resumes at 5
+
+    expect(summary.results.map((r) => r.messageId)).toEqual(['in-window']);
   });
 
   it('starts again from the top once it reaches the end of the list', async () => {

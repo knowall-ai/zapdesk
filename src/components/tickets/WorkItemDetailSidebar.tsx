@@ -18,7 +18,7 @@ import Avatar from '../common/Avatar';
 import PriorityIndicator from '../common/PriorityIndicator';
 import { useClickOutside } from '@/hooks';
 import { assigneeIdentity } from '@/lib/assignee';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import EffortHoursField from './EffortHoursField';
 import ApprovalField, { type ApprovalUpdate } from './ApprovalField';
 
@@ -69,37 +69,61 @@ export default function WorkItemDetailSidebar({
   const [newTag, setNewTag] = useState('');
   const [isAddingTag, setIsAddingTag] = useState(false);
   const [isSavingTags, setIsSavingTags] = useState(false);
+  // Read synchronously, so a blur that lands in the same tick as Enter cannot
+  // save the tag a second time before the state above re-renders (#747).
+  const savingTagsRef = useRef(false);
+  // Set by Escape, so the blur that follows cancels rather than saves.
+  const discardTagRef = useRef(false);
 
   const tagsEditable = canEditTags && !!onTagsChange;
 
   const handleAddTag = async () => {
+    if (!onTagsChange || savingTagsRef.current) return;
     const tag = newTag.trim();
-    if (!tag || !onTagsChange || isSavingTags) return;
+    if (!tag) {
+      setIsAddingTag(false);
+      return;
+    }
     const currentTags = workItem.tags || [];
     if (currentTags.includes(tag)) {
       setNewTag('');
       setIsAddingTag(false);
       return;
     }
+    savingTagsRef.current = true;
     setIsSavingTags(true);
     try {
       await onTagsChange([...currentTags, tag]);
       setNewTag('');
       setIsAddingTag(false);
+    } catch {
+      // The caller has already shown the error. The text stays in the field,
+      // so the tag can be tried again rather than retyped.
     } finally {
+      savingTagsRef.current = false;
       setIsSavingTags(false);
     }
   };
 
+  const cancelAddTag = () => {
+    discardTagRef.current = true;
+    setIsAddingTag(false);
+    setNewTag('');
+  };
+
   const handleRemoveTag = async (tagToRemove: string) => {
-    if (!onTagsChange || isSavingTags) return;
+    if (!onTagsChange || savingTagsRef.current) return;
     // Prevent removing the "ticket" tag
     if (tagToRemove.toLowerCase() === 'ticket') return;
     const currentTags = workItem.tags || [];
+    savingTagsRef.current = true;
     setIsSavingTags(true);
     try {
       await onTagsChange(currentTags.filter((t) => t !== tagToRemove));
+    } catch {
+      // The caller has already shown the error; the chip stays.
     } finally {
+      savingTagsRef.current = false;
       setIsSavingTags(false);
     }
   };
@@ -462,11 +486,23 @@ export default function WorkItemDetailSidebar({
                     value={newTag}
                     onChange={(e) => setNewTag(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter') handleAddTag();
+                      if (e.key === 'Enter') void handleAddTag();
                       if (e.key === 'Escape') {
-                        setIsAddingTag(false);
-                        setNewTag('');
+                        // Escape cancels the tag, not the whole dialog: the
+                        // dialog also closes on Escape from the document.
+                        e.stopPropagation();
+                        cancelAddTag();
                       }
+                    }}
+                    // Only Enter used to save. A tag typed and then left --
+                    // clicking elsewhere, or closing the dialog -- was dropped
+                    // without a word, so it never reached DevOps (#747).
+                    onBlur={() => {
+                      if (discardTagRef.current) {
+                        discardTagRef.current = false;
+                        return;
+                      }
+                      void handleAddTag();
                     }}
                     placeholder="New tag..."
                     autoFocus
@@ -489,7 +525,11 @@ export default function WorkItemDetailSidebar({
                 </div>
               ) : (
                 <button
-                  onClick={() => setIsAddingTag(true)}
+                  type="button"
+                  onClick={() => {
+                    discardTagRef.current = false;
+                    setIsAddingTag(true);
+                  }}
                   className="flex items-center gap-0.5 rounded px-2 py-0.5 text-xs transition-colors hover:bg-[var(--surface-hover)]"
                   style={{
                     color: 'var(--color-brand)',

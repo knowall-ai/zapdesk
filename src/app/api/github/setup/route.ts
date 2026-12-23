@@ -8,6 +8,7 @@ import {
   userCanAccessInstallation,
   userGitHub,
   verifyConnectState,
+  withProjectLinkLock,
   writeProjectInstallation,
 } from '@/lib/github-app';
 import { appBaseUrl } from '@/lib/install';
@@ -123,20 +124,20 @@ export async function GET(request: NextRequest) {
     // Connecting the same installation again keeps the repositories chosen
     // for this project on the GitHub page. If the link cannot be read, stop:
     // writing without it would turn a choice back into "every repository".
-    const existing = await readProjectInstallation(
-      state.org,
-      state.projectId,
-      session.accessToken,
-      {
+    // Queued behind any other change to this link on this server (#743), so a
+    // save on the GitHub page cannot land between this read and the write
+    const accessToken = session.accessToken;
+    await withProjectLinkLock(state.org, state.projectId, async () => {
+      const existing = await readProjectInstallation(state.org, state.projectId, accessToken, {
         fresh: true,
-      }
-    );
-    const repos = existing?.installationId === installationId ? existing.repos : undefined;
+      });
+      const repos = existing?.installationId === installationId ? existing.repos : undefined;
 
-    await writeProjectInstallation(state.org, state.projectId, session.accessToken, {
-      installationId,
-      account: installation.account,
-      ...(repos ? { repos } : {}),
+      await writeProjectInstallation(state.org, state.projectId, accessToken, {
+        installationId,
+        account: installation.account,
+        ...(repos ? { repos } : {}),
+      });
     });
     return back('connected');
   } catch (error) {
