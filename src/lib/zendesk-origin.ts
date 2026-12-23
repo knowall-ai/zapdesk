@@ -315,14 +315,16 @@ function rawTextClose(lower: string, name: string, from: number): number {
 }
 
 /**
- * The opening of `html` as plain text, lower case, whitespace collapsed, and
- * whether the scan stopped where it could not tell what follows.
+ * The opening of `html` as plain text, lower case, whitespace collapsed;
+ * whether the scan stopped where it could not tell what follows; and whether
+ * a tag it passed ends in a different place by the quote-aware rule than at
+ * its first `>`.
  */
 function plainOpening(
   html: string,
   dropRawText: boolean,
   quoteAware: boolean
-): { text: string; open: boolean } {
+): { text: string; open: boolean; ambiguous: boolean } {
   const lower = html.toLowerCase();
   let out = '';
   const add = (text: string) => {
@@ -335,25 +337,31 @@ function plainOpening(
       }
     }
   };
+  let ambiguous = false;
   let i = 0;
   while (i < html.length && out.length < PLAIN_ENOUGH) {
     const c = html[i];
     if (c === '<' && /[a-z/!?]/.test(lower[i + 1] ?? '')) {
       if (html.startsWith('<!--', i)) {
         const end = commentEnd(html, i);
-        if (end < 0) return { text: out, open: true };
+        if (end < 0) return { text: out, open: true, ambiguous };
         i = end;
         continue;
       }
-      const end = quoteAware ? tagEnd(html, i) : html.indexOf('>', i + 1) + 1;
-      if (end <= 0) return { text: out, open: true };
+      // Both ends, until they first disagree; linear, as the scan then moves
+      // past the farther end, or stops looking at the quote-aware one.
+      const naive = html.indexOf('>', i + 1) + 1 || -1;
+      const aware = quoteAware || !ambiguous ? tagEnd(html, i) : naive;
+      if (aware !== naive) ambiguous = true;
+      const end = quoteAware ? aware : naive;
+      if (end < 0) return { text: out, open: true, ambiguous };
       const name = TAG_NAME.exec(lower.slice(i, Math.min(end, i + 40)))?.[1];
       const opening = lower[i + 1] !== '/';
       i = end;
       // HTML ignores the slash of `<style/>`, which still opens the element.
       if (dropRawText && opening && name && RAW_TEXT.has(name)) {
         const close = rawTextClose(lower, name, i);
-        if (close < 0) return { text: out, open: true };
+        if (close < 0) return { text: out, open: true, ambiguous };
         i = close;
       }
     } else if (c === '&') {
@@ -371,7 +379,7 @@ function plainOpening(
       i++;
     }
   }
-  return { text: out, open: false };
+  return { text: out, open: false, ambiguous };
 }
 
 /**
@@ -384,15 +392,48 @@ function opensLikeImportHeader(html: string): boolean {
   // but not a quote in `<b =">` or `<b a=b=">`, which ends at the next `>`.
   // Rather than follow every rule, the text is read both ways -- skipping
   // quoted values, and ending each tag at its first `>` -- and refused if
-  // either opens like a header (#712 review).
-  return [true, false].some((dropRawText) =>
+  // either opens like a header. A mix of the two (one tag each way) is not
+  // read, so where the rules disagree on any tag before the header could
+  // start, text that mentions Zendesk at all is refused (#712 review).
+  let ambiguous = false;
+  const claims = [true, false].some((dropRawText) =>
     [true, false].some((quoteAware) => {
-      const { text, open } = plainOpening(html, dropRawText, quoteAware);
+      const scan = plainOpening(html, dropRawText, quoteAware);
+      ambiguous ||= scan.ambiguous;
       return IMPORT_OPENINGS.some(
-        (opening) => text.startsWith(opening) || (open && opening.startsWith(text))
+        (opening) => scan.text.startsWith(opening) || (scan.open && opening.startsWith(scan.text))
       );
     })
   );
+  return claims || (ambiguous && mentionsZendesk(html));
+}
+
+/** How much of the text is looked through for the word below. */
+const MENTION_WINDOW = 2000;
+const NAIVE_TAG = /<[^>]*>/g;
+
+/**
+ * Does the opening of the text mention Zendesk, in any case, once entities
+ * are decoded and invisible characters dropped, with or without its tags?
+ */
+function mentionsZendesk(html: string): boolean {
+  const head = html.slice(0, MENTION_WINDOW);
+  let text = '';
+  for (let i = 0; i < head.length; ) {
+    ENTITY.lastIndex = i;
+    const entity = head[i] === '&' ? ENTITY.exec(head) : null;
+    if (entity) {
+      text += decodeEntity(entity);
+      i += entity[0].length;
+    } else {
+      text += head[i++];
+    }
+  }
+  const plain = [...text]
+    .filter((c) => !INVISIBLE.test(c))
+    .join('')
+    .toLowerCase();
+  return plain.includes('zendesk') || plain.replace(NAIVE_TAG, '').includes('zendesk');
 }
 
 /**

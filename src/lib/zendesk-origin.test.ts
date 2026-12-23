@@ -354,6 +354,21 @@ describe('refusing what could be stored or shown as a header (#712 review)', () 
     expect(claimsZendeskOrigin(text)).toBe(true);
   });
 
+  // Each reading gets one of these two tags wrong, so no single rule sees the
+  // header that HTML does.
+  it.each([
+    ['quote-aware first', `<b title=">"><i =">${header}">ok then more words`],
+    ['first-> first', `<i ="><b title=">">${header}">ok then more words`],
+  ])('refuses a header after tags that need both rules, %s', (_case, text) => {
+    expect(claimsZendeskOrigin(text)).toBe(true);
+  });
+
+  it('passes a comment with a tag the rules disagree on when it never mentions Zendesk', () => {
+    const text = '<b title=">"><i =">Restarted the spooler">ok then more words';
+    expect(claimsZendeskOrigin(text)).toBe(false);
+    expect(claimsZendeskRequester(text)).toBe(false);
+  });
+
   it.each([
     '<a href="x">From the logs, the spooler stopped at 10:46.</a>',
     'a < b, so the printer queue is longer than the scanner queue',
