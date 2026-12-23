@@ -124,6 +124,8 @@ const PROJECT_CACHE_TTL_MS = 30 * 1000; // 30 seconds
 const currentIterationsCache: Map<string, { data: Map<string, string>; timestamp: number }> =
   new Map();
 const currentIterationsInFlight: Map<string, Promise<Map<string, string>>> = new Map();
+/** Projects whose current iteration is looked up at once (two requests each). */
+export const CURRENT_ITERATIONS_CONCURRENCY = 10;
 const CURRENT_ITERATIONS_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
 /**
@@ -3309,43 +3311,52 @@ export class AzureDevOpsService {
       const projects = await this.getProjects();
       if (!projects || projects.length === 0) return result;
 
-      const iterationResults = await Promise.allSettled(
-        projects.map(async (project) => {
+      // Each project costs two requests (its team, then its current iteration).
+      // Now that every page of projects is read (#845), look them up a batch at
+      // a time so a large organisation does not fire them all at once.
+      const lookup = async (project: (typeof projects)[number]) => {
+        try {
+          // Resolve the default team for this project
+          let teamName = project.name;
           try {
-            // Resolve the default team for this project
-            let teamName = project.name;
-            try {
-              const teamsResponse = await fetch(
-                `${this.baseUrl}/_apis/projects/${encodeURIComponent(project.name)}/teams?api-version=7.0`,
-                { headers: this.headers }
-              );
-              if (teamsResponse.ok) {
-                const teamsData = await teamsResponse.json();
-                const teams: { name: string }[] = teamsData.value || [];
-                if (teams.length > 0) {
-                  teamName = teams[0].name;
-                }
-              }
-            } catch {
-              // Fall back to project name as team name
-            }
-
-            const response = await fetch(
-              `${this.baseUrl}/${encodeURIComponent(project.name)}/${encodeURIComponent(teamName)}/_apis/work/teamsettings/iterations?$timeframe=current&api-version=7.0`,
+            const teamsResponse = await fetch(
+              `${this.baseUrl}/_apis/projects/${encodeURIComponent(project.name)}/teams?api-version=7.0`,
               { headers: this.headers }
             );
-            if (!response.ok) return null;
-            const data = await response.json();
-            const iterations = data.value || [];
-            if (iterations.length > 0) {
-              return { project: project.name, path: iterations[0].path as string };
+            if (teamsResponse.ok) {
+              const teamsData = await teamsResponse.json();
+              const teams: { name: string }[] = teamsData.value || [];
+              if (teams.length > 0) {
+                teamName = teams[0].name;
+              }
             }
-            return null;
           } catch {
-            return null;
+            // Fall back to project name as team name
           }
-        })
-      );
+
+          const response = await fetch(
+            `${this.baseUrl}/${encodeURIComponent(project.name)}/${encodeURIComponent(teamName)}/_apis/work/teamsettings/iterations?$timeframe=current&api-version=7.0`,
+            { headers: this.headers }
+          );
+          if (!response.ok) return null;
+          const data = await response.json();
+          const iterations = data.value || [];
+          if (iterations.length > 0) {
+            return { project: project.name, path: iterations[0].path as string };
+          }
+          return null;
+        } catch {
+          return null;
+        }
+      };
+      const iterationResults: PromiseSettledResult<{ project: string; path: string } | null>[] = [];
+      for (let i = 0; i < projects.length; i += CURRENT_ITERATIONS_CONCURRENCY) {
+        iterationResults.push(
+          ...(await Promise.allSettled(
+            projects.slice(i, i + CURRENT_ITERATIONS_CONCURRENCY).map(lookup)
+          ))
+        );
+      }
 
       for (const r of iterationResults) {
         if (r.status === 'fulfilled' && r.value) {
