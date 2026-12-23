@@ -76,7 +76,10 @@ function CardContent({
         <div className="flex items-center gap-1.5">
           {item.assignee ? (
             <>
-              <Avatar name={item.assignee.displayName} size="sm" />
+              {/* Pass the photo like every other assignee badge does, so the card
+                  shows it rather than initials (#745). Avatar falls back to
+                  initials when there is no URL or the image fails to load. */}
+              <Avatar name={item.assignee.displayName} image={item.assignee.avatarUrl} size="sm" />
               <span className="max-w-[100px] truncate text-xs text-[var(--text-secondary)]">
                 {item.assignee.displayName}
               </span>

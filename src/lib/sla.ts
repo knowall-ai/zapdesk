@@ -112,6 +112,43 @@ export function parseSLAFromDescription(description: string): SLALevel | undefin
   return undefined;
 }
 
+// Response threshold the monthly checkpoint's "SLA Compliance" figure counts
+// against when a project does not set its own (#130).
+export const DEFAULT_SLA_RESPONSE_HOURS = 24;
+
+// Upper bound on a project's response threshold. A month is already longer
+// than any support contract would allow; anything above it is a typo.
+export const MAX_SLA_RESPONSE_HOURS = 30 * 24;
+
+/**
+ * Parse a project's response-time threshold, in hours, from its description,
+ * next to the "SLA: Gold" line (#130).
+ * Expected format: "SLA Response: 8", "SLA Response Hours: 8" or "sla response=8h"
+ *
+ * Returns undefined when there is no such line or its value is not a number of
+ * hours above 0 and at most MAX_SLA_RESPONSE_HOURS, so the caller falls back to
+ * DEFAULT_SLA_RESPONSE_HOURS rather than reporting against a nonsense target.
+ */
+export function parseSLAResponseHoursFromDescription(description: string): number | undefined {
+  if (!description) return undefined;
+
+  const match = description.match(/sla\s*response(?:\s*(?:time|hours))?\s*[=:][ \t]*([^\r\n]*)/i);
+  if (!match) return undefined;
+
+  const value = match[1].trim();
+  const number = value.match(/^(\d+(?:\.\d+)?)\s*(?:h|hrs?|hours?)?$/i);
+  const hours = number ? Number(number[1]) : NaN;
+  if (!(hours > 0 && hours <= MAX_SLA_RESPONSE_HOURS)) {
+    console.warn(
+      `Ignoring invalid SLA response threshold "${value}" in project description; ` +
+        `expected a number of hours above 0 and at most ${MAX_SLA_RESPONSE_HOURS}`
+    );
+    return undefined;
+  }
+
+  return hours;
+}
+
 /**
  * Get SLA policy for a given level
  */

@@ -17,6 +17,7 @@ import {
   verifyConnectState,
   verifyInstallationGrant,
   verifyWebhookSignature,
+  withProjectLinkLock,
   writeProjectInstallation,
   type GitHubAppConfig,
 } from './github-app';
@@ -680,5 +681,115 @@ describe('with more than one App', () => {
       'secret'
     );
     expect(verifyConnectState(state, Date.now(), 'secret')?.appId).toBe('67890');
+  });
+});
+
+// Changes to one project's link run one after another on a server, so two
+// saves cannot both pass the "unchanged since loaded" check (#743)
+describe('project link lock', () => {
+  /** A change that waits until released, recording when it starts and ends. */
+  function gate(log: string[], name: string) {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const change = async () => {
+      log.push(`${name} start`);
+      await released;
+      log.push(`${name} end`);
+      return name;
+    };
+    return { change, release };
+  }
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it('runs two changes to the same project one after another', async () => {
+    const log: string[] = [];
+    const first = gate(log, 'first');
+    const second = gate(log, 'second');
+
+    const a = withProjectLinkLock('contoso', 'p1', first.change);
+    // The organisation and project id are matched whatever their case
+    const b = withProjectLinkLock('Contoso', 'P1', second.change);
+    await tick();
+    expect(log).toEqual(['first start']);
+
+    second.release();
+    await tick();
+    expect(log).toEqual(['first start']);
+
+    first.release();
+    expect(await a).toBe('first');
+    expect(await b).toBe('second');
+    expect(log).toEqual(['first start', 'first end', 'second start', 'second end']);
+  });
+
+  it('does not make a different project wait', async () => {
+    const log: string[] = [];
+    const first = gate(log, 'p1');
+    const other = gate(log, 'p2');
+    const elsewhere = gate(log, 'fabrikam');
+
+    const a = withProjectLinkLock('contoso', 'p1', first.change);
+    const b = withProjectLinkLock('contoso', 'p2', other.change);
+    // The same project id in another organisation is another project
+    const c = withProjectLinkLock('fabrikam', 'p1', elsewhere.change);
+    await tick();
+    expect(log).toEqual(['p1 start', 'p2 start', 'fabrikam start']);
+
+    other.release();
+    elsewhere.release();
+    expect(await b).toBe('p2');
+    expect(await c).toBe('fabrikam');
+    first.release();
+    expect(await a).toBe('p1');
+  });
+
+  it('lets the next change run after one fails, and passes the failure on', async () => {
+    const log: string[] = [];
+    const failing = withProjectLinkLock('contoso', 'p1', async () => {
+      log.push('failing');
+      throw new Error('Azure DevOps returned 500');
+    });
+    const next = withProjectLinkLock('contoso', 'p1', async () => {
+      log.push('next');
+      return 'saved';
+    });
+
+    await expect(failing).rejects.toThrow('Azure DevOps returned 500');
+    expect(await next).toBe('saved');
+    expect(log).toEqual(['failing', 'next']);
+  });
+
+  // The race #742 left open: each save reads the link, finds it as loaded, and
+  // writes. Queued, the second save reads what the first wrote and stops.
+  it('makes the second of two saves see the first one', async () => {
+    let stored = JSON.stringify({ installationId: 12, account: 'contoso-gh' });
+    const fetchStub = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'PATCH') {
+        const [operation] = JSON.parse(String(init.body));
+        stored = operation.value;
+        return Response.json({});
+      }
+      return Response.json({ value: [{ name: 'ZapDesk.GitHubInstallation', value: stored }] });
+    });
+    vi.stubGlobal('fetch', fetchStub);
+    try {
+      const loaded = await readProjectInstallation('contoso', 'p1', 'token', { fresh: true });
+      const save = (repos: string[]) =>
+        withProjectLinkLock('contoso', 'p1', async () => {
+          const current = await readProjectInstallation('contoso', 'p1', 'token', {
+            fresh: true,
+          });
+          if (JSON.stringify(current) !== JSON.stringify(loaded)) return 'changed';
+          await writeProjectInstallation('contoso', 'p1', 'token', { ...loaded!, repos });
+          return 'saved';
+        });
+
+      const results = await Promise.all([save(['contoso/web']), save(['contoso/api'])]);
+      expect(results).toEqual(['saved', 'changed']);
+      expect(JSON.parse(stored).repos).toEqual(['contoso/web']);
+    } finally {
+      vi.unstubAllGlobals();
+      clearGitHubAppCaches();
+    }
   });
 });

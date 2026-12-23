@@ -18,6 +18,7 @@ import type {
   DevOpsWorkItem,
   TicketPriority,
 } from '@/types';
+import { isInIteration } from '@/lib/iteration-path';
 
 function mapPriority(priority?: number): TicketPriority | undefined {
   if (!priority) return undefined;
@@ -165,7 +166,7 @@ export async function GET(request: NextRequest) {
       const currentIteration = currentIterations.get(project);
       // If we can't determine the iteration, don't filter the item out
       if (!currentIteration || !iterationPath) return true;
-      return iterationPath.startsWith(currentIteration);
+      return isInIteration(iterationPath, currentIteration);
     }
 
     const filteredItems = items.filter(isInCurrentSprint);

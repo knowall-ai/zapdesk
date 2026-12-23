@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef } from 'react';
 import { focusReturnTarget } from '@/components/common/ImageViewer';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { X, Loader2, Search } from 'lucide-react';
 import type { RequiredField } from '@/hooks/useWorkItemActions';
 import type { User } from '@/types';
@@ -64,9 +65,6 @@ function fieldLabel(field: RequiredField): string {
   return field.optional ? `${field.name} (optional)` : `${field.name} *`;
 }
 
-/** What can take keyboard focus inside the dialog. */
-const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
-
 export default function RequiredFieldsDialog({
   targetType,
   changing = 'type',
@@ -123,24 +121,22 @@ export default function RequiredFieldsDialog({
   const dialogRef = useRef<HTMLDivElement>(null);
 
   /**
-   * Move focus into the dialog, and put it back where it came from on close.
+   * Move focus into the dialog, keep it there, and put it back where it came
+   * from on close.
    *
    * This had none of a dialog's semantics: no role, no name, no focus. A
    * screen reader announced nothing when it opened, and a keyboard user was
-   * left on the card behind it (raised in review on #663). Focus is also kept
-   * inside while it is open: see the trap below.
+   * left on the card behind it (raised in review on #663). Tab also walked out
+   * past the last button -- onto the organisation switcher, among other
+   * things, where a keypress could throw away the pending move and everything
+   * typed into it. The shared trap keeps Tab inside, pulls stray focus back
+   * and makes the page behind inert (#664).
+   *
+   * The return target is not simply the focused element: if this opened over
+   * the image viewer, that closes itself, and focus goes back to the picture
+   * it came from.
    */
-  useEffect(() => {
-    // Not simply the focused element: if this opened over the image viewer,
-    // that closes itself, and focus goes back to the picture it came from.
-    const previous = focusReturnTarget();
-    dialogRef.current?.focus();
-    return () => {
-      // The trigger can be gone by now -- a card that moved column, say -- so
-      // this is only ever a best effort.
-      if (previous?.isConnected) previous.focus();
-    };
-  }, []);
+  useFocusTrap(dialogRef, { returnFocusTo: focusReturnTarget });
 
   /**
    * Escape closes this prompt, and only this prompt.
@@ -167,68 +163,11 @@ export default function RequiredFieldsDialog({
     return () => document.removeEventListener('keydown', onKeyDown, true);
   }, [isUpdating, onCancel]);
 
-  /**
-   * Keep keyboard focus inside the dialog while it is open.
-   *
-   * `aria-modal` tells assistive technology the page behind is unavailable,
-   * but Tab still walked out past the last button -- onto the organisation
-   * switcher, among other things, where a keypress could throw away the
-   * pending move and everything typed into it (raised in review on #663).
-   *
-   * Tab and Shift+Tab wrap between the first and last control that can take
-   * focus right now (disabled ones are skipped, so it still works mid-write),
-   * and focus that lands behind the dialog by any other route is pulled back.
-   * Both listen in the capture phase, like Escape above, so the innermost
-   * dialog decides -- `TicketDialogShell` can be open underneath this one.
-   */
-  useEffect(() => {
-    const focusable = (): HTMLElement[] => {
-      const dialog = dialogRef.current;
-      if (!dialog) return [];
-      return [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
-        (element) => !element.hasAttribute('disabled') && element.tabIndex >= 0
-      );
-    };
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Tab') return;
-      const dialog = dialogRef.current;
-      const controls = focusable();
-      if (!dialog) return;
-      if (controls.length === 0) {
-        event.preventDefault();
-        dialog.focus();
-        return;
-      }
-      const first = controls[0];
-      const last = controls[controls.length - 1];
-      const active = document.activeElement;
-      const inside = active instanceof Node && dialog.contains(active);
-      if (event.shiftKey && (!inside || active === first || active === dialog)) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && (!inside || active === last)) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-
-    const onFocusIn = (event: FocusEvent) => {
-      const dialog = dialogRef.current;
-      if (!dialog || !(event.target instanceof Node) || dialog.contains(event.target)) return;
-      (focusable()[0] ?? dialog).focus();
-    };
-
-    document.addEventListener('keydown', onKeyDown, true);
-    document.addEventListener('focusin', onFocusIn, true);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown, true);
-      document.removeEventListener('focusin', onFocusIn, true);
-    };
-  }, []);
-
   return (
-    <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/50">
+    <div
+      data-modal-layer=""
+      className="fixed inset-0 z-[200] flex items-center justify-center bg-black/50"
+    >
       <div
         ref={dialogRef}
         role="dialog"
