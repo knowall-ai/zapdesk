@@ -834,8 +834,10 @@ export class AzureDevOpsService {
     };
   }
 
-  // Get all projects the user has access to (cached for 30s per org and user)
-  async getProjects(): Promise<DevOpsProject[]> {
+  // Get all projects the user has access to (cached for 30s per org and user).
+  // `signal` lets a caller that can do without the list give up sooner than
+  // the per-page deadline (#873).
+  async getProjects(options: { signal?: AbortSignal } = {}): Promise<DevOpsProject[]> {
     const key = `${this.organization.toLowerCase()}/${await tokenIdentity(this.accessToken)}`;
     const now = Date.now();
     const cached = projectListCache.get(key);
@@ -846,8 +848,9 @@ export class AzureDevOpsService {
     // Every page, not just DevOps's default first 100 (#845)
     const projects = await fetchAllProjectPages<DevOpsProject>(
       `${this.baseUrl}/_apis/projects?api-version=7.0`,
-      async (pageUrl) => {
-        const response = await fetch(pageUrl, { headers: this.headers });
+      async (pageUrl, pageSignal) => {
+        const signal = options.signal ? AbortSignal.any([options.signal, pageSignal]) : pageSignal;
+        const response = await fetch(pageUrl, { headers: this.headers, signal });
         if (!response.ok) {
           throw new Error(`Failed to fetch projects: ${response.statusText}`);
         }
@@ -4168,7 +4171,7 @@ async function fetchDomainMapFromDevOps(): Promise<Record<string, string>> {
   // the same headers and the same errors
   const projects = await fetchAllProjectPages<{ name: string; description?: string }>(
     `https://dev.azure.com/${encodeURIComponent(org)}/_apis/projects?api-version=7.0&$expand=description`,
-    async (pageUrl) => {
+    async (pageUrl, signal) => {
       let response: Response;
       try {
         response = await fetch(pageUrl, {
@@ -4178,6 +4181,7 @@ async function fetchDomainMapFromDevOps(): Promise<Record<string, string>> {
             'X-TFS-FedAuthRedirect': 'Suppress',
           },
           redirect: 'manual',
+          signal,
         });
       } catch (error) {
         throw new DevOpsApiError(
@@ -4197,7 +4201,12 @@ async function fetchDomainMapFromDevOps(): Promise<Record<string, string>> {
     async (response) => {
       try {
         return await response.json();
-      } catch {
+      } catch (error) {
+        // A body that stalls past the page deadline (#873) is unreachable, not
+        // a sign-in page
+        if (error instanceof Error && error.name === 'TimeoutError') {
+          throw new DevOpsApiError(0, `Could not reach Azure DevOps: ${error.message}`);
+        }
         throw new DevOpsApiError(
           response.status,
           'Azure DevOps answered the project list with something other than JSON (a sign-in page?)'
@@ -4278,12 +4287,13 @@ async function fetchSLAMapFromDevOps(): Promise<Record<string, SLALevel>> {
     // Every page, not just DevOps's default first 100 (#845)
     const projects = await fetchAllProjectPages<{ name: string; description?: string }>(
       `https://dev.azure.com/${encodeURIComponent(org)}/_apis/projects?api-version=7.0&$expand=description`,
-      async (pageUrl) => {
+      async (pageUrl, signal) => {
         const response = await fetch(pageUrl, {
           headers: {
             Authorization: `Basic ${Buffer.from(':' + pat).toString('base64')}`,
             'Content-Type': 'application/json',
           },
+          signal,
         });
         if (!response.ok) {
           throw new Error(`Failed to fetch projects: ${response.statusText}`);
