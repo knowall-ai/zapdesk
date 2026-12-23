@@ -151,3 +151,91 @@ describe('TicketDetail: adding a tag (#828)', () => {
     expect((screen.getByPlaceholderText('New tag...') as HTMLInputElement).value).toBe('urgent');
   });
 });
+
+/**
+ * A mouse press as a browser orders it: mouse-down moves focus to the button,
+ * which blurs whatever had it, and the click comes on release.
+ */
+function pressDown(button: HTMLElement) {
+  fireEvent.mouseDown(button);
+  act(() => button.focus());
+}
+function release(button: HTMLElement) {
+  fireEvent.mouseUp(button);
+  fireEvent.click(button);
+}
+
+/**
+ * #833: clicking a chip's remove button moves focus off a typed tag, so its
+ * blur starts saving the tag first. The removal used to be dropped because a
+ * save was running; now it waits and is applied to the tags that save left.
+ */
+describe('TicketDetail: removing a tag while a typed tag saves (#833)', () => {
+  it('saves the typed tag, then the removal, on top of it', async () => {
+    const saves: Array<() => void> = [];
+    const onTagsChange = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          saves.push(resolve);
+        })
+    );
+    const input = renderPage(onTagsChange);
+
+    fireEvent.change(input, { target: { value: 'urgent' } });
+    const remove = screen.getByRole('button', { name: 'Remove tag billing' });
+    expect(document.activeElement).toBe(input);
+    // Mouse-down on the chip's button moves focus off the field, so its blur
+    // starts saving the typed tag before the click lands.
+    pressDown(remove);
+    expect((remove as HTMLButtonElement).disabled).toBe(false);
+    release(remove);
+
+    await waitFor(() => expect(onTagsChange).toHaveBeenCalledTimes(1));
+    expect(onTagsChange).toHaveBeenNthCalledWith(1, ['ticket', 'billing', 'urgent']);
+
+    await act(async () => saves[0]());
+    await waitFor(() => expect(onTagsChange).toHaveBeenCalledTimes(2));
+    expect(onTagsChange).toHaveBeenNthCalledWith(2, ['ticket', 'urgent']);
+
+    await act(async () => saves[1]());
+    await waitFor(() => expect(screen.queryByPlaceholderText('New tag...')).toBeNull());
+  });
+
+  it('still removes the tag when saving the typed tag fails', async () => {
+    const onTagsChange = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('DevOps said no'))
+      .mockResolvedValue(undefined);
+    const input = renderPage(onTagsChange);
+
+    fireEvent.change(input, { target: { value: 'urgent' } });
+    const remove = screen.getByRole('button', { name: 'Remove tag billing' });
+    expect(document.activeElement).toBe(input);
+    pressDown(remove);
+    release(remove);
+
+    await waitFor(() => expect(onTagsChange).toHaveBeenCalledTimes(2));
+    expect(onTagsChange).toHaveBeenNthCalledWith(2, ['ticket']);
+    expect((screen.getByPlaceholderText('New tag...') as HTMLInputElement).value).toBe('urgent');
+  });
+
+  it('saves a removal once when the remove button is clicked twice', async () => {
+    let finish: () => void = () => {};
+    const onTagsChange = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        })
+    );
+    renderPage(onTagsChange);
+
+    const remove = screen.getByRole('button', { name: 'Remove tag billing' });
+    fireEvent.click(remove);
+    fireEvent.click(remove);
+    await waitFor(() => expect(onTagsChange).toHaveBeenCalledTimes(1));
+    await act(async () => finish());
+
+    expect(onTagsChange).toHaveBeenCalledTimes(1);
+    expect(onTagsChange).toHaveBeenCalledWith(['ticket']);
+  });
+});

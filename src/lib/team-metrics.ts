@@ -8,7 +8,7 @@
  * owns fetching and shaping, and calls into this module for the arithmetic.
  */
 
-import type { TeamMember, TeamMemberStatus, Ticket } from '@/types';
+import type { TeamMember, TeamMemberStatus, Ticket, TicketComment } from '@/types';
 
 /** Days without an update after which an open ticket is deemed to need attention. */
 const STALE_TICKET_DAYS = 3;
@@ -94,13 +94,202 @@ export function calculateMemberStatus(
 /**
  * Rough response time, banded by how much work someone is carrying.
  *
- * This is an estimate from workload, not a measurement — ZapDesk does not yet
- * record first-response timestamps. Issue #179 tracks calculating it for real.
+ * An estimate from workload, not a measurement. Only used as the fallback
+ * when none of a member's tickets could be measured (#179): their comments
+ * could not be read, or lay beyond the per-request sample.
  */
-export function calculateAvgResponseTime(member: Pick<TeamMember, 'ticketsAssigned'>): string {
+export function estimateResponseTimeFromWorkload(
+  member: Pick<TeamMember, 'ticketsAssigned'>
+): string {
   if (member.ticketsAssigned > 10) return '> 4 hours';
   if (member.ticketsAssigned > 5) return '2-4 hours';
   return '< 2 hours';
+}
+
+/**
+ * How many tickets per request may have their comments read to measure
+ * response time (#179). Each read is a few DevOps calls, so this is what keeps
+ * the Team page's load bounded; the most recently created tickets go first.
+ * `0` turns measurement off and every member falls back to the estimate.
+ */
+export function responseTimeSampleLimit(): number {
+  return getIntEnv('TEAM_RESPONSE_TIME_SAMPLE', 50);
+}
+
+/** Comment reads in flight at once while measuring response times. */
+const RESPONSE_TIME_CONCURRENCY = 10;
+
+/**
+ * When a ticket first got a response (#179).
+ *
+ * A first response is the earliest comment that is
+ *  - public: not an `[Internal Note]`, which the customer never sees;
+ *  - by someone other than the requester: the customer chasing their own
+ *    ticket is not a response. Compared on email (case-insensitive), or on
+ *    identity id when either side has no email;
+ *  - made at or after the ticket was created.
+ *
+ * A first-response date recorded on the work item itself
+ * (`Ticket.firstResponseAt`, read from `Custom.FirstResponseDate` and the
+ * like) wins over the comments, since someone chose to record it.
+ *
+ * Returns `undefined` when no comment qualifies: the ticket has had no reply.
+ */
+export function findFirstResponseAt(
+  ticket: Pick<Ticket, 'createdAt' | 'requester' | 'firstResponseAt'>,
+  comments: readonly TicketComment[]
+): Date | undefined {
+  if (ticket.firstResponseAt) return ticket.firstResponseAt;
+
+  const requesterEmail = ticket.requester?.email?.trim().toLowerCase() ?? '';
+  const requesterId = ticket.requester?.id ?? '';
+  const isRequester = (author: TicketComment['author']): boolean => {
+    const authorEmail = author?.email?.trim().toLowerCase() ?? '';
+    if (authorEmail && requesterEmail) return authorEmail === requesterEmail;
+    return !!requesterId && author?.id === requesterId;
+  };
+
+  let first: Date | undefined;
+  for (const comment of comments) {
+    if (comment.isInternal) continue;
+    if (isRequester(comment.author)) continue;
+    const at = comment.createdAt;
+    if (isNaN(at.getTime()) || at < ticket.createdAt) continue;
+    if (!first || at < first) first = at;
+  }
+  return first;
+}
+
+/** One member's response-time sample (#179). */
+export interface ResponseTimeTally {
+  /** Creation-to-first-response durations of the tickets that have had one. */
+  timesMs: number[];
+  /** Tickets read in full that have had no response yet. */
+  awaiting: number;
+  /** Tickets not measured: outside the sample, or their comments could not be read in full. */
+  unmeasured: number;
+}
+
+/**
+ * Measure first-response times for `tickets`, tallied by `keyOf` (the
+ * assignee, for the Team page). Tickets without a key are skipped.
+ *
+ * Tickets with a recorded first-response date need no read. Of the rest, only
+ * the `limit` most recently created are read, `RESPONSE_TIME_CONCURRENCY` at a
+ * time; any beyond the limit, and any whose read fails or returns only part of
+ * the comments (the earliest reply could be on a page not fetched), count as
+ * unmeasured rather than as "no reply".
+ */
+export async function collectResponseTimes(
+  tickets: readonly Ticket[],
+  keyOf: (ticket: Ticket) => string | undefined,
+  readComments: (ticket: Ticket) => Promise<{ comments: TicketComment[]; complete: boolean }>,
+  limit: number = responseTimeSampleLimit()
+): Promise<Map<string, ResponseTimeTally>> {
+  const tallies = new Map<string, ResponseTimeTally>();
+  const tallyFor = (key: string): ResponseTimeTally => {
+    let tally = tallies.get(key);
+    if (!tally) {
+      tally = { timesMs: [], awaiting: 0, unmeasured: 0 };
+      tallies.set(key, tally);
+    }
+    return tally;
+  };
+  const record = (ticket: Ticket, key: string, respondedAt: Date | undefined) => {
+    const tally = tallyFor(key);
+    if (respondedAt) tally.timesMs.push(respondedAt.getTime() - ticket.createdAt.getTime());
+    else tally.awaiting++;
+  };
+
+  const toRead: { ticket: Ticket; key: string }[] = [];
+  for (const ticket of tickets) {
+    const key = keyOf(ticket);
+    if (!key) continue;
+    if (ticket.firstResponseAt) record(ticket, key, ticket.firstResponseAt);
+    else toRead.push({ ticket, key });
+  }
+
+  toRead.sort((a, b) => b.ticket.createdAt.getTime() - a.ticket.createdAt.getTime());
+  const sampled = toRead.slice(0, Math.max(0, limit));
+  for (const { key } of toRead.slice(sampled.length)) tallyFor(key).unmeasured++;
+
+  for (let i = 0; i < sampled.length; i += RESPONSE_TIME_CONCURRENCY) {
+    await Promise.all(
+      sampled.slice(i, i + RESPONSE_TIME_CONCURRENCY).map(async ({ ticket, key }) => {
+        try {
+          const { comments, complete } = await readComments(ticket);
+          const respondedAt = findFirstResponseAt(ticket, comments);
+          // A partial read can still prove a reply happened, but not that it
+          // was the first one, nor that there was none.
+          if (complete) record(ticket, key, respondedAt);
+          else tallyFor(key).unmeasured++;
+        } catch {
+          tallyFor(key).unmeasured++;
+        }
+      })
+    );
+  }
+
+  return tallies;
+}
+
+/**
+ * Mean first-response time of a member's tickets, for the Team page (#179).
+ *
+ * - Some tickets measured: their mean, as `"< 1m"`, `"45m"`, `"3h"`, `"2d"` or
+ *   `"1w"`. Tickets with no reply yet are left out of the mean and counted in
+ *   `awaitingFirstResponse` instead.
+ * - None measured, but some could not be: the workload estimate, flagged
+ *   `estimated`.
+ * - Otherwise `"-"`: nothing to average (no tickets, or none replied to yet).
+ */
+export function summariseResponseTimes(
+  tally: ResponseTimeTally | undefined,
+  member: Pick<TeamMember, 'ticketsAssigned'>
+): {
+  avgResponseTime: string;
+  avgResponseMinutes?: number;
+  respondedTickets: number;
+  awaitingFirstResponse: number;
+  estimated: boolean;
+} {
+  const times = tally?.timesMs ?? [];
+  const awaiting = tally?.awaiting ?? 0;
+  if (times.length > 0) {
+    const avgMinutes = times.reduce((sum, t) => sum + t, 0) / times.length / (1000 * 60);
+    return {
+      avgResponseTime: formatResponseMinutes(avgMinutes),
+      avgResponseMinutes: Math.round(avgMinutes),
+      respondedTickets: times.length,
+      awaitingFirstResponse: awaiting,
+      estimated: false,
+    };
+  }
+  if ((tally?.unmeasured ?? 0) > 0) {
+    return {
+      avgResponseTime: estimateResponseTimeFromWorkload(member),
+      respondedTickets: 0,
+      awaitingFirstResponse: awaiting,
+      estimated: true,
+    };
+  }
+  return {
+    avgResponseTime: '-',
+    respondedTickets: 0,
+    awaitingFirstResponse: awaiting,
+    estimated: false,
+  };
+}
+
+/** Minutes in the largest unit that fits; replies are often within the hour. */
+export function formatResponseMinutes(minutes: number): string {
+  const hours = minutes / 60;
+  const days = hours / 24;
+  if (days >= 7) return `${Math.round(days / 7)}w`;
+  if (days >= 1) return `${Math.round(days)}d`;
+  if (hours >= 1) return `${Math.round(hours)}h`;
+  if (minutes >= 1) return `${Math.round(minutes)}m`;
+  return '< 1m';
 }
 
 /**

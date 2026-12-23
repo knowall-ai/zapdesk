@@ -18,6 +18,13 @@ export const PROJECT_PAGE_SIZE = 500;
 export const MAX_PROJECT_PAGES = 50;
 
 /**
+ * Deadline for one page, headers and body (#873). Without it a stalled DevOps
+ * answer waits on Node's default of about 300 s, once per page. Matches the
+ * other org-level DevOps reads in `devops.ts`.
+ */
+export const PROJECT_PAGE_TIMEOUT_MS = 15_000;
+
+/**
  * Adds `$top` and, after the first page, `continuationToken` to a
  * `_apis/projects` URL. Appended as text rather than through `URL` so the
  * caller's `$expand=description` keeps its literal `$`.
@@ -34,20 +41,25 @@ export function projectPageUrl(url: string, continuationToken?: string | null): 
  * Fetches every page of a project list and returns the projects in order.
  *
  * `fetchPage` makes the request with the caller's own headers and options and
- * checks the status, throwing however the caller already does. `readPage`
- * parses the body; it defaults to `response.json()` so a caller that needs a
- * friendlier parse error can supply its own.
+ * checks the status, throwing however the caller already does. It must pass
+ * `signal` to `fetch`: a fresh `AbortSignal.timeout` per page, so the deadline
+ * covers that page's headers and its body read (#873), and a timeout fails the
+ * same way as any other failed request. `readPage` parses the body; it
+ * defaults to `response.json()` so a caller that needs a friendlier parse error
+ * can supply its own.
  */
 export async function fetchAllProjectPages<T>(
   url: string,
-  fetchPage: (pageUrl: string) => Promise<Response>,
-  readPage: (response: Response) => Promise<{ value?: T[] }> = (response) => response.json()
+  fetchPage: (pageUrl: string, signal: AbortSignal) => Promise<Response>,
+  readPage: (response: Response) => Promise<{ value?: T[] }> = (response) => response.json(),
+  pageTimeoutMs: number = PROJECT_PAGE_TIMEOUT_MS
 ): Promise<T[]> {
   const projects: T[] = [];
   let continuationToken: string | null = null;
 
   for (let page = 0; page < MAX_PROJECT_PAGES; page++) {
-    const response = await fetchPage(projectPageUrl(url, continuationToken));
+    const signal = AbortSignal.timeout(pageTimeoutMs);
+    const response = await fetchPage(projectPageUrl(url, continuationToken), signal);
     const data = await readPage(response);
     projects.push(...(data.value || []));
 

@@ -709,17 +709,24 @@ describe('project link lock', () => {
     const a = withProjectLinkLock('contoso', 'p1', first.change);
     // The organisation and project id are matched whatever their case
     const b = withProjectLinkLock('Contoso', 'P1', second.change);
-    await tick();
-    expect(log).toEqual(['first start']);
+    try {
+      await tick();
+      expect(log).toEqual(['first start']);
 
-    second.release();
-    await tick();
-    expect(log).toEqual(['first start']);
+      second.release();
+      await tick();
+      expect(log).toEqual(['first start']);
 
-    first.release();
-    expect(await a).toBe('first');
-    expect(await b).toBe('second');
-    expect(log).toEqual(['first start', 'first end', 'second start', 'second end']);
+      first.release();
+      expect(await a).toBe('first');
+      expect(await b).toBe('second');
+      expect(log).toEqual(['first start', 'first end', 'second start', 'second end']);
+    } finally {
+      // A failed assertion must not leave the contoso/p1 queue held for later tests
+      first.release();
+      second.release();
+      await Promise.allSettled([a, b]);
+    }
   });
 
   it('does not make a different project wait', async () => {
@@ -732,15 +739,23 @@ describe('project link lock', () => {
     const b = withProjectLinkLock('contoso', 'p2', other.change);
     // The same project id in another organisation is another project
     const c = withProjectLinkLock('fabrikam', 'p1', elsewhere.change);
-    await tick();
-    expect(log).toEqual(['p1 start', 'p2 start', 'fabrikam start']);
+    try {
+      await tick();
+      expect(log).toEqual(['p1 start', 'p2 start', 'fabrikam start']);
 
-    other.release();
-    elsewhere.release();
-    expect(await b).toBe('p2');
-    expect(await c).toBe('fabrikam');
-    first.release();
-    expect(await a).toBe('p1');
+      other.release();
+      elsewhere.release();
+      expect(await b).toBe('p2');
+      expect(await c).toBe('fabrikam');
+      first.release();
+      expect(await a).toBe('p1');
+    } finally {
+      // A failed assertion must not leave any of the three queues held
+      first.release();
+      other.release();
+      elsewhere.release();
+      await Promise.allSettled([a, b, c]);
+    }
   });
 
   it('lets the next change run after one fails, and passes the failure on', async () => {

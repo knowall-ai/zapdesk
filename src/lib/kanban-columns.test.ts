@@ -4,6 +4,8 @@ import {
   canTypeEnterColumn,
   resolveStateForColumn,
   type AllowedStates,
+  type CategoryFallback,
+  type StateCategories,
 } from './kanban-columns';
 
 // The real state sets from the KnowAll "Internal" project, as returned by the
@@ -159,5 +161,86 @@ describe('canTypeEnterColumn', () => {
     // A project we discovered nothing for must not be blocked wholesale — one
     // failed states call would otherwise grey out every column for it.
     expect(canTypeEnterColumn('Unknown Project', 'Bug', 'To Do', TMINUS)).toBe(true);
+  });
+});
+
+describe('a column takes a state of another name in its category (#685)', () => {
+  // A Scrum project's Task closes as "Done" and works in "In Progress"; an
+  // Agile one has "Closed". Neither Scrum name is a column on the board.
+  const ALLOWED: AllowedStates = {
+    Fabrikam: { Task: ['To Do', 'In Progress', 'Done', 'Removed'] },
+    Contoso: { Task: ['New', 'Active', 'Closed', 'Removed'] },
+  };
+  const CATEGORIES: StateCategories = {
+    Fabrikam: {
+      Task: {
+        'To Do': 'Proposed',
+        'In Progress': 'InProgress',
+        Done: 'Completed',
+        Removed: 'Removed',
+      },
+    },
+    Contoso: {
+      Task: { New: 'Proposed', Active: 'InProgress', Closed: 'Completed', Removed: 'Removed' },
+    },
+  };
+  const COLUMNS = ['New', 'To Do', 'Active', 'Blocked', 'Resolved', 'Closed'];
+  const home = (category: string): CategoryFallback => ({
+    category,
+    columnNames: COLUMNS,
+    categories: CATEGORIES,
+  });
+  const notHome: CategoryFallback = {
+    category: undefined,
+    columnNames: COLUMNS,
+    categories: CATEGORIES,
+  };
+
+  it('a Scrum Task can be dropped on Closed, and is written as Done', () => {
+    expect(canTypeEnterColumn('Fabrikam', 'Task', 'Closed', ALLOWED, home('Completed'))).toBe(true);
+    expect(resolveStateForColumn('Fabrikam', 'Task', 'Closed', ALLOWED, home('Completed'))).toBe(
+      'Done'
+    );
+  });
+
+  it('was refused before: matching by name alone has no Closed for it', () => {
+    expect(canTypeEnterColumn('Fabrikam', 'Task', 'Closed', ALLOWED)).toBe(false);
+  });
+
+  it('a Scrum Task dropped on Active is written as In Progress', () => {
+    expect(resolveStateForColumn('Fabrikam', 'Task', 'Active', ALLOWED, home('InProgress'))).toBe(
+      'In Progress'
+    );
+  });
+
+  it('an Agile Task still closes as Closed', () => {
+    expect(resolveStateForColumn('Contoso', 'Task', 'Closed', ALLOWED, home('Completed'))).toBe(
+      'Closed'
+    );
+  });
+
+  it('only the home column of a category falls back', () => {
+    // Blocked shares Active's category but is not where "In Progress" is drawn.
+    expect(canTypeEnterColumn('Fabrikam', 'Task', 'Blocked', ALLOWED, notHome)).toBe(false);
+  });
+
+  it('not to a state named after another column', () => {
+    // "To Do" is drawn in the To Do column, so dropping on New must not set it.
+    expect(canTypeEnterColumn('Fabrikam', 'Task', 'New', ALLOWED, home('Proposed'))).toBe(false);
+  });
+
+  it('nothing in the category is still refused', () => {
+    expect(canTypeEnterColumn('Fabrikam', 'Task', 'Resolved', ALLOWED, home('Resolved'))).toBe(
+      false
+    );
+  });
+
+  it('without categories it matches by name, as before', () => {
+    const blind: CategoryFallback = {
+      category: 'Completed',
+      columnNames: COLUMNS,
+      categories: undefined,
+    };
+    expect(canTypeEnterColumn('Fabrikam', 'Task', 'Closed', ALLOWED, blind)).toBe(false);
   });
 });
