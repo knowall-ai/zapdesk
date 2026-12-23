@@ -53,6 +53,7 @@ import {
   missingFieldsProjectInBody,
 } from '@/lib/missing-fields-error';
 import { canonicalProject, filterStandupByProject } from '@/lib/kanban-project';
+import { kanbanGroupByParam, parseKanbanGroupBy, type KanbanGroupBy } from '@/lib/kanban-group-by';
 import { createBoardCache } from '@/lib/standup-board-cache';
 import {
   activityWindowStart,
@@ -72,7 +73,7 @@ import type {
   WorkItemEdits,
 } from '@/types';
 
-type GroupBy = 'project' | 'person';
+type GroupBy = KanbanGroupBy;
 
 // Module-level cache: navigating away and back to /kanban returns instantly
 // from the previous fetch (within TTL) instead of re-hitting the API. It also
@@ -129,7 +130,10 @@ interface BoardSettings {
  */
 function buildKanbanUrl(settings: BoardSettings): string {
   const params = new URLSearchParams();
-  if (settings.groupBy !== 'project') params.set('groupBy', settings.groupBy);
+  // Only when it is not the default (person, #799), so an explicit project
+  // grouping survives every link the board builds.
+  const groupBy = kanbanGroupByParam(settings.groupBy);
+  if (groupBy) params.set('groupBy', groupBy);
   if (settings.sprint) params.set('sprint', 'true');
   // Only in the URL when on, so the ordinary board keeps a clean link.
   if (settings.showUnassigned) params.set('unassigned', 'true');
@@ -239,7 +243,8 @@ function StandupPageContent() {
   } = useDevOpsApi();
 
   // Derive from URL — single source of truth
-  const groupBy: GroupBy = (searchParams.get('groupBy') as GroupBy) || 'project';
+  // Person when the URL names no grouping (#799).
+  const groupBy: GroupBy = parseKanbanGroupBy(searchParams.get('groupBy'));
   const currentSprintOnly = searchParams.get('sprint') === 'true';
   // Work nobody owns, off by default (#581, #530). In the URL with the other
   // board settings so it survives a reload and can be linked to -- the same
