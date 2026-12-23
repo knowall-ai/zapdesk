@@ -111,7 +111,9 @@ raise tickets against the same project.
 
 |Priority
 |Priority Field
-|1=Urgent, 2=High, 3=Normal, 4=Low
+|1=Urgent, 2=High, 3=Normal, 4=Low. Where the type also has a label
+field such as `Custom.PriorityLevel` (Critical, High, Medium, Low), a new
+ticket sets both, so Medium is written as 3 and shown as Normal (#242).
 |===
 
 [NOTE]

@@ -85,6 +85,13 @@ export async function GET(
       }
     }
 
+    // Whether the type also has the built-in Priority, which is what ZapDesk
+    // reads back. When a label field such as Custom.PriorityLevel is chosen
+    // below, the create route mirrors the label into it (#242).
+    const builtInPriority = fields.some(
+      (f: DevOpsField) => f.referenceName === 'Microsoft.VSTS.Common.Priority'
+    );
+
     // Try each candidate field in order until one yields allowed values
     for (const field of prioritizedFields) {
       // Track allowed fields for security validation
@@ -103,6 +110,7 @@ export async function GET(
           hasPriority: true,
           fieldReferenceName: field.referenceName,
           fieldName: field.name,
+          builtInPriority,
           priorities: allowedValues.map((value: string) => ({
             value,
             label: value,

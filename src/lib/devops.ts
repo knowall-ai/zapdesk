@@ -49,6 +49,7 @@ import {
 import { configuredDevOpsOrg, devOpsOrgOrDefault } from './devops-org';
 import { boardFieldsToRequest, ticketFieldsToRequest } from './work-item-fields';
 import { BOARD_WORK_ITEM_TYPES } from './board-work-item-types';
+import { builtInPriorityForLabel } from './priority-level';
 import { isPendingStateName, statusNamedByState } from './state-categories';
 import {
   recordedAuthorFor,
@@ -1549,6 +1550,8 @@ export class AzureDevOpsService {
       workItemType?: string;
       hasPriority?: boolean;
       priorityFieldRef?: string;
+      /** The type also has Microsoft.VSTS.Common.Priority, to keep in step (#242). */
+      mirrorBuiltInPriority?: boolean;
       additionalFields?: Record<string, string | number>;
       iterationPath?: string;
       areaPath?: string;
@@ -1562,6 +1565,7 @@ export class AzureDevOpsService {
       workItemType = 'Task',
       hasPriority = true,
       priorityFieldRef,
+      mirrorBuiltInPriority = false,
       additionalFields,
       iterationPath,
       areaPath,
@@ -1581,6 +1585,16 @@ export class AzureDevOpsService {
         path: `/fields/${fieldPath}`,
         value: priority,
       });
+
+      // A label field such as Custom.PriorityLevel leaves the built-in
+      // Priority at DevOps' default of 2, which is what ZapDesk reads -- so
+      // Medium was shown as High (#242). Write the matching number too, when
+      // the type has the built-in field and the label maps to one.
+      const builtIn = 'Microsoft.VSTS.Common.Priority';
+      const mirrored = builtInPriorityForLabel(priority);
+      if (mirrorBuiltInPriority && fieldPath !== builtIn && mirrored !== undefined) {
+        patchDocument.push({ op: 'add', path: `/fields/${builtIn}`, value: mirrored });
+      }
     }
 
     if (assigneeId) {
