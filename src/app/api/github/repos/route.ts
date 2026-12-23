@@ -13,6 +13,7 @@ import {
   readProjectInstallation,
   repoListDigest,
   verifyInstallationGrant,
+  withProjectLinkLock,
   writeProjectInstallation,
   type ProjectInstallation,
 } from '@/lib/github-app';
@@ -198,10 +199,14 @@ async function writeChecked(
   /** Checked again right before the write: the fresh read can take a while. */
   stillWanted: () => void
 ): Promise<void> {
-  const current = await readProjectInstallation(org, projectId, accessToken, { fresh: true });
-  if (!sameLink(current, expected)) throw new LinkChangedError();
-  stillWanted();
-  await writeProjectInstallation(org, projectId, accessToken, value);
+  // Queued behind any other change to this link on this server (#743), so two
+  // saves cannot both pass the check below and then overwrite each other
+  await withProjectLinkLock(org, projectId, async () => {
+    const current = await readProjectInstallation(org, projectId, accessToken, { fresh: true });
+    if (!sameLink(current, expected)) throw new LinkChangedError();
+    stillWanted();
+    await writeProjectInstallation(org, projectId, accessToken, value);
+  });
 }
 
 async function installationView(

@@ -393,6 +393,10 @@ changing anything else.
   `ZapDesk.GitHubInstallation`. ZapDesk has no database, and only people who
   can edit a project can change it. A project connected before this choice
   existed shows every repository its installation can read until it is saved.
+* Two people saving the same project at once do not overwrite each other: one
+  server saves them one after another, and the second is told the connection
+  changed and asked to reload. Across servers, ZapDesk reads the link again
+  just before writing it, which catches all but a change landing in that gap.
 * A project page's *GitHub* card can also connect that one project to an
   installation, showing every repository the installation can read.
 * Everyone who can see the project sees its issues. Each installation has its
