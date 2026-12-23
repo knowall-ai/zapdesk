@@ -1482,8 +1482,10 @@ export default function TicketDetail({
               </div>
               {isEditingResolution ? (
                 <RichFieldEditor
-                  // The draft, not the stored value: switching tabs remounts
-                  // the editor, and the draft must survive it (#789 review).
+                  // Seeded with the draft, not the stored value, so the editor
+                  // starts from the text being edited (#789 review). Details
+                  // stays mounted while Timeline is shown, so a tab switch
+                  // keeps the editor and its text.
                   initialHtml={editResolution}
                   onChange={resolutionSession.bind(setEditResolution)}
                   onPendingChange={resolutionSession.bind(setIsReadingResolutionPaste)}
@@ -1567,8 +1569,10 @@ export default function TicketDetail({
               </div>
               {isEditingMitigation ? (
                 <RichFieldEditor
-                  // The draft, not the stored value: switching tabs remounts
-                  // the editor, and the draft must survive it (#789 review).
+                  // Seeded with the draft, not the stored value, so the editor
+                  // starts from the text being edited (#789 review). Details
+                  // stays mounted while Timeline is shown, so a tab switch
+                  // keeps the editor and its text.
                   initialHtml={editMitigation}
                   onChange={mitigationSession.bind(setEditMitigation)}
                   onPendingChange={mitigationSession.bind(setIsReadingMitigationPaste)}
