@@ -5,6 +5,7 @@ import {
   canManageProject,
   gitHubAppConfig,
   readProjectInstallation,
+  withProjectLinkLock,
   writeProjectInstallation,
 } from '@/lib/github-app';
 
@@ -64,7 +65,11 @@ export async function DELETE(request: NextRequest) {
   if ('error' in ctx) return ctx.error;
 
   try {
-    await writeProjectInstallation(ctx.org, ctx.projectId, ctx.accessToken, null);
+    // Queued behind any other change to this link on this server (#743): a
+    // save checking the link must not have it removed between its read and write
+    await withProjectLinkLock(ctx.org, ctx.projectId, () =>
+      writeProjectInstallation(ctx.org, ctx.projectId, ctx.accessToken, null)
+    );
     return NextResponse.json({ success: true });
   } catch (error) {
     const status = (error as { status?: number }).status;
