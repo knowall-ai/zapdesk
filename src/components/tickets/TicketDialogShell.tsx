@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
 
 interface TicketDialogShellProps {
   isOpen: boolean;
@@ -42,27 +43,17 @@ export default function TicketDialogShell({
   }, [isOpen, onClose]);
 
   /**
-   * Move focus into the dialog, and put it back where it came from on close.
+   * Move focus into the dialog, keep it there, and put it back where it came
+   * from on close.
    *
    * `aria-modal` says what the dialog is; it moves nothing. Without this a
    * keyboard user who opens a ticket is still focused on the row behind the
    * dialog, and closing it drops them at the top of the document rather than
-   * on the ticket they just came out of (#507).
-   *
-   * Focus trapping -- keeping Tab inside while it is open -- is a separate,
-   * larger change and is deliberately not attempted here.
+   * on the ticket they just came out of (#507). Tab also walked out past the
+   * last control onto the page behind, which is now inert as well (#664).
    */
   const dialogRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!isOpen) return;
-    const previous = document.activeElement as HTMLElement | null;
-    dialogRef.current?.focus();
-    return () => {
-      // The trigger can be gone by now -- a deleted ticket's row, say -- so
-      // this is only ever a best effort.
-      if (previous?.isConnected) previous.focus();
-    };
-  }, [isOpen]);
+  useFocusTrap(dialogRef, { active: isOpen });
 
   if (!isOpen) return null;
 
@@ -70,7 +61,9 @@ export default function TicketDialogShell({
   const contentProps = asForm ? { onSubmit } : {};
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
+    // The layer the trap measures the inert background from, so the backdrop
+    // beside the dialog can still be clicked to close it (#664).
+    <div data-modal-layer="" className="fixed inset-0 z-50 flex items-center justify-center">
       {/* Backdrop. Decorative: Escape and the close button are the real ways
           out, so it is hidden rather than announced as an empty control. */}
       <div aria-hidden="true" className="absolute inset-0 bg-black/50" onClick={onClose} />

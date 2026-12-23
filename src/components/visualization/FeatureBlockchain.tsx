@@ -4,9 +4,18 @@ import { useState, useRef, useCallback, useMemo, useEffect } from 'react';
 import { ExternalLink } from 'lucide-react';
 import type { Feature, WorkItem, WorkItemType, TicketPriority } from '@/types';
 import { WorkItemBoard, WORKITEM_COLUMNS, WorkItemDetailDialog } from '@/components/tickets';
+import { StatusBadge } from '@/components/common';
 import { useTicketCounts } from '@/components/providers/TicketCountsProvider';
 import { responseErrorMessage } from '@/lib/response-error';
 import { toast } from 'sonner';
+import { workItemTypeBadgeStyle } from '@/lib/work-item-type-colors';
+import {
+  featureTableWorkItems,
+  isContainerWorkItem,
+  isRaisedWorkItem,
+  raisedGroupLabel,
+  splitFeatureWorkItems,
+} from '@/lib/timechain-groups';
 
 // Format hours to avoid floating-point precision issues (e.g., 3.199999999 -> "3.2")
 function formatHours(value: number): string {
@@ -23,12 +32,10 @@ interface BlockRect {
   item: WorkItem;
 }
 
-// Filter to only leaf work items (exclude container types like User Story, Feature, Epic)
-const containerTypes = new Set(['user story', 'feature', 'epic']);
-
-function isLeafWorkItem(item: WorkItem): boolean {
-  const type = (item.workItemType || '').toLowerCase();
-  return !containerTypes.has(type);
+// Delivery work only: no planning levels (User Story, Feature, Epic), and no
+// risks, issues or questions, which get a section of their own (#383)
+function isDeliveryWorkItem(item: WorkItem): boolean {
+  return !isContainerWorkItem(item) && !isRaisedWorkItem(item);
 }
 
 // Grid-based bin-packing like mempool.space
@@ -38,7 +45,7 @@ function layoutBlocks(
   containerSize: number,
   fillPercentage: number | null
 ): BlockRect[] {
-  const leafItems = items.filter(isLeafWorkItem);
+  const leafItems = items.filter(isDeliveryWorkItem);
   if (leafItems.length === 0) return [];
 
   // Fixed 2px padding (creates 4px gaps between adjacent blocks)
@@ -363,6 +370,24 @@ export default function FeatureTimechain({
     return layoutBlocks(selectedFeature.workItems, gridContainerSize, fillPct);
   }, [selectedFeature]);
 
+  // Risks/issues/questions get their own section, so they are not lost among
+  // the tasks (#383). The table keeps everything else, User Stories included
+  const selectedSplit = useMemo(
+    () => splitFeatureWorkItems(selectedFeature?.workItems ?? []),
+    [selectedFeature]
+  );
+  const selectedTableItems = useMemo(
+    () => featureTableWorkItems(selectedFeature?.workItems ?? []),
+    [selectedFeature]
+  );
+
+  // Type icons and colours from Azure DevOps, as the work item table uses them
+  const typeInfoMap = useMemo(() => {
+    const map = new Map<string, WorkItemType>();
+    availableTypes?.forEach((t) => map.set(t.name, t));
+    return map;
+  }, [availableTypes]);
+
   const handleWorkItemClick = useCallback((item: WorkItem) => {
     setSelectedWorkItem(item);
     setIsDialogOpen(true);
@@ -643,7 +668,7 @@ export default function FeatureTimechain({
                           className="text-2xl font-bold"
                           style={{ color: isSelected ? selectedColors.text : colors.text }}
                         >
-                          {feature.workItems.filter(isLeafWorkItem).length}
+                          {feature.workItems.filter(isDeliveryWorkItem).length}
                         </span>
                         <span
                           className="ml-1 text-sm"
@@ -700,6 +725,43 @@ export default function FeatureTimechain({
                     {feature.title}
                   </span>
                 </div>
+
+                {/* Risks, issues and questions on this feature, counted apart from its items (#383) */}
+                {(() => {
+                  const { raised } = splitFeatureWorkItems(feature.workItems);
+                  if (raised.length === 0) return null;
+                  const summary = raised
+                    .map((g) => raisedGroupLabel(g.type, g.items.length))
+                    .join(', ');
+                  return (
+                    <ul
+                      className="mt-1 flex flex-wrap gap-1"
+                      style={{ maxWidth: blockWidth + depth, paddingLeft: depth }}
+                      aria-label={`Risks, issues and questions on feature ${feature.id}`}
+                      title={summary}
+                    >
+                      {raised.map((group) => (
+                        <li
+                          key={group.type}
+                          className="flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium"
+                          style={workItemTypeBadgeStyle(group.type)}
+                        >
+                          {typeInfoMap.get(group.type)?.icon && (
+                            <img
+                              src={typeInfoMap.get(group.type)?.icon}
+                              alt=""
+                              className="h-3 w-3"
+                            />
+                          )}
+                          <span aria-hidden="true">{group.items.length}</span>
+                          <span className="sr-only">
+                            {raisedGroupLabel(group.type, group.items.length)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  );
+                })()}
               </div>
             );
           })}
@@ -769,7 +831,7 @@ export default function FeatureTimechain({
                   Items
                 </p>
                 <p className="text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
-                  {selectedFeature.workItems.filter(isLeafWorkItem).length}
+                  {selectedFeature.workItems.filter(isDeliveryWorkItem).length}
                 </p>
               </div>
               <div>
@@ -800,7 +862,7 @@ export default function FeatureTimechain({
               <h4 className="mb-2 text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
                 Explorer
               </h4>
-              {selectedFeature.workItems.filter(isLeafWorkItem).length === 0 ? (
+              {selectedFeature.workItems.filter(isDeliveryWorkItem).length === 0 ? (
                 <div
                   className="flex items-center justify-center"
                   style={{
@@ -810,7 +872,7 @@ export default function FeatureTimechain({
                   }}
                 >
                   <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
-                    No work items in this feature
+                    No delivery work items in this feature
                   </p>
                 </div>
               ) : (
@@ -892,7 +954,7 @@ export default function FeatureTimechain({
             style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)' }}
           >
             <WorkItemBoard
-              items={selectedFeature.workItems}
+              items={selectedTableItems}
               title="Work Items"
               columns={WORKITEM_COLUMNS}
               groupBy="none"
@@ -907,6 +969,72 @@ export default function FeatureTimechain({
               organization={organization}
             />
           </div>
+
+          {/* Risks, issues and questions, shown apart from the delivery work (#383) */}
+          {selectedSplit.raised.length > 0 && (
+            <section
+              aria-labelledby="timechain-raised-heading"
+              className="rounded-lg p-4 lg:col-span-3"
+              style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)' }}
+            >
+              <h3
+                id="timechain-raised-heading"
+                className="mb-3 text-sm font-semibold"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                Risks, issues and questions
+              </h3>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+                {selectedSplit.raised.map((group) => {
+                  const typeInfo = typeInfoMap.get(group.type);
+                  const headingId = `timechain-raised-${group.type.toLowerCase()}`;
+                  return (
+                    <div key={group.type}>
+                      <h4
+                        id={headingId}
+                        className="mb-2 flex items-center gap-1.5 text-xs font-medium tracking-wider uppercase"
+                        style={{ color: workItemTypeBadgeStyle(group.type).color }}
+                      >
+                        {typeInfo?.icon && (
+                          <img src={typeInfo.icon} alt="" className="h-3.5 w-3.5" />
+                        )}
+                        {raisedGroupLabel(group.type, group.items.length)}
+                      </h4>
+                      <ul aria-labelledby={headingId} className="space-y-1">
+                        {group.items.map((item) => (
+                          <li key={item.id}>
+                            <button
+                              type="button"
+                              onClick={() => handleWorkItemClick(item)}
+                              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm transition-colors hover:bg-[var(--surface-hover)]"
+                              style={{
+                                borderLeft: `3px solid ${workItemTypeBadgeStyle(group.type).color}`,
+                              }}
+                            >
+                              <span
+                                className="shrink-0 font-mono text-xs"
+                                style={{ color: 'var(--text-muted)' }}
+                              >
+                                #{item.id}
+                              </span>
+                              <span
+                                className="min-w-0 flex-1 truncate"
+                                style={{ color: 'var(--text-primary)' }}
+                                title={item.title}
+                              >
+                                {item.title}
+                              </span>
+                              <StatusBadge status={item.state} />
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
         </div>
       ) : (
         <div

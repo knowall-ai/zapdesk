@@ -131,6 +131,7 @@ Customer support project for Example Ltd.
 
 Email: example.com
 SLA: Gold
+SLA Response: 8
 ----
 
 .Multiple domains
@@ -141,6 +142,8 @@ Email: example.com, example.ie
 ----
 
 The system queries DevOps every 5 minutes to refresh the routing map. There are no built-in domains: a domain that no project lists is not routed. The first domain also shows as the organization's domain in ZapDesk, and the `SLA:` line sets its SLA level (Gold, Silver or Bronze).
+
+The optional `SLA Response:` line sets the response threshold, in hours, that the monthly checkpoint's *SLA Compliance* figure counts against for that project (also written `SLA Response Hours: 8` or `SLA Response: 8h`). It must be a number above 0 and at most 720 (30 days); without the line, or with a value outside that range, the threshold is 24 hours and an invalid value is logged as a warning.
 
 == Azure App Service
 
@@ -393,6 +396,10 @@ changing anything else.
   `ZapDesk.GitHubInstallation`. ZapDesk has no database, and only people who
   can edit a project can change it. A project connected before this choice
   existed shows every repository its installation can read until it is saved.
+* Two people saving the same project at once do not overwrite each other: one
+  server saves them one after another, and the second is told the connection
+  changed and asked to reload. Across servers, ZapDesk reads the link again
+  just before writing it, which catches all but a change landing in that gap.
 * A project page's *GitHub* card can also connect that one project to an
   installation, showing every repository the installation can read.
 * Everyone who can see the project sees its issues. Each installation has its
