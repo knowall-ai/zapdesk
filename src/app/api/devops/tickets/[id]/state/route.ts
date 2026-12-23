@@ -9,6 +9,12 @@ import {
   parseAdditionalFields,
   type FieldContext,
 } from '@/lib/required-field-values';
+import {
+  badRequest,
+  optionalTrimmedString,
+  readJsonObjectBody,
+  requiredString,
+} from '@/lib/request-body';
 
 /** Azure DevOps work item ids are positive int32 values. */
 /** Generous bound on a process-template state name. */
@@ -50,34 +56,15 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       return NextResponse.json({ error: 'Invalid ticket ID' }, { status: 400 });
     }
 
-    let rawBody: unknown;
-    try {
-      rawBody = await request.json();
-    } catch {
-      return NextResponse.json({ error: 'Request body must be JSON' }, { status: 400 });
-    }
-    if (typeof rawBody !== 'object' || rawBody === null || Array.isArray(rawBody)) {
-      return NextResponse.json({ error: 'Request body must be a JSON object' }, { status: 400 });
-    }
+    // Shared with the status and comments routes (#412): a JSON object with
+    // only the keys this route honours, else a 400.
+    const read = await readJsonObjectBody(request, ['state', 'project', 'additionalFields']);
+    if ('error' in read) return badRequest(read.error);
+    const { state: rawState, project, additionalFields } = read.body;
 
-    const { state, project, additionalFields, ...unknownKeys } = rawBody as Record<string, unknown>;
-
-    // Say what was ignored rather than dropping it silently — a caller sending
-    // a key we do not honour should learn that, not assume it took effect.
-    const unknown = Object.keys(unknownKeys);
-    if (unknown.length > 0) {
-      return NextResponse.json(
-        { error: `Unexpected field(s) in request body: ${unknown.join(', ')}` },
-        { status: 400 }
-      );
-    }
-
-    if (typeof state !== 'string' || state.trim().length === 0) {
-      return NextResponse.json({ error: 'State is required' }, { status: 400 });
-    }
-    if (state.length > MAX_STATE_LENGTH) {
-      return NextResponse.json({ error: 'State is too long' }, { status: 400 });
-    }
+    const checkedState = requiredString(rawState, 'State', MAX_STATE_LENGTH);
+    if ('error' in checkedState) return badRequest(checkedState.error);
+    const state = checkedState.value;
 
     // Fields the process requires for this transition (#651). Validated here
     // rather than trusted: the values are written straight into a work item,
@@ -96,16 +83,11 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     // value is treated as absent rather than rejected: callers read it off a
     // work item whose project can legitimately be empty, and the scan below is
     // a correct fallback for exactly that case.
-    if (project !== undefined && typeof project !== 'string') {
-      return NextResponse.json({ error: 'project must be a string' }, { status: 400 });
-    }
-    // Trim before use: the value goes into the DevOps URL, and " Team A "
+    // Trimmed before use: the value goes into the DevOps URL, and " Team A "
     // and "Team A" are not the same project identifier upstream.
-    const trimmedProject = typeof project === 'string' ? project.trim() : '';
-    if (trimmedProject.length > MAX_PROJECT_LENGTH) {
-      return NextResponse.json({ error: 'project is too long' }, { status: 400 });
-    }
-    const projectHint = trimmedProject || undefined;
+    const checkedProject = optionalTrimmedString(project, 'project', MAX_PROJECT_LENGTH);
+    if ('error' in checkedProject) return badRequest(checkedProject.error);
+    const projectHint = checkedProject.value;
 
     const organization = request.headers.get('x-devops-org') || undefined;
     const devopsService = new AzureDevOpsService(session.accessToken, organization);
