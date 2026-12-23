@@ -44,6 +44,23 @@ type SortColumn =
   | 'avgResolution';
 type SortDirection = 'asc' | 'desc';
 
+/** What the Avg Response figure is based on (#179), for its hover text. */
+function responseTimeTooltip(member: TeamMember): string {
+  if (member.avgResponseTimeEstimated) {
+    return 'Estimated from workload: none of these tickets could be measured (comments unreadable, or beyond the sample of recent tickets)';
+  }
+  const parts: string[] = [];
+  if (member.respondedTickets) {
+    parts.push(
+      `Mean time to the first public reply by someone other than the requester, over ${member.respondedTickets} ticket(s)`
+    );
+  }
+  if (member.awaitingFirstResponse) {
+    parts.push(`${member.awaitingFirstResponse} ticket(s) with no reply yet, not counted`);
+  }
+  return parts.join('. ') || 'No tickets to measure';
+}
+
 /** The team's workload and recent activity. */
 export default function TeamPage() {
   const { data: session, status } = useSession();
@@ -223,8 +240,10 @@ export default function TeamPage() {
           bVal = b.weeklyResolutions;
           break;
         case 'avgResponse':
-          aVal = a.avgResponseTime;
-          bVal = b.avgResponseTime;
+          // The measured minutes, not the label: "45m" vs "3h" sorts wrongly
+          // as text. Unmeasured members sort after every measured one.
+          aVal = a.avgResponseMinutes ?? Number.POSITIVE_INFINITY;
+          bVal = b.avgResponseMinutes ?? Number.POSITIVE_INFINITY;
           break;
         case 'avgResolution':
           aVal = a.avgResolutionTime;
@@ -646,9 +665,25 @@ export default function TeamPage() {
                           </div>
                         </td>
                         <td className="hidden px-4 py-4 text-center md:table-cell">
-                          <span style={{ color: 'var(--text-secondary)' }}>
-                            {member.avgResponseTime}
-                          </span>
+                          <div
+                            className="flex flex-col items-center"
+                            title={responseTimeTooltip(member)}
+                          >
+                            <span style={{ color: 'var(--text-secondary)' }}>
+                              {member.avgResponseTime}
+                              {member.avgResponseTimeEstimated && (
+                                <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                                  {' '}
+                                  (est.)
+                                </span>
+                              )}
+                            </span>
+                            {!!member.awaitingFirstResponse && (
+                              <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                                {member.awaitingFirstResponse} awaiting reply
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="hidden px-4 py-4 text-center md:table-cell">
                           <span style={{ color: 'var(--text-secondary)' }}>

@@ -5,11 +5,15 @@ import { requestDevOpsOrg } from '@/lib/devops-org';
 import type { TeamMember, TeamStats, TicketStatus } from '@/types';
 import {
   calculateAvgResolutionTime,
-  calculateAvgResponseTime,
   calculateMemberStatus,
   calculateNeedsAttention,
+  collectResponseTimes,
   isInternalUser,
+  summariseResponseTimes,
 } from '@/lib/team-metrics';
+
+/** Per-ticket ceiling on the comment read used to measure response time (#179). */
+const COMMENT_READ_TIMEOUT_MS = 10_000;
 
 export async function GET(request: NextRequest) {
   try {
@@ -158,10 +162,35 @@ export async function GET(request: NextRequest) {
       }
     }
 
+    // Measure first-response times from comments (#179), for tickets assigned
+    // to a listed member. Bounded by TEAM_RESPONSE_TIME_SAMPLE: each ticket
+    // read costs a few DevOps calls, so only the most recent are read.
+    const responseTallies = await collectResponseTimes(
+      tickets,
+      (t) => {
+        const email = t.assignee?.email?.toLowerCase();
+        return email && membersByEmail.has(email) ? email : undefined;
+      },
+      (t) =>
+        devopsService.readWorkItemComments(
+          t.project,
+          t.workItemId,
+          AbortSignal.timeout(COMMENT_READ_TIMEOUT_MS)
+        )
+    );
+
     // Calculate status for each member
     const teamMembers = Array.from(allMembers.values()).map((member) => {
       member.status = calculateMemberStatus(member);
-      member.avgResponseTime = calculateAvgResponseTime(member);
+      const response = summariseResponseTimes(
+        responseTallies.get(member.email.toLowerCase()),
+        member
+      );
+      member.avgResponseTime = response.avgResponseTime;
+      member.avgResponseMinutes = response.avgResponseMinutes;
+      member.respondedTickets = response.respondedTickets;
+      member.awaitingFirstResponse = response.awaitingFirstResponse;
+      member.avgResponseTimeEstimated = response.estimated;
       member.avgResolutionTime = calculateAvgResolutionTime(
         memberResolutionTimes.get(member.email.toLowerCase())
       );
