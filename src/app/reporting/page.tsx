@@ -26,7 +26,9 @@ import {
   ResponseTimeChart,
   TeamPerformanceChart,
   PullRequestHistoryCard,
+  PriorityDistributionChart,
 } from '@/components/reporting';
+import { priorityDistribution } from '@/lib/priority-distribution';
 import type { Ticket as TicketType } from '@/types';
 import FailedProjectsNotice from '@/components/common/FailedProjectsNotice';
 
@@ -261,6 +263,9 @@ export default function LiveDashboardPage() {
     return { volumeData, responseData, teamData };
   }, [allTickets, dateRange]);
 
+  // A snapshot of what is open now, so it ignores the date range (#217).
+  const priorityData = useMemo(() => priorityDistribution(allTickets), [allTickets]);
+
   const dateRangeOptions: { value: DateRange; label: string }[] = [
     { value: 7, label: '7d' },
     { value: 30, label: '30d' },
@@ -474,18 +479,34 @@ export default function LiveDashboardPage() {
                 </div>
               </div>
 
-              {/* Team Performance - full width */}
-              <div className="card">
-                <div className="border-b p-4" style={{ borderColor: 'var(--border)' }}>
-                  <h2 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>
-                    Team Performance
-                  </h2>
-                  <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
-                    Tickets resolved per team member
-                  </p>
+              {/* Team Performance beside Priority Distribution (#217) */}
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+                <div className="card lg:col-span-2">
+                  <div className="border-b p-4" style={{ borderColor: 'var(--border)' }}>
+                    <h2 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      Team Performance
+                    </h2>
+                    <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
+                      Tickets resolved per team member
+                    </p>
+                  </div>
+                  <div className="p-4">
+                    <TeamPerformanceChart data={chartData.teamData} />
+                  </div>
                 </div>
-                <div className="p-4">
-                  <TeamPerformanceChart data={chartData.teamData} />
+
+                <div className="card">
+                  <div className="border-b p-4" style={{ borderColor: 'var(--border)' }}>
+                    <h2 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      Priority Distribution
+                    </h2>
+                    <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
+                      Open tickets by priority
+                    </p>
+                  </div>
+                  <div className="p-4">
+                    <PriorityDistributionChart data={priorityData} />
+                  </div>
                 </div>
               </div>
             </div>
