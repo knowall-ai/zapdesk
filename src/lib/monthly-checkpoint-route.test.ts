@@ -142,4 +142,12 @@ describe('GET /api/devops/monthly-checkpoint — SLA response threshold per proj
     expect(body.kpis.slaResponseHours).toBe(24);
     expect(body.kpis.slaCompliancePercent).toBe(100);
   });
+
+  it('still reports, against 24 hours, when the project list cannot be read', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    getProjects.mockRejectedValue(new Error('Failed to fetch projects: Service Unavailable'));
+    const { status, body } = await get(PERIOD);
+    expect(status).toBe(200);
+    expect(body.kpis.slaResponseHours).toBe(24);
+  });
 });

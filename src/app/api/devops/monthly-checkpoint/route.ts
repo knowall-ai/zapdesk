@@ -78,7 +78,12 @@ export async function GET(request: Request) {
     // may set its own response threshold ("SLA Response: 8") (#130).
     const [workItems, projects] = await Promise.all([
       devopsService.getTickets(projectName),
-      devopsService.getProjects(),
+      // The threshold is optional: if the project list cannot be read, use the
+      // default instead of failing the whole report.
+      devopsService.getProjects().catch((error) => {
+        console.warn('Monthly checkpoint: could not read projects for the SLA threshold:', error);
+        return [];
+      }),
     ]);
     const project = projects.find((p) => p.name.toLowerCase() === projectName.toLowerCase());
     const slaResponseHours =
