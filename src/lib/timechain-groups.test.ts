@@ -100,7 +100,7 @@ describe('isRaisedWorkItem', () => {
     expect(isRaisedWorkItem(item(1, type))).toBe(true);
   });
 
-  // DevOps type names are case-sensitive; so is every other type check here.
+  // Raised types are matched exactly, as Azure DevOps names them.
   it('is case-sensitive', () => {
     expect(isRaisedWorkItem(item(1, 'risk'))).toBe(false);
   });

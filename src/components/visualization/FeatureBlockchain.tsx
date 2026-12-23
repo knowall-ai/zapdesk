@@ -872,7 +872,7 @@ export default function FeatureTimechain({
                   }}
                 >
                   <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
-                    No work items in this feature
+                    No delivery work items in this feature
                   </p>
                 </div>
               ) : (
