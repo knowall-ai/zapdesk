@@ -204,23 +204,148 @@ export function zendeskCommentOrigin(
   };
 }
 
+// What a reader could see a caller's text open with (#712 review). The
+// refusals below are checked on the HTML the caller sends, but the screen
+// reads what DevOps stores, after its sanitizer: `<style>x</style>From
+// Zendesk · …` stored without the style element, or `&#183;` stored as `·`,
+// would open with a header the raw text does not. So the opening is also read
+// as plain text -- tags and comments dropped, entities decoded, whitespace
+// collapsed -- both with the contents of raw-text elements such as <style>
+// dropped and with them kept, as sanitizers differ, and any text that then
+// opens like an import header is refused. One pass, forward only, over at most
+// MAX_PLAIN characters.
+
+/** Well past any header's opening; nothing past it is read. */
+const MAX_PLAIN = 2000;
+/** Enough plain text to hold the longest opening below. */
+const PLAIN_ENOUGH = 32;
+const IMPORT_OPENINGS = ['from zendesk', 'imported from zendesk'];
+/** Elements whose contents are text, not markup, and that sanitizers drop. */
+const RAW_TEXT = new Set([
+  'script',
+  'style',
+  'textarea',
+  'title',
+  'xmp',
+  'iframe',
+  'noembed',
+  'noframes',
+  'noscript',
+  'template',
+]);
+const NAMED: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+  ensp: ' ',
+  emsp: ' ',
+  thinsp: ' ',
+  middot: '·',
+  centerdot: '·',
+  shy: '',
+  zwsp: '',
+  zwnj: '',
+  zwj: '',
+};
+const TAG_NAME = /^<\/?([a-z][a-z0-9-]*)/;
+const ENTITY = /^&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z][a-z0-9]{1,31}));?/i;
+/** Characters that show as nothing. */
+const INVISIBLE = /[\u00ad\u200b-\u200d\u2060\ufeff]/;
+
+function decodeEntity(match: RegExpExecArray): string {
+  const code = match[1] ? parseInt(match[1], 16) : match[2] ? Number(match[2]) : NaN;
+  if (!Number.isNaN(code)) return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+  return NAMED[match[3].toLowerCase()] ?? match[0];
+}
+
+/** The opening of `html` as plain text, lower case, whitespace collapsed. */
+function plainOpening(html: string, dropRawText: boolean): string {
+  const head = html.slice(0, MAX_PLAIN);
+  const lower = head.toLowerCase();
+  let out = '';
+  const add = (text: string) => {
+    for (const c of text) {
+      if (INVISIBLE.test(c)) continue;
+      if (SPACE.test(c)) {
+        if (out && !out.endsWith(' ')) out += ' ';
+      } else {
+        out += c.toLowerCase();
+      }
+    }
+  };
+  let i = 0;
+  while (i < head.length && out.length < PLAIN_ENOUGH) {
+    const c = head[i];
+    if (c === '<' && /[a-z/!?]/.test(lower[i + 1] ?? '')) {
+      if (head.startsWith('<!--', i)) {
+        // From i + 2, so `<!-->` closes at once, as it does in HTML.
+        const end = head.indexOf('-->', i + 2);
+        if (end < 0) break;
+        i = end + 3;
+        continue;
+      }
+      const end = head.indexOf('>', i);
+      if (end < 0) break;
+      const name = TAG_NAME.exec(lower.slice(i, Math.min(end, i + 40)))?.[1];
+      const opening = lower[i + 1] !== '/';
+      i = end + 1;
+      // HTML ignores the slash of `<style/>`, which still opens the element.
+      if (dropRawText && opening && name && RAW_TEXT.has(name)) {
+        const close = lower.indexOf(`</${name}`, i);
+        if (close < 0) break;
+        i = close;
+      }
+    } else if (c === '&') {
+      const entity = ENTITY.exec(head.slice(i, i + 40));
+      if (entity) {
+        add(decodeEntity(entity));
+        i += entity[0].length;
+      } else {
+        add(c);
+        i++;
+      }
+    } else {
+      add(c);
+      i++;
+    }
+  }
+  return out;
+}
+
+/**
+ * Could a reader see this text open with "From Zendesk" or "Imported from
+ * Zendesk", in any case, once it is stored and shown? See plainOpening.
+ */
+function opensLikeImportHeader(html: string): boolean {
+  return [true, false].some((dropRawText) => {
+    const text = plainOpening(html, dropRawText);
+    return IMPORT_OPENINGS.some((opening) => text.startsWith(opening));
+  });
+}
+
 /**
  * Does this text open with the header the import writes? The comment endpoint
  * refuses such text: on an imported ticket the header decides the displayed
  * author, so writing it would put a comment under somebody else's name. Only
- * the import produces it, and it does not come through that endpoint.
+ * the import produces it, and it does not come through that endpoint. Text
+ * that could be stored or shown opening with "From Zendesk" or "Imported from
+ * Zendesk" is refused as well (see plainOpening).
  */
 export function claimsZendeskOrigin(text: string): boolean {
-  return zendeskCommentOrigin(text) !== null;
+  return zendeskCommentOrigin(text) !== null || opensLikeImportHeader(text);
 }
 
 /**
  * Does this description open with the requester header the import writes? On
  * a ticket tagged `zendesk-import` that header decides the requester shown, so
- * ZapDesk's own create and edit routes refuse it (#712 review).
+ * ZapDesk's own create and edit routes refuse it, and anything that could be
+ * stored or shown opening like it (#712 review).
  */
 export function claimsZendeskRequester(descriptionHtml: string): boolean {
-  return parseRequester(descriptionHtml) !== null;
+  return parseRequester(descriptionHtml) !== null || opensLikeImportHeader(descriptionHtml);
 }
 
 /**

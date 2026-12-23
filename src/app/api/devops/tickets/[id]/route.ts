@@ -66,6 +66,12 @@ const DEDICATED_KEYS: Record<string, string> = {
   'Microsoft.VSTS.Scheduling.RemainingWork': 'remainingWork',
 };
 
+/** The route's own key for a field reference name in any case, or undefined. */
+function dedicatedKey(field: string): string | undefined {
+  const name = field.toLowerCase();
+  return Object.entries(DEDICATED_KEYS).find(([f]) => f.toLowerCase() === name)?.[1];
+}
+
 /** A calendar day, as a date input gives it. */
 const CALENDAR_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -278,9 +284,10 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     // A required field this route has its own key for goes through that key,
     // so it gets the same checks and the same normalisation: a person as
     // "Name <email>", a real day, a non-negative number of hours (#782 review).
-    for (const [field, key] of Object.entries(DEDICATED_KEYS)) {
-      const value = parsedFields.fields[field];
-      if (value === undefined) continue;
+    // Matched in any case, as DevOps matches field names (#712 review).
+    for (const [field, value] of Object.entries(parsedFields.fields)) {
+      const key = dedicatedKey(field);
+      if (key === undefined) continue;
       if (body[key] !== undefined) {
         return NextResponse.json(
           { error: `${field} was sent twice, as ${key} and in additionalFields` },

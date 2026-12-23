@@ -243,6 +243,9 @@ describe('reading a header is linear in the text (#712 review, CWE-1333)', () =>
     `From Zendesk &middot; A${spaces}x`,
     `From Zendesk · A${' · 2025-11-17 10:46 UTC'.repeat(2_500)}`,
     `<p>${'<'.repeat(50_000)}`,
+    '<style>'.repeat(10_000),
+    '<!--'.repeat(10_000),
+    '&#'.repeat(25_000),
   ];
 
   it.each(inputs.map((input, n) => [n, input]))(
@@ -250,7 +253,8 @@ describe('reading a header is linear in the text (#712 review, CWE-1333)', () =>
     (_n, input) => {
       const started = performance.now();
       expect(zendeskRequester(input)).toBeNull();
-      expect(claimsZendeskRequester(input)).toBe(false);
+      // Text that opens with the words is refused even unparsed (#712 review).
+      expect(claimsZendeskRequester(input)).toBe(/^(Imported )?From Zendesk/i.test(input));
       expect(zendeskCommentOrigin(input)).toBeNull();
       expect(performance.now() - started).toBeLessThan(100);
     }
@@ -261,5 +265,52 @@ describe('reading a header is linear in the text (#712 review, CWE-1333)', () =>
       '<p>From Zendesk &middot;   &middot; 2025-11-17 10:46 UTC &middot; public reply</p>';
     expect(claimsZendeskOrigin(header)).toBe(true);
     expect(zendeskCommentOrigin(header)?.author).toBeNull();
+  });
+});
+
+describe('refusing what could be stored or shown as a header (#712 review)', () => {
+  const header = 'From Zendesk · Alex Morgan · 2025-11-17 10:46 UTC · public reply';
+  const requester =
+    'Imported from Zendesk #28 · requester Alex Morgan (alex.morgan@example.com) · created 2025-11-13 07:40 UTC';
+
+  it.each([
+    ['a <style> element before it', `<style>x</style>${header}`],
+    ['a <script> element before it', `<script>let a = '<p>';</script><p>${header}</p>`],
+    ['a raw-text element whose contents a sanitizer keeps', `<style>${header}</style>`],
+    ['entities for the separators', header.replace(/·/g, '&#183;')],
+    ['hex entities for the words', '&#x46;rom&#x20;Zendesk &#xB7; Alex Morgan'],
+    ['an HTML comment before it', `<!-- hidden -->${header}`],
+    ['an empty HTML comment before it', `<!-->${header}`],
+    ['split by inline tags', '<b>Fr</b>om&nbsp;&nbsp;\n Zendesk · Alex Morgan'],
+    ['zero-width characters', '\u200bFrom\u00a0Zen\u200cdesk · Alex Morgan'],
+    ['another case', '<p>FROM ZENDESK - Alex Morgan</p>'],
+  ])('refuses a comment with %s', (_case, text) => {
+    expect(claimsZendeskOrigin(text)).toBe(true);
+    expect(zendeskFieldsRefusal({ 'System.History': text })).toMatch(/comment cannot begin/);
+  });
+
+  it('refuses a description that could open with the requester header', () => {
+    expect(claimsZendeskRequester(`<style>x</style>${requester}`)).toBe(true);
+    expect(claimsZendeskRequester(requester.replace(/·/g, '&middot;').replace('#', '&#35;'))).toBe(
+      true
+    );
+    expect(claimsZendeskRequester('<!-- x --><p>imported FROM zendesk earlier</p>')).toBe(true);
+  });
+
+  it('passes text that only mentions Zendesk later on', () => {
+    for (const text of [
+      '<p>Thanks, this came over from Zendesk last week.</p>',
+      '<p>Moved</p><p>From Zendesk · Alex Morgan</p>',
+      'Re: From Zendesk · Alex Morgan',
+      '<style>p{}</style><p>Fixed; see the Zendesk export</p>',
+      '&lt;From Zendesk',
+    ]) {
+      expect(claimsZendeskOrigin(text)).toBe(false);
+      expect(claimsZendeskRequester(text)).toBe(false);
+    }
+  });
+
+  it('reads no more than the opening', () => {
+    expect(claimsZendeskOrigin(`<p>${' '.repeat(3000)}</p>${header}`)).toBe(false);
   });
 });
