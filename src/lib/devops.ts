@@ -3005,7 +3005,7 @@ export class AzureDevOpsService {
     }
 
     const workItemsResponse = await fetch(
-      `${this.baseUrl}/_apis/wit/workitems?ids=${workItemIds.join(',')}&api-version=7.0`,
+      `${this.baseUrl}/_apis/wit/workitems?ids=${workItemIds.join(',')}&errorPolicy=omit&api-version=7.0`,
       { headers: this.headers }
     );
 
@@ -3016,7 +3016,10 @@ export class AzureDevOpsService {
     const workItemsData = await workItemsResponse.json();
     // The batch endpoint does not keep the query's order; restore it.
     const byId = new Map<number, DevOpsWorkItem>(
-      (workItemsData.value as DevOpsWorkItem[]).map((wi) => [wi.id, wi])
+      // errorPolicy=omit returns null for an item deleted or unreadable since the query
+      (workItemsData.value as (DevOpsWorkItem | null)[])
+        .filter((wi): wi is DevOpsWorkItem => wi !== null)
+        .map((wi) => [wi.id, wi])
     );
     return workItemIds
       .map((id) => byId.get(id))

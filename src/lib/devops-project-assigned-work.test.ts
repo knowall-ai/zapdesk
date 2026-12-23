@@ -73,6 +73,25 @@ describe('AzureDevOpsService.getProjectWorkItemsAssignedTo (#282)', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('skips an item deleted or unreadable since the query instead of failing the list', async () => {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        calls.push(url);
+        if (url.includes('/_apis/wit/wiql')) return answer({ workItems: [{ id: 7 }, { id: 9 }] });
+        // errorPolicy=omit answers null for the item it could not read
+        return answer({ value: [devOpsItem(7, 'Fix login'), null] });
+      })
+    );
+
+    const service = new AzureDevOpsService('token', 'contoso');
+    const items = await service.getProjectWorkItemsAssignedTo('Contoso', 'sam.taylor@example.com');
+
+    expect(items.map((i) => i.id)).toEqual([7]);
+    expect(calls[1]).toContain('errorPolicy=omit');
+  });
+
   it('throws when the query fails', async () => {
     vi.stubGlobal(
       'fetch',
